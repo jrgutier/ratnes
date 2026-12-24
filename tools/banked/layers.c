@@ -53,7 +53,9 @@
 #define RANKS 65536u
 #define WRAMS_MAX 4096u
 #define THEN_MAX 1200u
+#ifndef STARTS_MAX
 #define STARTS_MAX 64
+#endif
 #define GOALS_MAX 64
 #define NEVER 0xFFFFFFFFu
 typedef struct {

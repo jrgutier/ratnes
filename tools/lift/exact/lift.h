@@ -21,11 +21,20 @@
 #ifndef LIFT_H
 #define LIFT_H
 
+#ifdef LIFT_OPENCL
+/* The device compiler sees the same wire layout and error codes as the host. */
+typedef uchar uint8_t;
+typedef ushort uint16_t;
+typedef uint uint32_t;
+typedef char int8_t;
+typedef short int16_t;
+#else
 #include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
+#endif
 #endif
 
 #define LIFT_RAM_SIZE 2048
@@ -95,6 +104,7 @@ typedef enum {
     LIFT_ERR_SP_WRAP = 12
 } LiftError;
 
+#ifndef LIFT_OPENCL
 /*
  * Oracle policies for reads outside RAM, PRG-ROM, and controller ports
  * (in particular $2002 bits 0-6, reset VBlank wait ticks, and unmapped/PPU/APU reads).
@@ -166,5 +176,6 @@ int lift_state_eq(const LiftState *a, const LiftState *b);
 #ifdef __cplusplus
 }
 #endif
+#endif /* !LIFT_OPENCL */
 
 #endif /* LIFT_H */

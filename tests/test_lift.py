@@ -8,6 +8,7 @@ run 1715 matches all 2,048 bytes of console RAM on every frame.
 """
 import gzip
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -97,6 +98,129 @@ class TestLiftExact(unittest.TestCase):
 
     def run_exact(self, *args):
         return subprocess.run([self.exact_bin, *map(str, args)], capture_output=True, text=True, timeout=60)
+
+    def search_files(self, extra=b""):
+        # Save the previous pad's high six bits, then shift both pads into
+        # $20/$21. The saved bits let us observe which masked sibling survived.
+        nmi = bytes.fromhex("""
+            A9 00 8D 00 20 AD 02 20
+            A5 20 29 FC 85 22
+            A9 01 8D 16 40 A9 00 8D 16 40 A2 08
+            AD 16 40 4A 66 20 AD 17 40 4A 66 21 CA D0 F1
+        """) + extra + bytes.fromhex("A9 80 8D 00 20 40")
+        rom = self.write_file("search.nes", build_nrom128(STD_RESET, nmi))
+        pads = self.write_file("search.pad", "R.......|.L......\n" * 17)
+        return rom, pads
+
+    def search_modes(self):
+        # Normal CI has no GPU. On a GPU host this switch requires the actual
+        # kernels and full-state differential replay, with no CPU fallback.
+        modes = [("--cpu",), ()]
+        if os.environ.get("RATNES_LIFT_TEST_GPU"):
+            modes.extend([("--gpu",), ("--gpu-check",)])
+        return modes
+
+    def check_bfs(self, expected, *options, extra=b""):
+        rom, pad = self.search_files(extra)
+        for mode in self.search_modes():
+            with self.subTest(mode=mode):
+                r = self.run_exact("bfs", rom, pad, "--threads", 1, "--max-depth", len(expected),
+                                   "--max-mem-mb", 4, *options, *mode)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                layers = re.findall(r"depth \d+ states (\d+) expanded (\d+) pruned (\d+) dups (\d+)", r.stdout)
+                self.assertEqual([tuple(map(int, row)) for row in layers], expected, r.stdout)
+                if mode == ("--gpu-check",):
+                    total = sum(row[1] for row in expected)
+                    self.assertIn(f"checked {total} transitions against CPU", r.stderr)
+
+    def test_search_multiple_batches(self):
+        # The 4 MiB cap forces duplicates to cross batch boundaries.
+        self.check_bfs([(256, 256, 0, 0), (256, 65536, 0, 65280), (256, 65536, 0, 65280)],
+                       "--key", "0020")
+
+    def test_search_reuses_consumed_parents(self):
+        # Six current bits and three previous bits. The last layers wrap the
+        # queue even with the largest number of rows that fits in 4 MiB.
+        layers = [(64, 256, 0, 192), (512, 16384, 0, 15872)]
+        self.check_bfs(layers + [(512, 131072, 0, 130560)] * 5, "--key", "0020,0022",
+                       "--mask-byte", "0020:3F", "--mask-byte", "0022:1C")
+
+    def test_search_keeps_first_masked_representative(self):
+        # First pad per low two bits is 0, 1, 2, 3. A racing representative
+        # can leave nonzero high bits in $22 and increase the next layer.
+        self.check_bfs([(4, 256, 0, 252), (4, 1024, 0, 1020), (4, 1024, 0, 1020)],
+                       "--key", "0020,0022", "--mask-byte", "0020:03")
+
+    def test_search_prunes_before_dedup(self):
+        # Reference position 128. Unpruned earlier pads share all four keys.
+        opts = ("--key", "0020", "--mask-byte", "0020:03", "--budget-pos", "0030:0020")
+        self.check_bfs([(4, 256, 128, 124), (4, 1024, 512, 508)], *opts, "--budget-W", 0)
+        self.check_bfs([(0, 256, 256, 0)], *opts, "--budget-W", -256)
+
+    def test_search_error_is_not_pruned_or_merged(self):
+        # Only the last input reaches the unofficial opcode. The budget would
+        # discard every input, and the key ignores the difference.
+        rom, pad = self.search_files(bytes.fromhex("A5 20 C9 FF D0 01 1A"))
+        for mode in self.search_modes():
+            with self.subTest(mode=mode):
+                r = self.run_exact("bfs", rom, pad, "--key", "0030", "--max-depth", 1,
+                                   "--budget-pos", "0030:0020", "--budget-W", -256, *mode)
+                self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+                self.assertIn("depth 1 ERROR: unofficial_opcode", r.stdout)
+
+    def test_search_full_ram_partial_layer(self):
+        rom, pad = self.search_files()
+        for mode in self.search_modes():
+            with self.subTest(mode=mode):
+                r = self.run_exact("bfs", rom, pad, "--key", "all", "--threads", 2,
+                                   "--max-depth", 3, "--max-mem-mb", 4, *mode)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("depth 1 states 256 expanded 256 pruned 0 dups 0", r.stdout)
+                self.assertIn("depth 2 OOM_PARTIAL", r.stdout)
+                self.assertNotIn("depth 3 ", r.stdout)
+
+    def test_search_button_masks_and_partial_batch(self):
+        rom, pad = self.search_files()
+        csv = os.path.join(self.tmp.name, "counts.csv")
+        for mode in self.search_modes():
+            with self.subTest(mode=mode):
+                r = self.run_exact("buttons", rom, pad, "--key", "0020-0021", "--threads", 2,
+                                   "--mask-byte", "0020:F3", "--mask-byte", "0021:0F",
+                                   "--mask2-byte", "0020:F0", "--mask2-byte", "0021:00",
+                                   "--write-csv", csv, *mode)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                with open(csv) as f:
+                    self.assertEqual(f.read().splitlines()[1:],
+                                     [f"{i},1024,64,16,16" for i in range(1, 18)])
+                if mode == ("--gpu-check",):
+                    self.assertIn("checked 1114112 transitions against CPU", r.stderr)
+
+    def test_search_button_extremes(self):
+        # Force both a half-full table with every key distinct and a single
+        # occupied slot shared by every lane. Only one key mask is requested.
+        rom, pad = self.search_files()
+        csv = os.path.join(self.tmp.name, "extremes.csv")
+        for mode in self.search_modes():
+            for key, expected in [("0020-0021", "1,65536,256"), ("0030", "1,1,1")]:
+                with self.subTest(mode=mode, key=key):
+                    r = self.run_exact("buttons", rom, pad, "--max-steps", 1, "--key", key,
+                                       "--threads", 32, "--write-csv", csv, *mode)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    with open(csv) as f:
+                        self.assertEqual(f.read().splitlines(), ["step,d65536_k1,d256_k1", expected])
+
+    def test_search_buttons_error_on_second_controller(self):
+        # The reference inputs are legal. Pad 2 = $ff trips the side condition
+        # late in the sweep even though all the keys seen so far are equal.
+        rom, pad = self.search_files(bytes.fromhex("A5 21 C9 FF D0 01 1A"))
+        for mode in self.search_modes():
+            with self.subTest(mode=mode):
+                r = self.run_exact("buttons", rom, pad, "--max-steps", 1, "--key", "0030", *mode)
+                self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+                self.assertIn("buttons_sweep failed", r.stderr)
+                self.assertNotIn("buttons_sweep:", r.stdout)
+                if mode in (("--gpu",), ("--gpu-check",)):
+                    self.assertIn("input ff00: unofficial_opcode", r.stderr)
 
     def test_reject_non_mapper0(self):
         rom_path = self.write_file("m1.nes", harness.ines(b"\xEA", mapper=1))
@@ -365,11 +489,22 @@ class TestLiftExact(unittest.TestCase):
         if not (os.path.exists(rom_path) and os.path.exists(pad_path) and os.path.exists(trace_path)):
             self.skipTest("private SMB image, 1715.pad, or console trace absent")
 
-        r = self.run_exact("run", rom_path, "--pad", pad_path, "--compare", trace_path)
+        steps = os.path.join(self.tmp.name, "1715.step.pad")
+        output = ("--write-step-pads", steps) if os.environ.get("RATNES_LIFT_TEST_GPU") else ()
+        r = self.run_exact("run", rom_path, "--pad", pad_path, "--compare", trace_path, *output)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("status=MATCH", r.stdout)
         self.assertIn("frames=17868", r.stdout)
         self.assertIn("steps=17845", r.stdout)
+        if output:
+            # Check both all-RAM starts from docs/lift.md with the lag-aligned inputs.
+            for start, states in [(188, 30824), (344, 31232)]:
+                with self.subTest(start=start):
+                    r = self.run_exact("bfs", rom_path, steps, "--start-step", start, "--key", "all",
+                                       "--max-depth", 2, "--max-mem-mb", 128, "--gpu-check")
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertIn(f"depth 2 states {states} expanded 65536", r.stdout)
+                    self.assertIn("checked 65792 transitions against CPU", r.stderr)
 
 
 if __name__ == "__main__":

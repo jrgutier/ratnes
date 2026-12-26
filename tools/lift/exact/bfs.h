@@ -8,6 +8,7 @@
 #include "instr.h"
 #include "lift.h"
 #include "pad.h"
+#include "gpu.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -23,6 +24,7 @@ typedef struct {
     uint16_t pos_lo_addr;       /* Low byte RAM address of progress coordinate */
     int budget_W;               /* Max pixels behind reference trajectory */
     const uint16_t *ref_pos;    /* Reference 16-bit progress at depth 0..max_depth */
+    LiftBackend backend;        /* Zero initialization keeps the CPU library default. */
 } BfsConfig;
 
 /* Run BFS from `start_state`, printing per-layer statistics to `out`. */
@@ -42,5 +44,12 @@ int buttons_sweep(const LiftRom *rom, const LiftState *init_state,
                   uint32_t *distinct_65536_out, uint32_t *distinct_256_out,
                   uint32_t *distinct2_65536_out, uint32_t *distinct2_256_out,
                   FILE *progress_out);
+
+int buttons_sweep_on(const LiftRom *rom, const LiftState *init_state,
+                     const uint8_t *step_p1, const uint8_t *step_p2, size_t nsteps,
+                     const uint8_t key_byte_mask[LIFT_RAM_SIZE], const uint8_t *key_byte_mask2,
+                     int num_threads, uint32_t *distinct_65536_out, uint32_t *distinct_256_out,
+                     uint32_t *distinct2_65536_out, uint32_t *distinct2_256_out,
+                     FILE *progress_out, LiftBackend backend);
 
 #endif /* LIFT_BFS_H */

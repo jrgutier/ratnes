@@ -16,6 +16,7 @@
 
 #include "lift.h"
 
+#ifndef LIFT_OPENCL
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1110,6 +1111,11 @@ LiftError lift_step(const LiftRom *rom, const LiftConfig *cfg, LiftState *state,
     return ctx.err;
 }
 
+/* The kernel compiles the same interpreter. Each lane owns its state. */
+#define FAST_ROM
+#define FAST_MMIO static __attribute__((noinline))
+#define FAST_UNLIKELY(e) __builtin_expect((e), 0)
+
 static const uint8_t NZ_TBL[256] = {
     0x02,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
     0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
@@ -1129,8 +1135,20 @@ static const uint8_t NZ_TBL[256] = {
     0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
 };
 
-static __attribute__((noinline)) uint8_t fast_mmio_read(
-    const LiftRom *rom, LiftState *st, uint16_t addr,
+static inline uint8_t fast_nz(uint8_t v) { return NZ_TBL[v]; }
+#else
+#define FAST_ROM __global
+#define FAST_MMIO static inline
+#define FAST_UNLIKELY(e) e
+
+/* Equivalent to NZ_TBL, without a different constant address per lane. */
+static inline uint8_t fast_nz(uint8_t v) {
+    return v ? (v & LIFT_FLAG_N) : LIFT_FLAG_Z;
+}
+#endif
+
+FAST_MMIO uint8_t fast_mmio_read(
+    FAST_ROM const LiftRom *rom, LiftState *st, uint16_t addr,
     uint8_t pad1, uint8_t pad2, uint32_t *poll_cnt,
     uint8_t saw_dis, uint8_t *saw_2002)
 {
@@ -1168,7 +1186,7 @@ static __attribute__((noinline)) uint8_t fast_mmio_read(
     return 0u;
 }
 
-static __attribute__((noinline)) LiftError fast_mmio_write(
+FAST_MMIO LiftError fast_mmio_write(
     LiftState *st, uint16_t addr, uint8_t val,
     uint8_t pad1, uint8_t pad2,
     uint8_t *saw_dis, uint8_t *saw_2002, uint8_t *saw_en)
@@ -1218,11 +1236,11 @@ static __attribute__((noinline)) LiftError fast_mmio_write(
  * Fast register-local execution loop for benchmarking, BFS, and button sweeps.
  * Uses ALT1 oracle + CHR-ROM $2007 reads, enforcing all L side conditions.
  */
-LiftError lift_step_fast(const LiftRom *rom, LiftState *state, uint8_t pad1, uint8_t pad2) {
+LiftError lift_step_fast(FAST_ROM const LiftRom *rom, LiftState *state, uint8_t pad1, uint8_t pad2) {
     if (!state->nmi_enabled) return LIFT_ERR_NMI_NOT_ENABLED;
 
     uint8_t * restrict ram = state->ram;
-    const uint8_t * restrict prg = rom->prg;
+    FAST_ROM const uint8_t * restrict prg = rom->prg;
     uint16_t expected_ret_pc = state->idle_pc;
     uint8_t expected_ret_s = state->s;
 
@@ -1246,7 +1264,7 @@ LiftError lift_step_fast(const LiftRom *rom, LiftState *state, uint8_t pad1, uin
     uint8_t saw_dis = 0, saw_2002 = 0, saw_en = 0;
     uint32_t limit = 500000u;
 
-    #define F_NZ(v) do { P = (uint8_t)((P & ~(LIFT_FLAG_N | LIFT_FLAG_Z)) | NZ_TBL[(uint8_t)(v)]); } while (0)
+    #define F_NZ(v) do { P = (uint8_t)((P & ~(LIFT_FLAG_N | LIFT_FLAG_Z)) | fast_nz((uint8_t)(v))); } while (0)
     #define F_FETCH8() (prg[(pc++) & 0x7FFFu])
     #define F_FETCH16(dst) do { uint8_t _lo = prg[(pc++) & 0x7FFFu]; uint8_t _hi = prg[(pc++) & 0x7FFFu]; dst = (uint16_t)(_lo | ((uint16_t)_hi << 8)); } while (0)
     #define F_READ(addr, dst) do { \
@@ -1258,11 +1276,11 @@ LiftError lift_step_fast(const LiftRom *rom, LiftState *state, uint8_t pad1, uin
     #define F_WRITE(addr, val) do { \
         uint16_t _a = (addr); uint8_t _v = (val); \
         if (_a < 0x2000u) { \
-            if (__builtin_expect(saw_en, 0)) return LIFT_ERR_EARLY_NMI_ENABLE; \
+            if (FAST_UNLIKELY(saw_en)) return LIFT_ERR_EARLY_NMI_ENABLE; \
             ram[_a & 0x07FFu] = _v; \
         } else { \
             LiftError _e = fast_mmio_write(state, _a, _v, pad1, pad2, &saw_dis, &saw_2002, &saw_en); \
-            if (__builtin_expect(_e != LIFT_OK, 0)) return _e; \
+            if (FAST_UNLIKELY(_e != LIFT_OK)) return _e; \
         } \
     } while (0)
     #define F_ADC(val) do { \
@@ -1271,12 +1289,12 @@ LiftError lift_step_fast(const LiftRom *rom, LiftState *state, uint8_t pad1, uin
         uint8_t _r = (uint8_t)_sum; \
         uint8_t _ov = (~(A ^ _v) & (A ^ _r) & 0x80u) ? LIFT_FLAG_V : 0u; \
         A = _r; \
-        P = (uint8_t)((P & ~(LIFT_FLAG_C | LIFT_FLAG_V | LIFT_FLAG_N | LIFT_FLAG_Z)) | (_sum >> 8) | _ov | NZ_TBL[_r]); \
+        P = (uint8_t)((P & ~(LIFT_FLAG_C | LIFT_FLAG_V | LIFT_FLAG_N | LIFT_FLAG_Z)) | (_sum >> 8) | _ov | fast_nz(_r)); \
     } while (0)
     #define F_CMP(reg, val) do { \
         uint8_t _v = (val); \
         uint8_t _r = (uint8_t)((reg) - _v); \
-        P = (uint8_t)((P & ~(LIFT_FLAG_C | LIFT_FLAG_N | LIFT_FLAG_Z)) | ((reg) >= _v ? LIFT_FLAG_C : 0u) | NZ_TBL[_r]); \
+        P = (uint8_t)((P & ~(LIFT_FLAG_C | LIFT_FLAG_N | LIFT_FLAG_Z)) | ((reg) >= _v ? LIFT_FLAG_C : 0u) | fast_nz(_r)); \
     } while (0)
     #define F_ZP() (F_FETCH8())
     #define F_ZPX() ((uint8_t)(F_FETCH8() + X))
@@ -1287,7 +1305,7 @@ LiftError lift_step_fast(const LiftRom *rom, LiftState *state, uint8_t pad1, uin
     #define F_IZY(dst) do { uint8_t _p = F_FETCH8(); dst = (uint16_t)((uint16_t)(ram[_p] | ((uint16_t)ram[(uint8_t)(_p + 1u)] << 8)) + Y); } while (0)
 
     while (limit--) {
-        if (__builtin_expect(pc < 0x8000u, 0)) return LIFT_ERR_PC_OUT_OF_ROM;
+        if (FAST_UNLIKELY(pc < 0x8000u)) return LIFT_ERR_PC_OUT_OF_ROM;
         uint8_t op = prg[(pc++) & 0x7FFFu];
         uint16_t a;
         uint8_t v;
@@ -1394,46 +1412,46 @@ LiftError lift_step_fast(const LiftRom *rom, LiftState *state, uint8_t pad1, uin
             case 0xBC: F_ABX(a); F_READ(a, Y); F_NZ(Y); break;
 
             /* STA / STX / STY */
-            case 0x85: if (__builtin_expect(saw_en, 0)) return LIFT_ERR_EARLY_NMI_ENABLE; ram[F_ZP()] = A; break;
-            case 0x95: if (__builtin_expect(saw_en, 0)) return LIFT_ERR_EARLY_NMI_ENABLE; ram[F_ZPX()] = A; break;
+            case 0x85: if (FAST_UNLIKELY(saw_en)) return LIFT_ERR_EARLY_NMI_ENABLE; ram[F_ZP()] = A; break;
+            case 0x95: if (FAST_UNLIKELY(saw_en)) return LIFT_ERR_EARLY_NMI_ENABLE; ram[F_ZPX()] = A; break;
             case 0x8D: F_FETCH16(a); F_WRITE(a, A); break;
             case 0x9D: F_ABX(a); F_WRITE(a, A); break;
             case 0x99: F_ABY(a); F_WRITE(a, A); break;
             case 0x81: F_IZX(a); F_WRITE(a, A); break;
             case 0x91: F_IZY(a); F_WRITE(a, A); break;
 
-            case 0x86: if (__builtin_expect(saw_en, 0)) return LIFT_ERR_EARLY_NMI_ENABLE; ram[F_ZP()] = X; break;
-            case 0x96: if (__builtin_expect(saw_en, 0)) return LIFT_ERR_EARLY_NMI_ENABLE; ram[F_ZPY()] = X; break;
+            case 0x86: if (FAST_UNLIKELY(saw_en)) return LIFT_ERR_EARLY_NMI_ENABLE; ram[F_ZP()] = X; break;
+            case 0x96: if (FAST_UNLIKELY(saw_en)) return LIFT_ERR_EARLY_NMI_ENABLE; ram[F_ZPY()] = X; break;
             case 0x8E: F_FETCH16(a); F_WRITE(a, X); break;
 
-            case 0x84: if (__builtin_expect(saw_en, 0)) return LIFT_ERR_EARLY_NMI_ENABLE; ram[F_ZP()] = Y; break;
-            case 0x94: if (__builtin_expect(saw_en, 0)) return LIFT_ERR_EARLY_NMI_ENABLE; ram[F_ZPX()] = Y; break;
+            case 0x84: if (FAST_UNLIKELY(saw_en)) return LIFT_ERR_EARLY_NMI_ENABLE; ram[F_ZP()] = Y; break;
+            case 0x94: if (FAST_UNLIKELY(saw_en)) return LIFT_ERR_EARLY_NMI_ENABLE; ram[F_ZPX()] = Y; break;
             case 0x8C: F_FETCH16(a); F_WRITE(a, Y); break;
 
             /* RMW */
-            case 0x0A: P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (A >> 7) | NZ_TBL[(uint8_t)(A << 1)]); A = (uint8_t)(A << 1); break;
-            case 0x06: a = F_ZP(); v = ram[a]; P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | NZ_TBL[(uint8_t)(v << 1)]); F_WRITE(a, (uint8_t)(v << 1)); break;
-            case 0x16: a = F_ZPX(); v = ram[a]; P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | NZ_TBL[(uint8_t)(v << 1)]); F_WRITE(a, (uint8_t)(v << 1)); break;
-            case 0x0E: F_FETCH16(a); F_READ(a, v); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | NZ_TBL[(uint8_t)(v << 1)]); F_WRITE(a, (uint8_t)(v << 1)); break;
-            case 0x1E: F_ABX(a); F_READ(a, v); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | NZ_TBL[(uint8_t)(v << 1)]); F_WRITE(a, (uint8_t)(v << 1)); break;
+            case 0x0A: P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (A >> 7) | fast_nz((uint8_t)(A << 1))); A = (uint8_t)(A << 1); break;
+            case 0x06: a = F_ZP(); v = ram[a]; P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | fast_nz((uint8_t)(v << 1))); F_WRITE(a, (uint8_t)(v << 1)); break;
+            case 0x16: a = F_ZPX(); v = ram[a]; P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | fast_nz((uint8_t)(v << 1))); F_WRITE(a, (uint8_t)(v << 1)); break;
+            case 0x0E: F_FETCH16(a); F_READ(a, v); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | fast_nz((uint8_t)(v << 1))); F_WRITE(a, (uint8_t)(v << 1)); break;
+            case 0x1E: F_ABX(a); F_READ(a, v); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | fast_nz((uint8_t)(v << 1))); F_WRITE(a, (uint8_t)(v << 1)); break;
 
-            case 0x4A: P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (A & 1u) | NZ_TBL[A >> 1]); A >>= 1; break;
-            case 0x46: a = F_ZP(); v = ram[a]; P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | NZ_TBL[v >> 1]); F_WRITE(a, (uint8_t)(v >> 1)); break;
-            case 0x56: a = F_ZPX(); v = ram[a]; P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | NZ_TBL[v >> 1]); F_WRITE(a, (uint8_t)(v >> 1)); break;
-            case 0x4E: F_FETCH16(a); F_READ(a, v); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | NZ_TBL[v >> 1]); F_WRITE(a, (uint8_t)(v >> 1)); break;
-            case 0x5E: F_ABX(a); F_READ(a, v); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | NZ_TBL[v >> 1]); F_WRITE(a, (uint8_t)(v >> 1)); break;
+            case 0x4A: P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (A & 1u) | fast_nz(A >> 1)); A >>= 1; break;
+            case 0x46: a = F_ZP(); v = ram[a]; P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | fast_nz(v >> 1)); F_WRITE(a, (uint8_t)(v >> 1)); break;
+            case 0x56: a = F_ZPX(); v = ram[a]; P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | fast_nz(v >> 1)); F_WRITE(a, (uint8_t)(v >> 1)); break;
+            case 0x4E: F_FETCH16(a); F_READ(a, v); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | fast_nz(v >> 1)); F_WRITE(a, (uint8_t)(v >> 1)); break;
+            case 0x5E: F_ABX(a); F_READ(a, v); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | fast_nz(v >> 1)); F_WRITE(a, (uint8_t)(v >> 1)); break;
 
-            case 0x2A: { uint8_t r = (uint8_t)((A << 1) | (P & 1u)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (A >> 7) | NZ_TBL[r]); A = r; break; }
-            case 0x26: { a = F_ZP(); v = ram[a]; uint8_t r = (uint8_t)((v << 1) | (P & 1u)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | NZ_TBL[r]); F_WRITE(a, r); break; }
-            case 0x36: { a = F_ZPX(); v = ram[a]; uint8_t r = (uint8_t)((v << 1) | (P & 1u)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | NZ_TBL[r]); F_WRITE(a, r); break; }
-            case 0x2E: { F_FETCH16(a); F_READ(a, v); uint8_t r = (uint8_t)((v << 1) | (P & 1u)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | NZ_TBL[r]); F_WRITE(a, r); break; }
-            case 0x3E: { F_ABX(a); F_READ(a, v); uint8_t r = (uint8_t)((v << 1) | (P & 1u)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | NZ_TBL[r]); F_WRITE(a, r); break; }
+            case 0x2A: { uint8_t r = (uint8_t)((A << 1) | (P & 1u)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (A >> 7) | fast_nz(r)); A = r; break; }
+            case 0x26: { a = F_ZP(); v = ram[a]; uint8_t r = (uint8_t)((v << 1) | (P & 1u)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | fast_nz(r)); F_WRITE(a, r); break; }
+            case 0x36: { a = F_ZPX(); v = ram[a]; uint8_t r = (uint8_t)((v << 1) | (P & 1u)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | fast_nz(r)); F_WRITE(a, r); break; }
+            case 0x2E: { F_FETCH16(a); F_READ(a, v); uint8_t r = (uint8_t)((v << 1) | (P & 1u)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | fast_nz(r)); F_WRITE(a, r); break; }
+            case 0x3E: { F_ABX(a); F_READ(a, v); uint8_t r = (uint8_t)((v << 1) | (P & 1u)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v >> 7) | fast_nz(r)); F_WRITE(a, r); break; }
 
-            case 0x6A: { uint8_t r = (uint8_t)((A >> 1) | ((P & 1u) << 7)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (A & 1u) | NZ_TBL[r]); A = r; break; }
-            case 0x66: { a = F_ZP(); v = ram[a]; uint8_t r = (uint8_t)((v >> 1) | ((P & 1u) << 7)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | NZ_TBL[r]); F_WRITE(a, r); break; }
-            case 0x76: { a = F_ZPX(); v = ram[a]; uint8_t r = (uint8_t)((v >> 1) | ((P & 1u) << 7)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | NZ_TBL[r]); F_WRITE(a, r); break; }
-            case 0x6E: { F_FETCH16(a); F_READ(a, v); uint8_t r = (uint8_t)((v >> 1) | ((P & 1u) << 7)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | NZ_TBL[r]); F_WRITE(a, r); break; }
-            case 0x7E: { F_ABX(a); F_READ(a, v); uint8_t r = (uint8_t)((v >> 1) | ((P & 1u) << 7)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | NZ_TBL[r]); F_WRITE(a, r); break; }
+            case 0x6A: { uint8_t r = (uint8_t)((A >> 1) | ((P & 1u) << 7)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (A & 1u) | fast_nz(r)); A = r; break; }
+            case 0x66: { a = F_ZP(); v = ram[a]; uint8_t r = (uint8_t)((v >> 1) | ((P & 1u) << 7)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | fast_nz(r)); F_WRITE(a, r); break; }
+            case 0x76: { a = F_ZPX(); v = ram[a]; uint8_t r = (uint8_t)((v >> 1) | ((P & 1u) << 7)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | fast_nz(r)); F_WRITE(a, r); break; }
+            case 0x6E: { F_FETCH16(a); F_READ(a, v); uint8_t r = (uint8_t)((v >> 1) | ((P & 1u) << 7)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | fast_nz(r)); F_WRITE(a, r); break; }
+            case 0x7E: { F_ABX(a); F_READ(a, v); uint8_t r = (uint8_t)((v >> 1) | ((P & 1u) << 7)); P = (uint8_t)((P & ~(LIFT_FLAG_C|LIFT_FLAG_N|LIFT_FLAG_Z)) | (v & 1u) | fast_nz(r)); F_WRITE(a, r); break; }
 
             case 0xE6: a = F_ZP(); v = (uint8_t)(ram[a] + 1u); F_NZ(v); F_WRITE(a, v); break;
             case 0xF6: a = F_ZPX(); v = (uint8_t)(ram[a] + 1u); F_NZ(v); F_WRITE(a, v); break;
@@ -1466,10 +1484,10 @@ LiftError lift_step_fast(const LiftRom *rom, LiftState *state, uint8_t pad1, uin
             case 0xF8: P |= LIFT_FLAG_D; break;
 
             /* Stack */
-            case 0x48: if (__builtin_expect(S == 0, 0)) return LIFT_ERR_SP_WRAP; ram[0x0100u | S] = A; S--; break;
-            case 0x08: if (__builtin_expect(S == 0, 0)) return LIFT_ERR_SP_WRAP; ram[0x0100u | S] = (uint8_t)(P | 0x30u); S--; break;
-            case 0x68: if (__builtin_expect(S == 0xFFu, 0)) return LIFT_ERR_SP_WRAP; S++; A = ram[0x0100u | S]; F_NZ(A); break;
-            case 0x28: if (__builtin_expect(S == 0xFFu, 0)) return LIFT_ERR_SP_WRAP; S++; P = (uint8_t)((ram[0x0100u | S] | LIFT_FLAG_U) & ~LIFT_FLAG_B); break;
+            case 0x48: if (FAST_UNLIKELY(S == 0)) return LIFT_ERR_SP_WRAP; ram[0x0100u | S] = A; S--; break;
+            case 0x08: if (FAST_UNLIKELY(S == 0)) return LIFT_ERR_SP_WRAP; ram[0x0100u | S] = (uint8_t)(P | 0x30u); S--; break;
+            case 0x68: if (FAST_UNLIKELY(S == 0xFFu)) return LIFT_ERR_SP_WRAP; S++; A = ram[0x0100u | S]; F_NZ(A); break;
+            case 0x28: if (FAST_UNLIKELY(S == 0xFFu)) return LIFT_ERR_SP_WRAP; S++; P = (uint8_t)((ram[0x0100u | S] | LIFT_FLAG_U) & ~LIFT_FLAG_B); break;
 
             /* Branches */
             case 0x10: { int8_t r = (int8_t)F_FETCH8(); if (!(P & LIFT_FLAG_N)) pc = (uint16_t)(pc + (int16_t)r); break; }
@@ -1484,7 +1502,7 @@ LiftError lift_step_fast(const LiftRom *rom, LiftState *state, uint8_t pad1, uin
             /* Control flow */
             case 0x4C:
                 F_FETCH16(pc);
-                if (__builtin_expect(pc < 0x8000u, 0)) return (pc < 0x2000u) ? LIFT_ERR_JUMP_RAM : LIFT_ERR_PC_OUT_OF_ROM;
+                if (FAST_UNLIKELY(pc < 0x8000u)) return (pc < 0x2000u) ? LIFT_ERR_JUMP_RAM : LIFT_ERR_PC_OUT_OF_ROM;
                 break;
             case 0x6C: {
                 uint16_t ptr; F_FETCH16(ptr);
@@ -1492,29 +1510,29 @@ LiftError lift_step_fast(const LiftRom *rom, LiftState *state, uint8_t pad1, uin
                 F_READ(ptr, lo);
                 F_READ((uint16_t)((ptr & 0xFF00u) | ((ptr + 1u) & 0x00FFu)), hi);
                 pc = (uint16_t)(lo | ((uint16_t)hi << 8));
-                if (__builtin_expect(pc < 0x8000u, 0)) return (pc < 0x2000u) ? LIFT_ERR_JUMP_RAM : LIFT_ERR_PC_OUT_OF_ROM;
+                if (FAST_UNLIKELY(pc < 0x8000u)) return (pc < 0x2000u) ? LIFT_ERR_JUMP_RAM : LIFT_ERR_PC_OUT_OF_ROM;
                 break;
             }
             case 0x20: {
                 uint16_t targ; F_FETCH16(targ);
                 uint16_t ret = (uint16_t)(pc - 1u);
-                if (__builtin_expect(S < 2u, 0)) return LIFT_ERR_SP_WRAP;
+                if (FAST_UNLIKELY(S < 2u)) return LIFT_ERR_SP_WRAP;
                 ram[0x0100u | S] = (uint8_t)(ret >> 8); S--;
                 ram[0x0100u | S] = (uint8_t)(ret & 0xFFu); S--;
                 pc = targ;
-                if (__builtin_expect(pc < 0x8000u, 0)) return (pc < 0x2000u) ? LIFT_ERR_JUMP_RAM : LIFT_ERR_PC_OUT_OF_ROM;
+                if (FAST_UNLIKELY(pc < 0x8000u)) return (pc < 0x2000u) ? LIFT_ERR_JUMP_RAM : LIFT_ERR_PC_OUT_OF_ROM;
                 break;
             }
             case 0x60: {
-                if (__builtin_expect(S >= 0xFEu, 0)) return LIFT_ERR_SP_WRAP;
+                if (FAST_UNLIKELY(S >= 0xFEu)) return LIFT_ERR_SP_WRAP;
                 S++; uint8_t lo = ram[0x0100u | S];
                 S++; uint8_t hi = ram[0x0100u | S];
                 pc = (uint16_t)((uint16_t)(lo | ((uint16_t)hi << 8)) + 1u);
-                if (__builtin_expect(pc < 0x8000u, 0)) return (pc < 0x2000u) ? LIFT_ERR_JUMP_RAM : LIFT_ERR_PC_OUT_OF_ROM;
+                if (FAST_UNLIKELY(pc < 0x8000u)) return (pc < 0x2000u) ? LIFT_ERR_JUMP_RAM : LIFT_ERR_PC_OUT_OF_ROM;
                 break;
             }
             case 0x40: {
-                if (__builtin_expect(S >= 0xFDu, 0)) return LIFT_ERR_SP_WRAP;
+                if (FAST_UNLIKELY(S >= 0xFDu)) return LIFT_ERR_SP_WRAP;
                 S++; P = (uint8_t)((ram[0x0100u | S] | LIFT_FLAG_U) & ~LIFT_FLAG_B);
                 S++; uint8_t lo = ram[0x0100u | S];
                 S++; uint8_t hi = ram[0x0100u | S];
@@ -1528,7 +1546,7 @@ LiftError lift_step_fast(const LiftRom *rom, LiftState *state, uint8_t pad1, uin
             }
             case 0x00: {
                 pc++;
-                if (__builtin_expect(S < 3u, 0)) return LIFT_ERR_SP_WRAP;
+                if (FAST_UNLIKELY(S < 3u)) return LIFT_ERR_SP_WRAP;
                 ram[0x0100u | S] = (uint8_t)(pc >> 8); S--;
                 ram[0x0100u | S] = (uint8_t)(pc & 0xFFu); S--;
                 ram[0x0100u | S] = (uint8_t)(P | 0x30u); S--;

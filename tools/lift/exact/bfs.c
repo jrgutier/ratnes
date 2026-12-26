@@ -18,7 +18,7 @@ static double now_sec(void) {
 }
 
 static int default_threads(int requested) {
-    if (requested > 0) return requested;
+    if (requested > 0) return requested > 16 ? 16 : requested;
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     if (n < 1) n = 1;
     if (n > 16) n = 16;
@@ -55,18 +55,24 @@ static void build_key_spec(const uint8_t byte_mask[LIFT_RAM_SIZE], KeySpec *ks) 
     ks->full_ram = all_ff;
 }
 
+/* A LiftState is 2070 bytes. Odd rows of a batch need not be 8-byte aligned. */
+static inline uint64_t ram_word(const uint8_t *ram, int w) {
+    uint64_t word;
+    memcpy(&word, ram + 8*w, sizeof(word));
+    return word;
+}
+
 static inline uint64_t hash_key_spec(const uint8_t *ram, const KeySpec *ks) {
     uint64_t h = 14695981039346656037ULL;
-    const uint64_t *rw = (const uint64_t *)ram;
     if (ks->full_ram) {
         for (int i = 0; i < LIFT_RAM_SIZE / 8; i++) {
-            h ^= rw[i];
+            h ^= ram_word(ram, i);
             h *= 1099511628211ULL;
         }
     } else {
         for (int i = 0; i < ks->n_active_words; i++) {
             int w = ks->active_words[i];
-            h ^= (rw[w] & ks->wmask[w]);
+            h ^= (ram_word(ram, w) & ks->wmask[w]);
             h *= 1099511628211ULL;
         }
     }
@@ -78,29 +84,25 @@ static inline uint64_t hash_key_spec(const uint8_t *ram, const KeySpec *ks) {
 
 static inline int eq_key_spec(const uint8_t *a, const uint8_t *b, const KeySpec *ks) {
     if (ks->full_ram) return memcmp(a, b, LIFT_RAM_SIZE) == 0;
-    const uint64_t *aw = (const uint64_t *)a;
-    const uint64_t *bw = (const uint64_t *)b;
     for (int i = 0; i < ks->n_active_words; i++) {
         int w = ks->active_words[i];
-        if (((aw[w] ^ bw[w]) & ks->wmask[w]) != 0) return 0;
+        if (((ram_word(a, w) ^ ram_word(b, w)) & ks->wmask[w]) != 0) return 0;
     }
     return 1;
 }
 
 static inline int eq_ram_vs_packed(const uint8_t *ram, const uint64_t *packed, const KeySpec *ks) {
-    const uint64_t *rw = (const uint64_t *)ram;
     for (int i = 0; i < ks->n_active_words; i++) {
         int w = ks->active_words[i];
-        if ((rw[w] & ks->wmask[w]) != packed[i]) return 0;
+        if ((ram_word(ram, w) & ks->wmask[w]) != packed[i]) return 0;
     }
     return 1;
 }
 
 static inline void pack_key_words(const uint8_t *ram, const KeySpec *ks, uint64_t *dst) {
-    const uint64_t *rw = (const uint64_t *)ram;
     for (int i = 0; i < ks->n_active_words; i++) {
         int w = ks->active_words[i];
-        dst[i] = rw[w] & ks->wmask[w];
+        dst[i] = ram_word(ram, w) & ks->wmask[w];
     }
 }
 
@@ -298,7 +300,7 @@ static void *bfs_worker(void *arg) {
                     uint16_t pos = (uint16_t)(((uint16_t)child.ram[sh->cfg->pos_hi_addr] << 8) |
                                               child.ram[sh->cfg->pos_lo_addr]);
                     uint16_t ref = sh->cfg->ref_pos[sh->depth];
-                    if ((int)pos + sh->cfg->budget_W < (int)ref) {
+                    if ((int64_t)pos + sh->cfg->budget_W < ref) {
                         loc_pruned++;
                         continue;
                     }
@@ -343,113 +345,199 @@ static void *bfs_worker(void *arg) {
     return NULL;
 }
 
+static void cpu_layer(BfsShared *sh, int nthreads) {
+    if ((size_t)nthreads > sh->cur_count) nthreads = (int)sh->cur_count;
+    pthread_mutex_init(&sh->mu, NULL);
+    pthread_t tids[16];
+    int created = 0;
+    while (created < nthreads - 1 &&
+           !pthread_create(&tids[created], NULL, bfs_worker, sh)) created++;
+    bfs_worker(sh);
+    for (int i = 0; i < created; i++) pthread_join(tids[i], NULL);
+    pthread_mutex_destroy(&sh->mu);
+}
+
+static int all_ok(const uint8_t *status, size_t n) {
+    unsigned errors = 0;
+    for (size_t i = 0; i < n; i++) errors |= status[i];
+    return errors == LIFT_OK;
+}
+
+/* The common case has long runs of duplicates. Scan them a vector at a
+ * time with memchr, after checking that no lane failed or needs pruning. */
+static size_t collect_batch(BfsShared *sh, const uint8_t *marks, size_t n, uint32_t *ids,
+                            size_t available, uint16_t *max_pos) {
+    size_t count = 0;
+    if (!sh->cfg->use_budget && n <= available && all_ok(marks, n)) {
+        const uint8_t *dups = marks + n;
+        for (size_t i = 0; i < n; i++) {
+            if (dups[i]) {
+                const uint8_t *winner = memchr(dups + i, 0, n - i);
+                if (!winner) break;
+                i = (size_t)(winner - dups);
+            }
+            ids[count++] = (uint32_t)i;
+        }
+        sh->expanded += n;
+        sh->dups += n - count;
+        return count;
+    }
+    for (size_t i = 0; i < n; i++) {
+        sh->expanded++;
+        if (marks[i] == GPU_PRUNED) sh->pruned++;
+        else if (marks[i] != LIFT_OK) {
+            sh->first_err = (LiftError)marks[i];
+            break;
+        } else if (marks[n + i]) sh->dups++;
+        else if (count >= available) {
+            sh->next_set->oom = 1;
+            sh->next_idx += i / 256;
+            break;
+        } else {
+            ids[count++] = (uint32_t)i;
+            if (sh->cfg->use_budget) {
+                uint16_t pos = (uint16_t)(marks[2*n+i] * 256u + marks[3*n+i]);
+                if (pos > *max_pos) *max_pos = pos;
+            }
+        }
+    }
+    return count;
+}
+
+/* The input is the host layer on entry to the GPU path. From the second
+ * layer on, both frontiers live on the GPU. Only status, progress bytes
+ * and winner indices cross the bus, in serial (parent, pad) order. */
+static int gpu_layer(BfsShared *sh, LiftGpu *gpu, uint16_t *max_pos) {
+    const BfsConfig *cfg = sh->cfg;
+    int64_t cutoff = cfg->use_budget ? (int64_t)cfg->ref_pos[sh->depth] - cfg->budget_W : 0;
+    unsigned min_pos = cutoff <= 0 ? 0 : cutoff > 65535 ? 65536 : (unsigned)cutoff;
+    unsigned hi = cfg->use_budget ? cfg->pos_hi_addr : LIFT_RAM_SIZE;
+    LayerSet *next = sh->next_set;
+    size_t capacity = gpu_capacity(gpu);
+    if (gpu_begin_layer(gpu, sh->cur_count)) return -1;
+    while (sh->next_idx < sh->cur_count) {
+        size_t remaining = sh->cur_count - sh->next_idx;
+        size_t batch = gpu_batch_parents(gpu, sh->next_idx, next->count);
+        size_t parents = remaining < batch ? remaining : batch;
+        const uint8_t *marks = gpu_expand(gpu, sh->cur_states, sh->next_idx, parents,
+                                          0, hi, cfg->pos_lo_addr, min_pos);
+        if (!marks) return -1;
+        size_t available = capacity - remaining - next->count;
+        size_t count = collect_batch(sh, marks, parents * 256, gpu_winners(gpu), available, max_pos);
+        if (next->oom || sh->first_err != LIFT_OK) {
+            next->count += count;
+            return 0;
+        }
+        if (gpu_commit(gpu, next->count, count)) return -1;
+        next->count += count;
+        sh->next_idx += parents;
+    }
+    return gpu_end_layer(gpu);
+}
+
+static void print_config(FILE *out, const BfsConfig *cfg, const KeySpec *ks, int threads) {
+    int key_bits = 0;
+    for (int i = 0; i < ks->len; i++) key_bits += __builtin_popcount((unsigned)ks->masks[i]);
+    fprintf(out, "bfs_config: key_bytes=%d key_bits=%d max_depth=%d max_mem_mb=%zu threads=%d budget=%s",
+            ks->len, key_bits, cfg->max_depth, cfg->max_mem_bytes / (1024u * 1024u), threads,
+            cfg->use_budget ? "yes" : "no");
+    if (cfg->use_budget)
+        fprintf(out, " pos=%04X:%04X W=%d", cfg->pos_hi_addr, cfg->pos_lo_addr, cfg->budget_W);
+    fprintf(out, "\ndepth 0 states 1\n");
+    fflush(out);
+}
+
+static void print_layer(FILE *out, const BfsShared *sh, const LiftGpu *gpu,
+                        double dt, uint16_t max_pos) {
+    const LayerSet *next = sh->next_set;
+    const BfsConfig *cfg = sh->cfg;
+    size_t bytes = gpu ? gpu_layer_bytes(gpu, next->count)
+                       : (sh->cur_count + next->cap) * sizeof(LiftState) + next->ht_cap * sizeof(HtSlot);
+    size_t peak_mb = bytes / (1024u * 1024u);
+    if (next->oom) {
+        fprintf(out, "depth %d OOM_PARTIAL states>=%zu parents_done=%zu/%zu expanded=%llu pruned=%llu dups=%llu peak_mb=%zu time=%.2fs\n",
+                sh->depth, next->count, sh->next_idx, sh->cur_count,
+                (unsigned long long)sh->expanded, (unsigned long long)sh->pruned,
+                (unsigned long long)sh->dups, peak_mb, dt);
+        fflush(out);
+        return;
+    }
+    fprintf(out, "depth %d states %zu expanded %llu pruned %llu dups %llu peak_mb %zu time %.3fs",
+            sh->depth, next->count, (unsigned long long)sh->expanded, (unsigned long long)sh->pruned,
+            (unsigned long long)sh->dups, peak_mb, dt);
+    if (cfg->use_budget && next->count) {
+        for (size_t i = 0; !gpu && i < next->count; i++) {
+            const uint8_t *ram = next->states[i].ram;
+            uint16_t pos = (uint16_t)(ram[cfg->pos_hi_addr] * 256u + ram[cfg->pos_lo_addr]);
+            if (pos > max_pos) max_pos = pos;
+        }
+        fprintf(out, " ref_pos %u max_pos %u", cfg->ref_pos[sh->depth], max_pos);
+    }
+    fprintf(out, "\n");
+    fflush(out);
+}
+
 int bfs_run(const LiftRom *rom, const LiftState *start_state, const BfsConfig *cfg, FILE *out) {
     KeySpec ks;
     build_key_spec(cfg->key_byte_mask, &ks);
-    int key_bits = 0;
-    for (int i = 0; i < ks.len; i++) key_bits += __builtin_popcount((unsigned)ks.masks[i]);
     int nthreads = default_threads(cfg->num_threads);
+    LiftState *cur = NULL;
+    size_t host_bytes = 0;
+    size_t count = 1;
+    LiftGpu *gpu = NULL;
+    LiftBackend mode = cfg->backend;
+    int rc = 0;
+    print_config(out, cfg, &ks, nthreads);
 
-    LiftState *cur_states = (LiftState *)malloc(sizeof(LiftState));
-    if (!cur_states) return -1;
-    cur_states[0] = *start_state;
-    size_t cur_count = 1;
-
-    fprintf(out, "bfs_config: key_bytes=%d key_bits=%d max_depth=%d max_mem_mb=%zu threads=%d budget=%s",
-            ks.len, key_bits, cfg->max_depth, cfg->max_mem_bytes / (1024u * 1024u), nthreads,
-            cfg->use_budget ? "yes" : "no");
-    if (cfg->use_budget) {
-        fprintf(out, " pos=%04X:%04X W=%d", cfg->pos_hi_addr, cfg->pos_lo_addr, cfg->budget_W);
-    }
-    fprintf(out, "\n");
-    fprintf(out, "depth 0 states 1\n");
-    fflush(out);
-
-    for (int d = 1; d <= cfg->max_depth; d++) {
+    for (int d = 1; count && d <= cfg->max_depth; d++) {
         double t0 = now_sec();
-        size_t cur_bytes = cur_count * sizeof(LiftState);
-        LayerSet next_set;
-        if (ls_init(&next_set, &ks, cfg->max_mem_bytes, cur_bytes) != 0) {
+        /* Avoid driver startup for narrow searches and small final layers.
+         * Once opened, the device owns all subsequent frontiers. */
+        int try_auto = count >= 32 && (d < cfg->max_depth || count >= 2048);
+        if (!gpu && mode != LIFT_CPU && cfg->max_mem_bytes > host_bytes &&
+            (mode != LIFT_AUTO || try_auto)) {
+            /* The CPU frontier stays alive until the first GPU layer finishes. */
+            size_t limit = cfg->max_mem_bytes - host_bytes;
+            gpu = gpu_open(mode, rom, cfg->key_byte_mask, NULL, limit, 0);
+            if (!gpu && mode != LIFT_AUTO) {
+                rc = -1;
+                break;
+            }
+            if (!gpu) mode = LIFT_CPU;
+        }
+        LayerSet next = {0};
+        size_t cur_bytes = cur ? host_bytes : count * sizeof(*cur);
+        if (gpu ? count >= gpu_capacity(gpu) : ls_init(&next, &ks, cfg->max_mem_bytes, cur_bytes)) {
             fprintf(out, "depth %d OOM before start (cur_bytes=%zu)\n", d, cur_bytes);
             break;
         }
-
-        BfsShared sh;
-        memset(&sh, 0, sizeof(sh));
-        sh.rom = rom;
-        sh.cfg = cfg;
-        sh.cur_states = cur_states;
-        sh.cur_count = cur_count;
-        sh.depth = d;
-        sh.ks = &ks;
-        sh.next_set = &next_set;
-        pthread_mutex_init(&sh.mu, NULL);
-
-        int active_threads = nthreads;
-        if ((size_t)active_threads > cur_count) active_threads = (int)cur_count;
-        if (active_threads <= 1) {
-            bfs_worker(&sh);
-        } else {
-            pthread_t tids[16];
-            for (int i = 0; i < active_threads; i++) {
-                pthread_create(&tids[i], NULL, bfs_worker, &sh);
-            }
-            for (int i = 0; i < active_threads; i++) {
-                pthread_join(tids[i], NULL);
-            }
-        }
-        pthread_mutex_destroy(&sh.mu);
-        double dt = now_sec() - t0;
-
-        if (sh.first_err != LIFT_OK) {
-            fprintf(out, "depth %d ERROR: %s\n", d, lift_error_name(sh.first_err));
-            ls_free_all(&next_set);
-            free(cur_states);
-            return -1;
-        }
-
-        size_t peak_mb = (cur_bytes + next_set.cap * sizeof(LiftState) +
-                          next_set.ht_cap * sizeof(HtSlot)) / (1024u * 1024u);
-
-        if (next_set.oom) {
-            fprintf(out, "depth %d OOM_PARTIAL states>=%zu parents_done=%zu/%zu expanded=%llu pruned=%llu dups=%llu peak_mb=%zu time=%.2fs\n",
-                    d, next_set.count, sh.next_idx, cur_count,
-                    (unsigned long long)sh.expanded, (unsigned long long)sh.pruned,
-                    (unsigned long long)sh.dups, peak_mb, dt);
-            fflush(out);
-            ls_free_all(&next_set);
+        BfsShared sh = { .rom = rom, .cfg = cfg, .cur_states = d == 1 ? start_state : cur, .cur_count = count,
+                         .depth = d, .ks = &ks, .next_set = &next };
+        uint16_t max_pos = 0;
+        if (gpu) rc = gpu_layer(&sh, gpu, &max_pos);
+        else cpu_layer(&sh, nthreads);
+        if (rc || sh.first_err != LIFT_OK) {
+            fprintf(out, "depth %d ERROR: %s\n", d,
+                    rc ? "GPU expansion failed" : lift_error_name(sh.first_err));
+            rc = -1;
+        } else print_layer(out, &sh, gpu, now_sec() - t0, max_pos);
+        if (rc || next.oom || !next.count) {
+            ls_free_all(&next);
             break;
         }
-
-        fprintf(out, "depth %d states %zu expanded %llu pruned %llu dups %llu peak_mb %zu time %.3fs",
-                d, next_set.count, (unsigned long long)sh.expanded,
-                (unsigned long long)sh.pruned, (unsigned long long)sh.dups, peak_mb, dt);
-        if (cfg->use_budget && next_set.count > 0) {
-            uint16_t max_pos = 0;
-            for (size_t i = 0; i < next_set.count; i++) {
-                uint16_t p = (uint16_t)(((uint16_t)next_set.states[i].ram[cfg->pos_hi_addr] << 8) |
-                                        next_set.states[i].ram[cfg->pos_lo_addr]);
-                if (p > max_pos) max_pos = p;
-            }
-            fprintf(out, " ref_pos %u max_pos %u", cfg->ref_pos[d], max_pos);
+        ls_free_ht(&next);
+        free(cur);
+        count = next.count;
+        cur = next.states;
+        if (cur) {
+            LiftState *smaller = realloc(cur, count * sizeof(*cur));
+            host_bytes = (smaller ? count : next.cap) * sizeof(*cur);
+            if (smaller) cur = smaller;
         }
-        fprintf(out, "\n");
-        fflush(out);
-
-        ls_free_ht(&next_set);
-        free(cur_states);
-        if (next_set.count == 0) {
-            cur_states = NULL;
-            cur_count = 0;
-            break;
-        }
-        LiftState *shrunk = (LiftState *)realloc(next_set.states, next_set.count * sizeof(LiftState));
-        cur_states = shrunk ? shrunk : next_set.states;
-        cur_count = next_set.count;
     }
-
-    free(cur_states);
-    return 0;
+    gpu_close(gpu);
+    free(cur);
+    return rc;
 }
 
 /* ==================== Section 4: 65,536-Button Sweep ==================== */
@@ -479,7 +567,10 @@ static int bt_init(BtnTable *bt, const KeySpec *ks) {
     bt->pool_cap = 1024;
     bt->ht = (BtnSlot *)calloc(BTN_HT_SIZE, sizeof(BtnSlot));
     bt->pool = (uint64_t *)malloc(bt->pool_cap * bt->words_per_key * sizeof(uint64_t));
-    return (bt->ht && bt->pool) ? 0 : -1;
+    if (bt->ht && bt->pool) return 0;
+    free(bt->ht);
+    free(bt->pool);
+    return -1;
 }
 
 static void bt_free(BtnTable *bt) {
@@ -542,6 +633,47 @@ typedef struct {
     LiftError first_err;
 } BtnShared;
 
+static void buttons_progress(BtnShared *sh) {
+    sh->done_steps++;
+    if (sh->progress_out && (sh->done_steps % 500 == 0 || sh->done_steps == sh->nsteps)) {
+        double dt = now_sec() - sh->t0;
+        fprintf(sh->progress_out, "buttons progress: %zu/%zu steps (%.1fs, %.1f steps/s)\n",
+                sh->done_steps, sh->nsteps, dt, (double)sh->done_steps / (dt > 1e-6 ? dt : 1e-6));
+        fflush(sh->progress_out);
+    }
+}
+
+static int gpu_buttons(BtnShared *sh, LiftGpu *gpu) {
+    size_t batch = gpu_batch_size(gpu) / 65536;
+    for (size_t s = 0; s < sh->nsteps; s += batch) {
+        size_t steps = sh->nsteps - s < batch ? sh->nsteps - s : batch;
+        const uint8_t *marks = gpu_expand(gpu, sh->states, s, steps, 1, 0, 0, 0);
+        if (!marks) return -1;
+        size_t n = steps * 65536;
+        for (size_t k = 0; k < steps; k++) {
+            uint32_t a = 0, b = 0;
+            for (size_t pad = 0; pad < 65536; pad++) {
+                size_t i = k * 65536 + pad;
+                if (marks[i] != LIFT_OK) {
+                    fprintf(stderr, "buttons step %zu input %04zx: %s\n", s + k + 1, pad,
+                            lift_error_name((LiftError)marks[i]));
+                    return -1;
+                }
+                a += !marks[n + i];
+                if (sh->has_ks2) b += !marks[2*n + i];
+                if (pad == 255) {
+                    if (sh->out_256) sh->out_256[s + k] = a;
+                    if (sh->has_ks2 && sh->out2_256) sh->out2_256[s + k] = b;
+                }
+            }
+            sh->out_65536[s + k] = a;
+            if (sh->has_ks2) sh->out2_65536[s + k] = b;
+            buttons_progress(sh);
+        }
+    }
+    return 0;
+}
+
 static void *buttons_worker(void *arg) {
     BtnShared *sh = (BtnShared *)arg;
     BtnTable bt1, bt2;
@@ -593,13 +725,7 @@ static void *buttons_worker(void *arg) {
         }
 
         pthread_mutex_lock(&sh->mu);
-        sh->done_steps++;
-        if (sh->progress_out && (sh->done_steps % 500 == 0 || sh->done_steps == sh->nsteps)) {
-            double dt = now_sec() - sh->t0;
-            fprintf(sh->progress_out, "buttons progress: %zu/%zu steps (%.1fs, %.1f steps/s)\n",
-                    sh->done_steps, sh->nsteps, dt, (double)sh->done_steps / (dt > 1e-6 ? dt : 1e-6));
-            fflush(sh->progress_out);
-        }
+        buttons_progress(sh);
         pthread_mutex_unlock(&sh->mu);
     }
 
@@ -609,14 +735,28 @@ cleanup:
     return NULL;
 }
 
-int buttons_sweep(const LiftRom *rom, const LiftState *init_state,
+static int cpu_buttons(BtnShared *sh, int num_threads) {
+    int nt = default_threads(num_threads);
+    if (sh->nsteps < (size_t)nt) nt = (int)sh->nsteps;
+    pthread_t tids[16];
+    int created = 0;
+    pthread_mutex_init(&sh->mu, NULL);
+    while (created < nt - 1 &&
+           !pthread_create(&tids[created], NULL, buttons_worker, sh)) created++;
+    buttons_worker(sh);
+    for (int i = 0; i < created; i++) pthread_join(tids[i], NULL);
+    pthread_mutex_destroy(&sh->mu);
+    return sh->first_err == LIFT_OK && sh->done_steps == sh->nsteps ? 0 : -1;
+}
+
+int buttons_sweep_on(const LiftRom *rom, const LiftState *init_state,
                   const uint8_t *step_p1, const uint8_t *step_p2, size_t nsteps,
                   const uint8_t key_byte_mask[LIFT_RAM_SIZE],
                   const uint8_t *key_byte_mask2,
                   int num_threads,
                   uint32_t *distinct_65536_out, uint32_t *distinct_256_out,
                   uint32_t *distinct2_65536_out, uint32_t *distinct2_256_out,
-                  FILE *progress_out) {
+                  FILE *progress_out, LiftBackend backend) {
     LiftState *states = (LiftState *)malloc(nsteps * sizeof(LiftState));
     if (!states) return -1;
 
@@ -646,17 +786,23 @@ int buttons_sweep(const LiftRom *rom, const LiftState *init_state,
     sh.out2_256 = distinct2_256_out;
     sh.t0 = now_sec();
     sh.progress_out = progress_out;
-    pthread_mutex_init(&sh.mu, NULL);
-
-    int nt = default_threads(num_threads);
-    pthread_t tids[16];
-    for (int i = 0; i < nt; i++) {
-        pthread_create(&tids[i], NULL, buttons_worker, &sh);
-    }
-    for (int i = 0; i < nt; i++) {
-        pthread_join(tids[i], NULL);
-    }
-    pthread_mutex_destroy(&sh.mu);
+    if (backend == LIFT_AUTO && nsteps < 8) backend = LIFT_CPU;
+    LiftGpu *gpu = gpu_open(backend, rom, key_byte_mask, sh.has_ks2 ? key_byte_mask2 : NULL, 0, nsteps);
+    int rc = -1;
+    if (gpu) rc = gpu_buttons(&sh, gpu);
+    else if (backend == LIFT_CPU || backend == LIFT_AUTO) rc = cpu_buttons(&sh, num_threads);
+    gpu_close(gpu);
     free(states);
-    return sh.first_err == LIFT_OK ? 0 : -1;
+    return rc;
+}
+
+int buttons_sweep(const LiftRom *rom, const LiftState *init_state,
+                  const uint8_t *step_p1, const uint8_t *step_p2, size_t nsteps,
+                  const uint8_t key_byte_mask[LIFT_RAM_SIZE], const uint8_t *key_byte_mask2,
+                  int num_threads, uint32_t *distinct_65536_out, uint32_t *distinct_256_out,
+                  uint32_t *distinct2_65536_out, uint32_t *distinct2_256_out,
+                  FILE *progress_out) {
+    return buttons_sweep_on(rom, init_state, step_p1, step_p2, nsteps, key_byte_mask,
+                            key_byte_mask2, num_threads, distinct_65536_out, distinct_256_out,
+                            distinct2_65536_out, distinct2_256_out, progress_out, LIFT_CPU);
 }

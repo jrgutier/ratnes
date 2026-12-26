@@ -6,7 +6,7 @@
  *   policy-check Run a step-pad sequence under 5 oracle policies and verify RAM invariance
  *   bench        Measure steps/sec (with and without state copies) and instructions/step
  *   analyze      Measure live-in RAM bytes and dynamic taint closure R across one or more step-pad runs
- *   buttons      Test all 65,536 (pad1, pad2) combinations at every step of a run (multi-threaded)
+ *   buttons      Test all 65,536 (pad1, pad2) combinations at every step of a run
  *   bfs          Exact and budget-pruned breadth-first search from a start step
  */
 
@@ -844,10 +844,34 @@ static void print_btn_stats(const char *label, const uint32_t *arr, size_t nstep
 
 /* ==================== cmd_buttons ==================== */
 
+static int backend_option(const char *arg, LiftBackend *backend) {
+    if (!strcmp(arg, "--cpu")) *backend = LIFT_CPU;
+    else if (!strcmp(arg, "--gpu")) *backend = LIFT_GPU;
+    else if (!strcmp(arg, "--gpu-check")) *backend = LIFT_GPU_CHECK;
+    else return 0;
+    return 1;
+}
+
+static int write_button_counts(const char *path, size_t nsteps,
+                               const uint32_t *all, const uint32_t *one,
+                               const uint32_t *all2, const uint32_t *one2) {
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    if (all2) fprintf(f, "step,d65536_k1,d256_k1,d65536_k2,d256_k2\n");
+    else fprintf(f, "step,d65536_k1,d256_k1\n");
+    for (size_t s = 0; s < nsteps; s++) {
+        if (all2) fprintf(f, "%zu,%u,%u,%u,%u\n", s + 1, all[s], one[s], all2[s], one2[s]);
+        else fprintf(f, "%zu,%u,%u\n", s + 1, all[s], one[s]);
+    }
+    int failed = ferror(f);
+    return fclose(f) || failed ? -1 : 0;
+}
+
 static int cmd_buttons(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: lift-exact buttons ROM STEP_PAD --key MASK_OR_@FILE [--mask-byte A:M]\n"
-                        "                          [--mask2-byte A:M] [--threads N] [--max-steps N] [--write-csv FILE]\n");
+                        "                          [--mask2-byte A:M] [--threads N] [--max-steps N] [--write-csv FILE]\n"
+                        "                          [--cpu | --gpu | --gpu-check]\n");
         return 2;
     }
     const char *rom_path = argv[0];
@@ -858,8 +882,10 @@ static int cmd_buttons(int argc, char **argv) {
     const char *m2_specs[32]; int nm2 = 0;
     int threads = 0;
     size_t max_steps = 0;
+    LiftBackend backend = LIFT_AUTO;
 
     for (int i = 2; i < argc; i++) {
+        if (backend_option(argv[i], &backend)) continue;
         if (strcmp(argv[i], "--key") == 0 && i + 1 < argc) key_spec = argv[++i];
         else if (strcmp(argv[i], "--mask-byte") == 0 && i + 1 < argc && nm1 < 32) m1_specs[nm1++] = argv[++i];
         else if (strcmp(argv[i], "--mask2-byte") == 0 && i + 1 < argc && nm2 < 32) m2_specs[nm2++] = argv[++i];
@@ -910,39 +936,38 @@ static int cmd_buttons(int argc, char **argv) {
     }
 
     size_t nsteps = (max_steps && max_steps < movie.count) ? max_steps : movie.count;
+    if (!nsteps) {
+        fprintf(stderr, "buttons needs a nonempty step pad file\n");
+        pad_free(&movie);
+        return 2;
+    }
     uint8_t *p1 = (uint8_t *)malloc(nsteps);
     uint8_t *p2 = (uint8_t *)malloc(nsteps);
     uint32_t *d65 = (uint32_t *)calloc(nsteps, sizeof(uint32_t));
     uint32_t *d256 = (uint32_t *)calloc(nsteps, sizeof(uint32_t));
     uint32_t *d2_65 = nm2 ? (uint32_t *)calloc(nsteps, sizeof(uint32_t)) : NULL;
     uint32_t *d2_256 = nm2 ? (uint32_t *)calloc(nsteps, sizeof(uint32_t)) : NULL;
+    int rc = 3;
+    if (!p1 || !p2 || !d65 || !d256 || (nm2 && (!d2_65 || !d2_256))) {
+        fprintf(stderr, "out of memory for button counts\n");
+        goto done;
+    }
     for (size_t s = 0; s < nsteps; s++) {
         p1[s] = movie.frames[s].pad1;
         p2[s] = movie.frames[s].pad2;
     }
 
     double t0 = now_sec();
-    int rc = buttons_sweep(&rom, &init_st, p1, p2, nsteps,
-                           mask1, nm2 ? mask2 : NULL, threads,
-                           d65, d256, d2_65, d2_256, stderr);
-    double dt = now_sec() - t0;
-    if (rc != 0) {
+    if (buttons_sweep_on(&rom, &init_st, p1, p2, nsteps, mask1, nm2 ? mask2 : NULL,
+                         threads, d65, d256, d2_65, d2_256, stderr, backend)) {
         fprintf(stderr, "buttons_sweep failed\n");
-        free(p1); free(p2); free(d65); free(d256); free(d2_65); free(d2_256); pad_free(&movie);
-        return 3;
+        goto done;
     }
+    double dt = now_sec() - t0;
 
-    if (csv_path) {
-        FILE *f = fopen(csv_path, "w");
-        if (f) {
-            if (nm2) fprintf(f, "step,d65536_k1,d256_k1,d65536_k2,d256_k2\n");
-            else fprintf(f, "step,d65536_k1,d256_k1\n");
-            for (size_t s = 0; s < nsteps; s++) {
-                if (nm2) fprintf(f, "%zu,%u,%u,%u,%u\n", s + 1, d65[s], d256[s], d2_65[s], d2_256[s]);
-                else fprintf(f, "%zu,%u,%u\n", s + 1, d65[s], d256[s]);
-            }
-            fclose(f);
-        }
+    if (csv_path && write_button_counts(csv_path, nsteps, d65, d256, d2_65, d2_256)) {
+        fprintf(stderr, "cannot write button counts to '%s'\n", csv_path);
+        goto done;
     }
 
     size_t p2_diff_k1 = 0, p2_diff_k2 = 0;
@@ -962,9 +987,11 @@ static int cmd_buttons(int argc, char **argv) {
         print_btn_stats("k2_256", d2_256, nsteps);
     }
 
+    rc = 0;
+done:
     free(p1); free(p2); free(d65); free(d256); free(d2_65); free(d2_256);
     pad_free(&movie);
-    return 0;
+    return rc;
 }
 
 /* ==================== cmd_bfs ==================== */
@@ -973,7 +1000,7 @@ static int cmd_bfs(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: lift-exact bfs ROM STEP_PAD --start-step S --key MASK_OR_@FILE\n"
                         "                      [--mask-byte A:M] --max-depth D [--max-mem-mb M] [--threads N]\n"
-                        "                      [--budget-pos HI:LO --budget-W W]\n");
+                        "                      [--budget-pos HI:LO --budget-W W] [--cpu | --gpu | --gpu-check]\n");
         return 2;
     }
     const char *rom_path = argv[0];
@@ -988,8 +1015,10 @@ static int cmd_bfs(int argc, char **argv) {
     bcfg.num_threads = 0;
     bcfg.use_budget = 0;
     bcfg.budget_W = 0;
+    bcfg.backend = LIFT_AUTO;
 
     for (int i = 2; i < argc; i++) {
+        if (backend_option(argv[i], &bcfg.backend)) continue;
         if (strcmp(argv[i], "--start-step") == 0 && i + 1 < argc) start_step = (size_t)strtoull(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--key") == 0 && i + 1 < argc) key_spec = argv[++i];
         else if (strcmp(argv[i], "--mask-byte") == 0 && i + 1 < argc && nm < 32) m_specs[nm++] = argv[++i];
@@ -1013,6 +1042,10 @@ static int cmd_bfs(int argc, char **argv) {
         }
     }
 
+    if (bcfg.max_depth < 0) {
+        fprintf(stderr, "--max-depth must be nonnegative\n");
+        return 2;
+    }
     Bitset2048 key_bs;
     if (load_mask_spec_or_file(key_spec, &key_bs) != 0) {
         fprintf(stderr, "invalid --key '%s'\n", key_spec);
@@ -1060,6 +1093,10 @@ static int cmd_bfs(int argc, char **argv) {
     uint16_t *ref_pos = NULL;
     if (bcfg.use_budget) {
         ref_pos = (uint16_t *)calloc((size_t)bcfg.max_depth + 1u, sizeof(uint16_t));
+        if (!ref_pos) {
+            pad_free(&movie);
+            return 3;
+        }
         LiftState rst = start_st;
         ref_pos[0] = (uint16_t)(((uint16_t)rst.ram[bcfg.pos_hi_addr] << 8) | rst.ram[bcfg.pos_lo_addr]);
         for (int d = 1; d <= bcfg.max_depth; d++) {

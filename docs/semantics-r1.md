@@ -13,8 +13,8 @@ the loader is fine. A second theorem is about [a 32 KB image on an
 MMC1](#a-32-kb-image-on-an-mmc1), but only about images that never
 write to the mapper. It gives no bound for a real MMC1 game. A third
 covers [cartridges that switch program
-banks](#a-cartridge-that-switches-program-banks), so far UNROM and
-AxROM. No program checks a certificate for it yet.
+banks](#a-cartridge-that-switches-program-banks), so far UNROM, AxROM
+and MMC1. No program checks a certificate for it yet.
 
 **Status.** The hosted prover checked the cycle induction in
 [`R1Step.r1`](../crates/lift/proofs/R1Step.antt) and the transfer through
@@ -1013,16 +1013,35 @@ console.
   proved of a chip. [`Unrom`](../crates/lift/proofs/Unrom.antt)
   ([mapper 2](https://www.nesdev.org/wiki/UxROM), with and without bus
   conflicts) and [`Axrom`](../crates/lift/proofs/Axrom.antt)
-  ([mapper 7](https://www.nesdev.org/wiki/AxROM)) are the instances.
+  ([mapper 7](https://www.nesdev.org/wiki/AxROM)) are the instances
+  with one latch. [`Mmc1Banks`](../crates/lift/proofs/Mmc1Banks.antt) is
+  the [MMC1](https://www.nesdev.org/wiki/MMC1) in all its modes, the
+  MMC1A of mapper 155 included.
 * [`BankBound.lower`](../crates/lift/proofs/BankBound.antt) is the bound
   for every chip that obeys the laws, `lower-completed` the same in
   completed frames. Nothing is assumed about what a program stores.
 * [`BankLaunch`](../crates/lift/proofs/BankLaunch.antt) starts from the
-  cartridge file. What `Nes::power_on` makes of an NTSC image of mapper 2
-  or 7, with RAM filled with zeros, satisfies the premise. `unrom-from-file`
-  and `axrom-from-file` are the whole way to the bound.
+  cartridge file. What `Nes::power_on` makes of an NTSC image of mapper 2,
+  7, 1 or 155, with RAM filled with zeros, satisfies the premise.
+  (Submappers 5 and 7 of mapper 1 are other boards.) `unrom-from-file`,
+  `axrom-from-file` and `mmc1-from-file` are the whole way to the bound.
 * That bytes stay bytes on these boards is proved in
   [`Range.antt`](../crates/cart/specs/Range.antt).
+
+The MMC1 is the first chip here that does more than hold a bank number.
+[It loses a store in the cycle after another
+store](https://www.nesdev.org/wiki/MMC1#Consecutive-cycle_writes), so of
+the two writes of a read-modify-write only the first counts, unless the
+second has bit 7 set. The chip keeps a count for that, and the count goes
+on while DMA holds the CPU, where the machine has no cycle. So `Holds true`
+asks for equal counts, and `Holds false` only that both are at most 1: one
+cycle later both are 0. `rest` clears the count, because every instruction
+starts with a read. The registers at power-on are a parameter, so
+`BankLaunch.mmc1-lower` holds for a chip that starts in any mode, while
+`mmc1-from-file` starts where `Nes::power_on` does, in mode 3.
+
+This is still no bound for a game. The Legend of Zelda, for one, runs code
+in cartridge RAM, which is outside the machine.
 
 ### Gauges: runs that no console can do
 

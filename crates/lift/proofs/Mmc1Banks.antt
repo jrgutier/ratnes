@@ -1,0 +1,296 @@
+-- An MMC1 that switches its banks obeys `Laws`. The registers of the model are the board's own.
+-- Two things keep the relation between them and the chip from being an equation:
+-- - `ppu_a12` follows the PPU, which this machine doesn't have. No byte at 8000h or above depends
+--   on it.
+-- - The chip loses a store in the cycle after another store. Its count goes on while DMA holds
+--   the CPU, and the model's doesn't. So the two counts agree only when a store may follow in
+--   the next cycle. In between both are at most 1, and one cycle more brings both to 0.
+-- https://www.nesdev.org/wiki/MMC1
+-- https://www.nesdev.org/wiki/MMC1#Consecutive-cycle_writes
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Addressing use bank_offset, last_bank
+from Rattle.cart.specs.Boards use mmc1_cpu_clock, mmc1_cpu_read_for, mmc1_cpu_write_board
+from Rattle.cart.specs.Cart use
+    cart_cpu_clock, cart_cpu_read, cart_cpu_read_ack, cart_cpu_write, cart_is_snrom, cart_out_write
+from Rattle.cart.specs.Mmc1laws use
+    Mmc1SameRegs, mmc1_access, mmc1_access_keeps, mmc1_cart_ppu_read_state, mmc1_cart_step,
+    mmc1_clock_is, mmc1_low_write_is, mmc1_same_refl, mmc1_same_trans
+from Rattle.cart.specs.Theorems use Access, CpuClock, CpuWrite, PpuAddr, PpuWrite, step_access
+from Rattle.cart.types use Board, Cart, board-mmc1-Mmc1 as Mmc1
+from Rattle.lift.crate.proofs.BankCycle use Passive
+from Rattle.lift.crate.proofs.BankLaws use Laws
+from Rattle.lift.crate.proofs.R1Clock use cases-bit
+from Rattle.lift.specs.Bank use Mmc1Regs, byte_of, mmc1
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ◌&&◌, ◌||◌,
+    ◌≡◌
+from native.List use get_elem?-eq-get_or, get_or
+from native.Nat use mod-lt
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+cond-p : {A : Type 0} (b : Bool) (x y : A) (P : A → Type 0) → P x → P y → P (cond b x y)
+cond-p true _ _ _ px _ = px
+cond-p false _ _ _ _ py = py
+
+-- ============================================================================
+-- Reads
+-- ============================================================================
+
+-- Where in the image the byte at `a` stands, by the three registers that decide about it.
+abbrev pub place : List ℕ → (control chr prg : ℕ) → Bool → ℕ → ℕ
+place img control chr prg first a =
+    let mode = bit_and (control / 4) 3 in
+    let low = bit_and prg 15 in
+    let large = ltb 262144 (length img) in
+    let outer = cond large (bit_and chr 16) 0 in
+    let direct = first && not (eqb (bit_and prg 16) 0) in
+    cond (leb mode 1)
+        (bank_offset (length img) 32768 (bit_or outer low / 2) a)
+        (cond (eqb mode 2)
+            (bank_offset (length img) 16384 (cond (leb 49152 a) (bit_or outer low)
+                (cond direct (bit_or outer (bit_and low 8)) outer)) a)
+            (bank_offset (length img) 16384 (cond (ltb a 49152) (bit_or outer low)
+                (cond direct (bit_or (bit_or outer (bit_and low 8)) 7)
+                    (cond large (bit_or outer 15) (last_bank (length img) 16384)))) a))
+
+abbrev pub spot : List ℕ → Mmc1Regs → ℕ → ℕ
+spot img r a = place img r.chip.control r.chip.chr_bank0 r.chip.prg_bank r.first a
+
+inside : (len size bank a : ℕ) → 0 < len → bank_offset len size bank a < len
+inside len size bank a filled =
+    cond-p (eqb (len / size) 0) _ _ (λ i. i < len) (mod-lt a filled) (mod-lt _ filled)
+
+pub within : (img : List ℕ) (control chr prg : ℕ) (first : Bool) (a : ℕ) → 0 < length img →
+    place img control chr prg first a < length img
+within img control chr prg first a filled =
+    let P : ℕ → Type 0 = λ i. i < length img in
+    let mode = bit_and (control / 4) 3 in
+    cond-p (leb mode 1) _ _ P (inside (length img) 32768 _ a filled)
+        (cond-p (eqb mode 2) _ _ P (inside (length img) 16384 _ a filled)
+            (inside (length img) 16384 _ a filled))
+
+-- At 8000h and above no cartridge RAM answers, whatever the board.
+read-at : (img ram : List ℕ) (b : Mmc1) (large snrom first : Bool) (a : ℕ) → 0 < length img →
+    32768 ≤ a →
+    mmc1_cpu_read_for b img ram large snrom first a
+    ≡ Some (get_or img (place img b.control b.chr_bank0 b.prg_bank first a) 0)
+read-at img ram b large snrom first a filled high =
+    let on : leb 32768 a ≡ true = grind only high in
+    let some : eqb (length img) 0 ≡ false = grind only filled in
+    rw (on, some) (get_elem?-eq-get_or img 0
+        (within img b.control b.chr_bank0 b.prg_bank first a filled))
+
+pub seen-at : (img : List ℕ) (r : Mmc1Regs) (i : ℕ) → 0 < length img →
+    mmc1.seen img r i ≡ get_or img (spot img r (32768 + i)) 0
+seen-at img r i filled = ap byte_of (read-at img [] r.chip false false r.first (32768 + i) filled omega)
+
+-- The same registers show the same place.
+pub alike : (img : List ℕ) (x y : Mmc1) (first : Bool) (a : ℕ) → Mmc1SameRegs x y →
+    place img x.control x.chr_bank0 x.prg_bank first a
+    ≡ place img y.control y.chr_bank0 y.prg_bank first a
+alike img x y first a same = λ i. place img (same.2 i) (same.3 i) (same.5 i) first a
+
+-- ============================================================================
+-- Two chips side by side
+-- ============================================================================
+
+same-sym : (x y : Mmc1) → Mmc1SameRegs x y → Mmc1SameRegs y x
+same-sym x y h = (sym h.0, sym h.1, sym h.2, sym h.3, sym h.4, sym h.5)
+
+-- With e = true a store in the coming cycle counts for both chips or for neither.
+abbrev pub Cool : Bool → ℕ → ℕ → Type 0
+Cool true x y = (x ≡ y) × (y ≤ 2)
+Cool false x y = (x ≤ 1) × (y ≤ 1)
+
+count : (x : Mmc1) → (mmc1_cpu_clock x).write_cooldown ≡ x.write_cooldown - 1
+count x = ap (λ z. z.write_cooldown) (mmc1_clock_is x)
+
+-- A cycle later the counts agree, however they stood.
+cooler : (e f : Bool) (x y : ℕ) → Cool e x y → Cool f (x - 1) (y - 1)
+cooler true true x y h = (ap (λ n. n - 1) h.0, omega only h)
+cooler true false x y h = (omega only h, omega only h)
+cooler false true x y h = (omega only h, omega only h)
+cooler false false x y h = (omega only h, omega only h)
+
+tick-same : (x y : Mmc1) → Mmc1SameRegs x y → Mmc1SameRegs (mmc1_cpu_clock x) (mmc1_cpu_clock y)
+tick-same x y h =
+    let left : Mmc1SameRegs (mmc1_cpu_clock x) x = mmc1_access_keeps x CpuClock tt in
+    let right : Mmc1SameRegs (mmc1_cpu_clock y) y = mmc1_access_keeps y CpuClock tt in
+    mmc1_same_trans (mmc1_cpu_clock x) x (mmc1_cpu_clock y) left
+        (mmc1_same_trans x y (mmc1_cpu_clock y) h (same-sym (mmc1_cpu_clock y) y right))
+
+-- A store does the same to a chip whose PPU line stands otherwise.
+turned : (y : Mmc1) (line : Bool) (a v : ℕ) →
+    Mmc1SameRegs (mmc1_cpu_write_board (record y { ppu_a12 = line }) a v) (mmc1_cpu_write_board y a v)
+turned y line a v = grind_qf
+
+store-same : (x y : Mmc1) (a v : ℕ) → Mmc1SameRegs x y → x.write_cooldown ≡ y.write_cooldown →
+    Mmc1SameRegs (mmc1_cpu_write_board x a v) (mmc1_cpu_write_board y a v)
+store-same x y a v h w =
+    let same : record y { ppu_a12 = x.ppu_a12 } ≡ x = λ i. record {
+        shift = sym h.0 i; count = sym h.1 i; control = sym h.2 i; chr_bank0 = sym h.3 i;
+        chr_bank1 = sym h.4 i; prg_bank = sym h.5 i; write_cooldown = sym w i; ppu_a12 = x.ppu_a12
+    } in
+    subst (λ z. Mmc1SameRegs (mmc1_cpu_write_board z a v) (mmc1_cpu_write_board y a v)) same
+        (turned y x.ppu_a12 a v)
+
+armed : (x : Mmc1) (a v : ℕ) → (mmc1_cpu_write_board x a v).write_cooldown ≡ 2
+armed x a v = grind_qf
+
+-- ============================================================================
+-- The board in the cartridge
+-- ============================================================================
+
+abbrev pub Carried : Bool → List ℕ → Cart → Mmc1Regs → Type 0
+Carried e img c r =
+    (z : Mmc1) × (c.board ≡ Board.Mmc1 z) × Mmc1SameRegs z r.chip
+    × Cool e z.write_cooldown r.chip.write_cooldown
+    × (eqb c.rom.header.mapper 155 ≡ r.first) × (c.rom.prg ≡ img) × (0 < length img)
+
+-- One access of the cartridge, once it is known what becomes of the chip.
+stepped : (e f : Bool) (img : List ℕ) (c : Cart) (r s : Mmc1Regs) (op : Access) (h : Carried e img c r) →
+    Mmc1SameRegs (mmc1_access h.0 op) s.chip →
+    Cool f (mmc1_access h.0 op).write_cooldown s.chip.write_cooldown → r.first ≡ s.first →
+    Carried f img (step_access c op) s
+stepped e f img c r s op h same cool kind =
+    let z = mmc1_cart_step c h.0 op h.1 in
+    (mmc1_access h.0 op, z.0, same, cool, ap (λ x. eqb x.header.mapper 155) z.1 ∙ h.4 ∙ kind,
+        ap (λ x. x.prg) z.1 ∙ h.5, h.6)
+
+pub passive : (e : Bool) (img : List ℕ) (r : Mmc1Regs) → Passive (λ c. Carried e img c r)
+passive e img r = record {
+    bus =
+        (λ c a h. stepped e e img c r r (PpuAddr a) h h.2 h.3 refl,
+         λ c a h. subst (λ d. Carried e img d r) (sym (mmc1_cart_ppu_read_state c h.0 a h.1))
+            (stepped e e img c r r (PpuAddr a) h h.2 h.3 refl),
+         λ c a v h. stepped e e img c r r (PpuWrite a v []) h h.2 h.3 refl);
+    ack = λ c a v h. (h.0, rw h.1 refl, h.2, h.3, h.4, h.5, h.6);
+    out = λ c v h. (h.0, rw h.1 refl, h.2, h.3, h.4, h.5, h.6);
+    snoop = λ c a v h. (h.0, h.1, h.2, h.3, h.4, h.5, h.6)
+}
+
+abbrev pub put : Mmc1Regs → ℕ → ℕ → Mmc1Regs
+put r a v = record r { chip = mmc1_cpu_write_board r.chip a v }
+
+abbrev pub tick : Mmc1Regs → Mmc1Regs
+tick r = record r { chip = mmc1_cpu_clock r.chip }
+
+pub stored : (img : List ℕ) (c : Cart) (r : Mmc1Regs) (a v : ℕ) → Carried true img c r →
+    Carried true img (cart_cpu_write c a v) (put r a v)
+stored img c r a v h =
+    let x = armed h.0 a v in
+    let y = armed r.chip a v in
+    stepped true true img c r (put r a v) (CpuWrite a v) h (store-same h.0 r.chip a v h.2 h.3.0)
+        (x ∙ sym y, omega only y) refl
+
+pub clocked : (e f : Bool) (img : List ℕ) (c : Cart) (r : Mmc1Regs) → Carried e img c r →
+    Carried f img (cart_cpu_clock c) (tick r)
+clocked e f img c r h =
+    let cool : Cool f (mmc1_cpu_clock h.0).write_cooldown (mmc1_cpu_clock r.chip).write_cooldown =
+        subst (λ n. Cool f n (mmc1_cpu_clock r.chip).write_cooldown) (sym (count h.0))
+            (subst (λ n. Cool f (h.0.write_cooldown - 1) n) (sym (count r.chip))
+                (cooler e f h.0.write_cooldown r.chip.write_cooldown h.3)) in
+    stepped e f img c r (tick r) CpuClock h (tick-same h.0 r.chip h.2) cool refl
+
+-- A cycle in which DMA holds the CPU: the chip counts and the model doesn't.
+pub waited : (img : List ℕ) (c : Cart) (r : Mmc1Regs) → Carried false img c r →
+    Carried false img (cart_cpu_clock c) r
+waited img c r h =
+    let left : Mmc1SameRegs (mmc1_cpu_clock h.0) h.0 = mmc1_access_keeps h.0 CpuClock tt in
+    let less = count h.0 in
+    let one : h.0.write_cooldown ≤ 1 = h.3.0 in
+    stepped false false img c r r CpuClock h (mmc1_same_trans (mmc1_cpu_clock h.0) h.0 r.chip left h.2)
+        (omega only (less, one), h.3.1) refl
+
+pub shows : (img : List ℕ) (c : Cart) (r : Mmc1Regs) (i : ℕ) → Carried false img c r →
+    cart_cpu_read c (32768 + i) ≡ Some (mmc1.seen img r i)
+shows img c r i h =
+    let a = 32768 + i in
+    let b = h.0 in
+    let large = ltb 8192 (length c.rom.chr) || ltb 8192 (length c.chr_ram) in
+    let board : cart_cpu_read c a ≡ mmc1_cpu_read_for b c.rom.prg c.prg_ram large (cart_is_snrom c)
+            (eqb c.rom.header.mapper 155) a = rw h.1 refl in
+    let same : mmc1_cpu_read_for b c.rom.prg c.prg_ram large (cart_is_snrom c)
+            (eqb c.rom.header.mapper 155) a
+            ≡ mmc1_cpu_read_for b img c.prg_ram large (cart_is_snrom c) r.first a =
+        λ j. mmc1_cpu_read_for b (h.5 j) c.prg_ram large (cart_is_snrom c) (h.4 j) a in
+    board ∙ same ∙ read-at img c.prg_ram b large (cart_is_snrom c) r.first a h.6 omega
+    ∙ ap (λ k. Some (get_or img k 0)) (alike img b r.chip r.first a h.2)
+    ∙ ap (λ v. Some v) (sym (seen-at img r i h.6))
+
+pub low-store : (r : Mmc1Regs) (a v : ℕ) → a < 32768 →
+    put r a v ≡ record r { chip = record r.chip { write_cooldown = 2 } }
+low-store r a v low = ap (λ z. record r { chip = z }) (mmc1_low_write_is r.chip a v low)
+
+-- ============================================================================
+-- The registers that a cartridge has
+-- ============================================================================
+
+pub own : Board → Bool → Option Mmc1Regs
+own (Board.Mmc1 z) first = cond (leb z.write_cooldown 1) (Some (record { chip = z; first = first })) None
+own _ _ = None
+
+pub owned : (b : Board) (first : Bool) (r : Mmc1Regs) → own b first ≡ Some r →
+    (b ≡ Board.Mmc1 r.chip) × (first ≡ r.first) × (r.chip.write_cooldown ≤ 1)
+unfolding own
+owned (Board.Mmc1 z) first r eq = elim (cases-bit (leb z.write_cooldown 1)) [
+    inl on ↦
+        let made : Some (record { chip = z; first = first }) ≡ Some r = rw on at eq in
+        let mine : record { chip = z; first = first } ≡ r = grind only made in
+        (ap (λ (s : Mmc1Regs). Board.Mmc1 s.chip) mine, ap (λ (s : Mmc1Regs). s.first) mine,
+            subst (λ (s : Mmc1Regs). s.chip.write_cooldown ≤ 1) mine (grind only on))
+  | inr off ↦
+        let none : None ≡ Some r = rw off at eq in
+        absurd (grind only none) ]
+owned _ first r bad = absurd (grind only bad)
+
+pub owns : (z : Mmc1) (first : Bool) → z.write_cooldown ≤ 1 →
+    own (Board.Mmc1 z) first ≡ Some (record { chip = z; first = first })
+unfolding own
+owns z first low =
+    let on : leb z.write_cooldown 1 ≡ true = grind only low in
+    rw on refl
+
+pub calm : (e : Bool) (x : ℕ) → x ≤ 1 → Cool e x x
+calm true x low = (refl, omega only low)
+calm false x low = (low, low)
+
+unfoldable pub laws : Laws mmc1
+laws = record {
+    store = λ img r a v. put r a v;
+    clock = tick;
+    reads = λ img r a. refl;
+    writes = λ img r a v. elim (cases-bit (leb 16416 a)) [
+        inl high ↦ rw high refl | inr low ↦ rw low refl ];
+    Holds = λ e img c r. Carried e img c r;
+    passive = passive;
+    stored = λ img c r a v high byte h. stored img c r a v h;
+    ended = clocked;
+    waited = waited;
+    rested = λ img c r h. (h.0, h.1, h.2, (h.3.0, omega), h.4, h.5, h.6);
+    rest-clock = λ r. ap (λ z. record r { chip = record z { write_cooldown = 0 } }) (mmc1_clock_is r.chip);
+    rest-rest = λ r. refl;
+    shows = λ img c r i h small. shows img c r i h;
+    seen-clock = λ img r i.
+        ap (λ z. byte_of (mmc1_cpu_read_for z img [] false false r.first (32768 + i)))
+            (mmc1_clock_is r.chip);
+    seen-store = λ img r a v i low. ap (λ s. mmc1.seen img s i) (low-store r a v low);
+    bytes = λ img r i all filled.
+        subst (λ v. v < 256) (sym (seen-at img r i filled))
+            (all (spot img r (32768 + i)) (within img r.chip.control r.chip.chr_bank0 r.chip.prg_bank
+                r.first (32768 + i) filled));
+    find = λ c. own c.board (eqb c.rom.header.mapper 155);
+    found = λ e img c r filled image eq.
+        let mine = owned c.board (eqb c.rom.header.mapper 155) r eq in
+        (r.chip, mine.0, mmc1_same_refl r.chip, calm e r.chip.write_cooldown mine.2, mine.1, image, filled);
+    finds = λ img c r h.
+        let kind = eqb c.rom.header.mapper 155 in
+        let s : Mmc1Regs = record { chip = h.0; first = kind } in
+        let made : own c.board kind ≡ Some s = ap (λ b. own b kind) h.1 ∙ owns h.0 kind h.3.0 in
+        (s, made, h.5, λ i.
+            seen-at img s i h.6
+            ∙ ap (λ t. get_or img (place img h.0.control h.0.chr_bank0 h.0.prg_bank t (32768 + i)) 0) h.4
+            ∙ ap (λ k. get_or img k 0) (alike img h.0 r.chip r.first (32768 + i) h.2)
+            ∙ sym (seen-at img r i h.6))
+}

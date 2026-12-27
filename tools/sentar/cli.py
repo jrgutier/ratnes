@@ -134,6 +134,8 @@ def arguments():
     movie.add_argument("--candidate", help="check a supplied movie from --start instead of running the beam")
     search.add_argument("--fit-menu", type=int, metavar="N",
                         help="vary the last Start press and wait by up to N rows using --candidate or --track")
+    search.add_argument("--menu-cues", action="store_true",
+                        help="break --fit-menu ties with earlier cuts in the --sync window")
     search.add_argument("--audit-menu", type=int, metavar="N", default=0,
                         help="test alternative Start timings against the final gameplay in --track")
     timing = search.add_mutually_exclusive_group()
@@ -358,6 +360,8 @@ def check_mode(parser, opts):
         if not (fixed or tracking) or opts.fit_menu <= 0 or opts.mapping:
             parser.error("--fit-menu needs a positive radius and --candidate with --start or "
                          "--track with an opening, without --map or --resume")
+    if opts.menu_cues and not (opts.sync and opts.fit_menu):
+        parser.error("--menu-cues needs --sync and --fit-menu")
     if opts.audit_menu:
         fixed = opts.candidate and (opts.start or opts.mapping)
         if (opts.audit_menu < 0 or opts.track is None or not (opts.prefix or opts.boot or fixed)
@@ -479,6 +483,25 @@ def publish(options, report, text, gallery):
     return report_scope(report)
 
 
+def print_menu(report):
+    if "menu_fit" in report:
+        menu = report["menu_fit"]
+        print(f"Selected Start at movie row {menu['press']}, comparison begins at {menu['start_frame']}. "
+              f"{len(menu['tied_presses'])} press timings tied.")
+        for cut in menu.get("cues", []):
+            if cut["status"] == "matched":
+                error = menu["cue_errors"][cut["side"]]
+                print(f"Cut {cut['side']} Start at picture {cut['video_frame']}, interval error {error:+g} rows.")
+        if "pilot" in menu:
+            pilot = menu["pilot"]
+            print(f"Initial hold estimate {pilot['hold']} from {pilot['steps']} steps. "
+                  f"{len(pilot['tied'])} of {pilot['tested']} holds tied.")
+    if "menu_audit" in report:
+        audit = report["menu_audit"]
+        print(f"Checked {audit['tested']}/{audit['alternatives']} alternate Start positions. "
+              f"{len(audit['fits'])} also fit {audit['steps']} gameplay rows. See menu_audit for unresolved timings.")
+
+
 def print_replay(options, report):
     info = report["summary"]
     print(f"Replayed {options.output} from power-on. Report in {options.report}")
@@ -495,18 +518,7 @@ def print_replay(options, report):
     if "resumed" in report["search"]:
         stats = report["search"]
         print(f"Rechecked {stats['resumed']} prior inputs and revised {stats['revised']}.")
-    if "menu_fit" in report:
-        menu = report["menu_fit"]
-        print(f"Selected Start at movie row {menu['press']}, comparison begins at {menu['start_frame']}. "
-              f"{len(menu['tied_presses'])} press timings tied.")
-        if "pilot" in menu:
-            pilot = menu["pilot"]
-            print(f"Initial hold estimate {pilot['hold']} from {pilot['steps']} steps. "
-                  f"{len(pilot['tied'])} of {pilot['tested']} holds tied.")
-    if "menu_audit" in report:
-        audit = report["menu_audit"]
-        print(f"Checked {audit['tested']}/{audit['alternatives']} alternate Start positions. "
-              f"{len(audit['fits'])} also fit {audit['steps']} gameplay rows. See menu_audit for unresolved timings.")
+    print_menu(report)
     if "holds" in report:
         holds = report["holds"]
         print(f"Changed {holds['changed']} rows while preserving all raw replay pictures. "

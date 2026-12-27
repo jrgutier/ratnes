@@ -39,6 +39,7 @@ from tools.sentar.retime import Edit, at_first_slip, delayed_change, retry_burst
 from tools.sentar.long_hold import (after_tap, combined, interrupted_turn, pauses, pulse_lengths, retap, simplified,
                                     transient_release, turn_and_release, two_edges)
 from tools.sentar.menu import Menu, audit as audit_menu, pulse
+from tools.sentar import menu_cues
 from tools.sentar.search import extend
 from tools.sentar.scan import scan, summarize
 from tools.sentar.scan_review import page
@@ -267,6 +268,12 @@ class SentarVideoSync(unittest.TestCase):
         combo = parse("smb-combo", "--raw")
         self.assertEqual(sum(n for _, n in combo.boot), 602)
         self.assertEqual((combo.scale_filter, combo.ignore), ("area", [(0, 216, 48, 24)]))
+        live = parse("smb-combo-stream")
+        self.assertEqual((live.crop, live.boot, live.ignore), ("sync", combo.boot, stream.ignore))
+        self.assertEqual((live.fit_menu, live.menu_cues, live.sync), (60, True, 1800))
+        self.assertFalse(parse("smb-combo-stream", "--skip", "14").menu_cues)
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            parse("smb", "--menu-cues", "--skip", "100")
         for mode in (("--prefix", "prior.rnm", "--resume", "30"), ("--candidate", "guess.rnm")):
             ready = parse("smb", *mode)
             self.assertIsNone(ready.boot)
@@ -583,6 +590,38 @@ class SentarVideoSync(unittest.TestCase):
         matcher.compare = lambda i, x: None if i == 7 else 0
         self.assertEqual(track.evaluate(0, pads, 25, 12, [], 7), 7)
         self.assertEqual(track.stats["rejoined_steps"], 22)
+
+    def test_two_visible_title_cuts_break_a_pilot_tie_without_changing_visual_scores(self):
+        # Reference cuts are 18 and 30 rows before the level appears.
+        # Video cuts are 16 and 36 rows before it. This favors a later
+        # Start with a shorter wait, even though the level arrives later.
+        pads = [0] * 20 + [8] + [0] * 23
+        ref = [0] * 10 + [50] * 12 + [0] * 18 + [60] * 4
+        footage = [0] * 21 + [50] * 20 + [0] * 16 + [60] * 4
+        pattern = (ref.__getitem__, lambda a, b: abs(a - b), 1, 40, 60)
+        cues = menu_cues.find(pads, 10, 57, pattern, footage.__getitem__, range(len(footage)), 400)
+        self.assertEqual([c["video_frame"] for c in cues], [421, 441])
+        self.assertEqual([c["delta"] for c in cues], [6, -2])
+        trials = [dict(press=20, start_frame=44, loss=7), dict(press=28, start_frame=50, loss=7),
+                  dict(press=26, start_frame=50, loss=7)]
+        winner = menu_cues.choose(trials, cues, 20, 44)
+        self.assertEqual(winner["press"], 28)
+        self.assertEqual(winner["cue_errors"], {"before": 0, "after": 0})
+        self.assertEqual(menu_cues.choose(trials, [], 20, 44)["press"], 20)
+        trials[0]["loss"] -= 1
+        self.assertEqual(menu_cues.choose(trials, cues, 20, 44)["press"], 20)
+
+    def test_menu_cuts_ignore_flicker_weak_steps_and_missing_or_repeated_transitions(self):
+        ref = [0] * 6 + [50] * 5 + [49] * 12
+        pattern = (ref.__getitem__, lambda a, b: abs(a - b), 1, 20, 60)
+        pads = [0] * 10 + [8] + [0] * 12
+        frames = [0] * 5 + [50, 0, 50] + [50] * 15
+        cues = menu_cues.find(pads, 5, 20, pattern, frames.__getitem__, range(23), 0)
+        self.assertEqual([c["status"] for c in cues], ["ambiguous", "no_cut"])
+        frames = [0] * 23
+        cues = menu_cues.find(pads, 5, 20, pattern, frames.__getitem__, range(23), 0)
+        self.assertEqual(cues[0]["status"], "missing")
+        self.assertEqual(menu_cues.residuals(cues, dict(start_frame=25, press=11), 10, 23), {})
 
     def test_menu_press_relocates_transition_and_reports_other_equivalent_waits(self):
         class Machine:
@@ -2229,6 +2268,16 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(result["summary"]["exact_pictures"], 18)
         self.assertEqual(result["inputs"][-2]["pad"], "......B.")
         self.assertEqual(result["inputs"][-1]["pad"], "........")
+
+    def test_menu_cues_retain_the_original_anchor_and_the_full_set_of_ties(self):
+        take = frames(self.game, [0] * 10 + [8] + [0] * 9 + [1] * 5, start=0)
+        result = self.invoke("cuts", take, "--boot", ".:10,T,.:9", "--sync", 25, "--anchor", 16,
+                             "--menu-cues", "--fit-menu", 2, "--frames", 5, "--pads", ".,A", "--track", 0)
+        self.assertEqual(result["menu_fit"]["cues"], result["synchronization"]["menu_cues"])
+        self.assertEqual(len(result["menu_fit"]["cues"]), 2)
+        self.assertEqual(result["menu_fit"]["tied_presses"], [8, 9, 10, 11, 12])
+        self.assertEqual(result["menu_fit"]["anchor"], 16)
+        self.assertEqual(result["summary"]["exact_pictures"], 5)
 
     def test_menu_audit_retains_candidate_and_uses_the_fixed_picture_map(self):
         take = frames(self.game, [0] * 10 + [8] + [0] * 9 + [1, 1, 2, 2, 0], start=0)[20:]

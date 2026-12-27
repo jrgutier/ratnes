@@ -41,6 +41,7 @@ class Menu:
     def __init__(self, machine, matcher, options):
         self.machine, self.matcher = machine, matcher
         self.radius = options.fit_menu
+        self.cues = getattr(options, "observed_menu_cuts", ())
         self.budget = options.max_trials
         self.trials = 0
         mask = bytes(sample_grid(matcher.view.mask, 1))
@@ -182,7 +183,8 @@ class Menu:
         ranked = [a for a in attempts if "loss" in a]
         if not any(a["press"] == press for a in ranked):
             raise ValueError("ambiguous original menu transition, choose another --anchor")
-        best = min(ranked, key=lambda a: (a["loss"], abs(a["press"] - press), a["press"]))
+        from .menu_cues import choose
+        best = choose(ranked, self.cues, press, len(opening))
         ties = [a["press"] for a in ranked if a["loss"] == best["loss"]]
         selected_chain = best["chain"]
         for trial in ranked:
@@ -191,6 +193,9 @@ class Menu:
                       original_anchor=stop + template[1], radius=self.radius,
                       press=best["press"], start_frame=best["start_frame"], anchor=best["anchor"],
                       trials=self.trials, tied_presses=ties, attempts=attempts)
+        if self.cues:
+            result["cues"] = self.cues
+            result["cue_errors"] = best.get("cue_errors", {})
         revised = opening[:low] + [0] * (best["press"] - low) + [START] * hold + [0] * best["idle"]
         return revised, result
 
@@ -215,6 +220,7 @@ def fit(machine, matcher, options, movie, start, candidate, capture):
     if machine.movie_total != len(revised):
         raise ValueError("revised menu has the wrong movie length")
     return result
+
 
 def nearby(first, press, radius):
     """Nearest neighbors first, without constructing an unbounded list."""

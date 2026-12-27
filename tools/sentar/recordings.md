@@ -461,6 +461,32 @@ error. None of its RGB pictures matched the compressed video exactly.
 The picture sequence places a precise mark in the recording while
 leaving the amount of time spent on the menu unresolved.
 
+### Can we pick the menu timing from earlier pictures?
+
+The [untrimmed stream](https://www.youtube.com/watch?v=gWerwfLe-MU&t=17s)
+shows a two-game selection screen. Try the Super Mario Bros. + Duck
+Hunt cartridge and let Sentar find the screen and both menu cuts.
+
+```sh
+python3 tools/sentar "$combo" "$src/gWerwfLe-MU.webm" --preset smb-combo-stream \
+    --frames 620 -o "$out/combo-start.rnm" --review "$out/combo-start.html"
+```
+
+The comparison began at the same video picture, 1,515. Sentar estimated
+Right+B from 48 steps and tried 121 Start positions around the last
+press in its script. **Twelve tied** for best gameplay score. It picked
+row **483** from the two earlier cuts. The timed opening had 644 rows.
+
+| Interval to the cut at picture 1,510 | Observed | Original script | Selected |
+| --- | ---: | ---: | ---: |
+| From the menu appearing at 1,075 | 435 | 394 | 436 |
+| From the black screen at 1,358 | 152 | 157 | 152 |
+
+The tracker replayed all 620 pictures with one gap in the video clock.
+The final time spent waiting on the menu depends on the startup
+script. The observed intervals are more portable than the absolute RNM
+row. A menu edit or a different game revision can invalidate that script.
+
 ### When an input matters 22 seconds later
 
 Watch the [4-2 warp zone](https://www.youtube.com/watch?v=gWerwfLe-MU&t=147s)

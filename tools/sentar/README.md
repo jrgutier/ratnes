@@ -180,6 +180,12 @@ The fitted opening and every inferred input are hypotheses. Choose the matching
 | Pads | `.,R,B,RB,BA,RBA,DB,RDB,DBA,RDBA,LBA,LB` | Those pads plus `RD,RDA,RA,A,D` |
 | Rescue depth | 10 rows | 12 rows |
 
+`--preset smb-combo-stream` uses the two-game cartridge script with
+the stream layout and search settings in the first column. It also
+uses [earlier menu cuts](#time-the-wait-on-the-title-screen) when
+automatically synchronizing. Check which cartridge is shown in the intro.
+Two games can look alike for minutes and differ when an enemy appears.
+
 Shared defaults are `--fps native --scale-filter neighbor --metric luma
 --track 38 --pixel-limit 48 --bad-lines 1 --jitter 40 --rewind 160
 --lookback 3072 --lookahead 4 --rescue 24 --max-trials 390000 --keep-prefix --progress 250`.
@@ -293,6 +299,30 @@ the specified limits. Check `menu_fit.pilot` for the chosen hold and
 ties. Use a small pad list. With an immediate sequence of taps or
 little visible motion, fit a short candidate instead. Use `--resume`
 only after the opening is settled.
+
+### Time the wait on the title screen
+
+Add `--menu-cues` to `--sync` with `--fit-menu` when the intro shows
+a menu appearing, then disappearing just after Start. For example,
+the [two-game cartridge stream](https://www.youtube.com/watch?v=gWerwfLe-MU&t=17s)
+shows the selection screen, the title, the world number and gameplay.
+The first level can look identical after several different waits.
+
+Sentar measures the largest cut during up to 600 idle rows before
+Start and another in the first 32 rows afterwards. It searches for
+each pair of adjacent pictures near the expected time, relative to the
+final transition. It ignores weak, missing and closely tied matches.
+The interval from the first cut estimates the total wait. The interval
+from the second estimates how much of it follows the button press.
+This assumes the second cut follows the press by a consistent delay.
+
+The lowest gameplay score still wins. Among those tied, prefer
+the smallest sum of absolute timing errors, then the usual shortest
+change to the script. A skipped or duplicated picture can shift a cut.
+Check `menu_fit.cues`, the signed interval differences in
+`menu_fit.cue_errors` and the original list of `tied_presses`.
+These cues never remove alternatives from the list. A short or edited
+intro may give no useful evidence.
 
 ### Check other Start timings
 

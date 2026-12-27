@@ -144,6 +144,40 @@ def calibrate(result, capture, reference, view, options):
     result["calibration"] = fit
 
 
+def stamp(result, capture, source, options, info):
+    pts = None
+    if source.fps is None and not source.raw:
+        pts = [capture.time(i) for i in range(len(capture.index))]
+    elif not source.raw:
+        try:
+            pts = timestamps(str(Path(options.video).resolve()), options.skip,
+                             len(capture.index), relative=False)
+        except ValueError:
+            pass  # A supplied frame rate still locates the opening without PTS.
+    for cut in result.get("menu_cues", []):
+        if cut["status"] == "matched":
+            i = cut["video_frame"] - options.skip
+            if pts is not None and i < len(pts):
+                cut["seconds"] = pts[i]
+                cut["transition_window_seconds"] = [pts[i - 1], pts[i]]
+            elif options.fps:
+                cut["seconds"] = cut["video_frame"] / options.fps
+    for choice in result["alternatives"]:
+        prev = choice["anchor_video_frame"] - 1
+        for key in ("", "anchor_"):
+            i = choice[key + "video_frame"]
+            choice[key + "video_frame"] += options.skip
+            if pts is not None and i < len(pts):
+                choice[key + "seconds"] = pts[i]
+            elif options.fps:
+                choice[key + "seconds"] = (options.skip + i) / options.fps
+            else:
+                choice[key + "seconds"] = None
+        if pts is not None and choice["anchor_seconds"] is not None:
+            choice["transition_window_seconds"] = [pts[prev], choice["anchor_seconds"]]
+        choice["movie_frame"] = info["frames"] + choice["lead"]
+
+
 def synchronize(options):
     """Render the opening only. The recording stays local, even with --builder."""
     source = copy(options)
@@ -172,6 +206,11 @@ def synchronize(options):
             result["region"] = info["region"]
             if result["status"] == "aligned" and options.calibrate:
                 calibrate(result, capture, ref, view, options)
+            if result["status"] == "aligned" and getattr(options, "menu_cues", False):
+                from .menu_cues import find
+                anchor = result["alternatives"][0]["anchor_video_frame"]
+                result["menu_cues"] = find(info["pads"], options.fit_menu, anchor, pattern,
+                                           features(capture, view)[0], capture.timing(info["region"]), options.skip)
         result.update(tool="sentar", version=1, mode="sync", skip=options.skip,
                       searched=len(capture.index), region=info["region"], fps=source.fps,
                       video_sha256=options.video_sha256, prefix_sha256=info["tas_sha256"],
@@ -179,29 +218,7 @@ def synchronize(options):
                       capture_sha256=capture.signature.hexdigest(), crop=source.crop,
                       corners=source.corners, overscan=source.overscan, ignore=source.ignore.copy(),
                       scale_filter=source.scale_filter)
-        pts = None
-        if source.fps is None and not source.raw:
-            pts = [capture.time(i) for i in range(len(capture.index))]
-        elif not source.raw:
-            try:
-                pts = timestamps(str(Path(options.video).resolve()), options.skip,
-                                 len(capture.index), relative=False)
-            except ValueError:
-                pass  # A supplied frame rate still locates the opening without PTS.
-        for choice in result["alternatives"]:
-            prev = choice["anchor_video_frame"] - 1
-            for key in ("", "anchor_"):
-                i = choice[key + "video_frame"]
-                choice[key + "video_frame"] += options.skip
-                if pts is not None and i < len(pts):
-                    choice[key + "seconds"] = pts[i]
-                elif options.fps:
-                    choice[key + "seconds"] = (options.skip + i) / options.fps
-                else:
-                    choice[key + "seconds"] = None
-            if pts is not None and choice["anchor_seconds"] is not None:
-                choice["transition_window_seconds"] = [pts[prev], choice["anchor_seconds"]]
-            choice["movie_frame"] = info["frames"] + choice["lead"]
+        stamp(result, capture, source, options, info)
         return result
 
 
@@ -230,6 +247,8 @@ def align_start(options):
     options.skip = selected["video_frame"]
     options.lead = selected["lead"]
     options.phase = selected["phase"]
+    if "menu_cues" in result:
+        options.observed_menu_cuts = result["menu_cues"]
     if "calibration" in result:
         options.registration = result["calibration"]["offsets"]
         options.ignore.extend(result["calibration"]["ignore"])

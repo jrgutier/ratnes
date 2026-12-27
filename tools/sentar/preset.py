@@ -1,13 +1,14 @@
 """Convenience defaults for the digital recordings described in recordings.md."""
 from __future__ import annotations
 
-CARTS = ("smb", "smb-combo")
+CARTS = ("smb", "smb-combo", "smb-combo-stream")
 RUNNING = ".,R,B,RB,BA,RBA,DB,RDB,DBA,RDBA,LBA,LB"
 
 
 def settings(options):
     """Supply ordinary CLI defaults. Never choose a cartridge or read the input display."""
     combo = options.preset == "smb-combo"
+    dual = options.preset in ("smb-combo", "smb-combo-stream")
     values = dict(fps=0, metric="luma", pixel_limit=48, bad_lines=1, progress=250,
                   pads=RUNNING + (",RD,RDA,RA,A,D" if combo else ""))
     if not options.raw:
@@ -26,10 +27,12 @@ def settings(options):
     values["jitter"] = 40
     if options.prefix or options.boot or options.start is not None:
         return values
-    values["boot"] = ".:12,T:6,.:155,T:3,.:260,T:4,.:162" if combo else ".:40,T,.:154"
+    values["boot"] = ".:12,T:6,.:155,T:3,.:260,T:4,.:162" if dual else ".:40,T,.:154"
     values["fit_menu"] = 25 if combo else 60
     if (options.sync or not options.skip) and not options.lead:
         values["sync"] = 900 if combo else 1800
+        if options.preset == "smb-combo-stream":
+            values["menu_cues"] = True
         if not (combo or options.raw or options.corners or options.crop):
             values["crop"] = "sync"
     return values

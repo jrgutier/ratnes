@@ -54,6 +54,14 @@ kbd.mixed{border-style:dashed}
 #edge-detail{overflow-wrap:anywhere}
 #validation{border-top:1px solid var(--line);margin-top:20px;padding-top:16px;overflow:auto}
 #clock,#validation p{margin:6px 0 14px;color:var(--muted);font-size:14px}
+#clock,#opening{border-top:1px solid var(--line);margin:0 0 16px;padding-top:10px}
+#clock summary,#opening summary{cursor:pointer;font-weight:600}
+#opening summary{color:var(--accent);font-size:16px}
+#opening p{color:var(--muted);font-size:14px;margin-top:8px}
+#opening div{overflow:auto}
+#opening table{width:min(760px,100%);margin-top:8px}
+#opening td:last-child{font-weight:600;color:var(--accent)}
+#clock ul{margin:8px 0 0;padding-left:20px}
 #interval{border:1px solid var(--line);border-left:4px solid var(--accent);padding:12px 16px;margin:16px 0}
 #interval code{font-weight:650;font-size:22px;color:var(--accent)}
 #interval p{font-size:14px;margin-top:6px;color:var(--muted)}
@@ -104,7 +112,18 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
     <div><dt id="tile-label">Worst RGB tile error</dt><dd id="worst"></dd></div>
     <div><dt>Rows with alternatives</dt><dd id="ambiguous"></dd></div>
   </dl>
-  <p id="clock" hidden></p>
+  <details id="opening" hidden>
+    <summary id="opening-title"></summary>
+    <div><table>
+      <thead><tr><th>Opening</th><th>Video picture</th><th>Video time</th><th>Script row</th><th>Estimated row</th></tr></thead>
+      <tbody id="cuts"></tbody>
+    </table></div>
+    <p id="opening-note"></p>
+  </details>
+  <details id="clock" hidden>
+    <summary>Clock and search details</summary>
+    <ul id="notes"></ul>
+  </details>
   <details id="rejected" hidden>
     <summary id="stop-location"></summary>
     <p id="stop-reason"></p>
@@ -308,6 +327,14 @@ if (data.menu_fit) {
   notes.push("Start at row " + m.press + " (original " + m.original_press + "). " +
     m.tied_presses.length + " of " + m.attempts.length + " tested press timings had the best score. " +
     "Scoring began at movie row " + m.start_frame + ". The menu timing is a hypothesis.");
+  for (const cut of m.cues || []) {
+    const which = "Cut " + cut.side + " Start";
+    const delta = Math.abs(m.cue_errors[cut.side]);
+    notes.push(cut.status === "matched" ?
+      which + " at video picture " + cut.video_frame + ". Estimated interval to the anchor differs by " +
+        delta + (delta === 1 ? " row." : " rows.") :
+      which + " was skipped (" + cut.status.replace("_", " ") + ").");
+  }
   if (m.pilot) {
     notes.push("Initial hold estimate " + m.pilot.hold + " over " + m.pilot.steps + " steps. " +
       m.pilot.tied.length + " of " + m.pilot.tested + " holds tied. The tracker could revise every input.");
@@ -335,10 +362,37 @@ if (data.counter_start) {
 }
 if (data.start) {
   const s = data.start;
-  const stamp = s.seconds === null ? "" : " (" + s.seconds.toFixed(6) + " s)";
-  notes.push((data.menu_fit ? "In the original movie, the opening" : "Opening") +
-    " transition at video " + s.anchor_video_frame + " ↔ row " + data.anchor +
-    ". First selected picture " + s.video_frame + stamp + " ↔ row " + s.movie_frame + ".");
+  const m = data.menu_fit;
+  const time = v => Number.isFinite(v) ? v.toFixed(3) + " s" : "—";
+  const add = (label, index, pts, script, row) => {
+    const tr = el("cuts").insertRow();
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.textContent = label;
+    tr.appendChild(th);
+    for (const v of [index ?? "—", time(pts), script, row]) tr.insertCell().textContent = v;
+  };
+  const start = s.movie_frame + (m ? m.start_frame - m.original_start : 0);
+  el("opening").hidden = false;
+  write("opening-title", "First comparison · Video " + s.video_frame + " ↔ RNM row " + start +
+    (Number.isFinite(s.seconds) ? " at " + time(s.seconds) : ""));
+  if (m) {
+    const cut = side => {
+      const c = (m.cues || []).find(c => c.side === side && c.status === "matched");
+      if (c) add("Cut " + side + " Start", c.video_frame, c.seconds, c.movie_frame,
+        c.movie_frame + (side === "after" ? m.press - m.original_press : 0));
+    };
+    cut("before");
+    add("Start button", null, null, m.original_press, m.press);
+    cut("after");
+  }
+  add("Anchor", s.anchor_video_frame, s.anchor_seconds, data.anchor, m ? m.anchor : data.anchor);
+  add("First comparison", s.video_frame, s.seconds, s.movie_frame, start);
+  const window = s.transition_window_seconds;
+  const bracket = window ? "The anchor transition is between " + time(window[0]) + " and " + time(window[1]) + ". " : "";
+  write("opening-note", bracket + (m ? "Start is inferred. " + m.tied_presses.length +
+    " of " + m.attempts.length + " tested presses tied on gameplay. Cut estimates assume a fixed response delay." :
+    "The script sets the inputs before the comparison."));
 }
 if (data.display) {
   const d = data.display;
@@ -347,7 +401,11 @@ if (data.display) {
 }
 if (notes.length) {
   el("clock").hidden = false;
-  write("clock", notes.join(" "));
+  for (const note of notes) {
+    const item = document.createElement("li");
+    item.textContent = note;
+    el("notes").appendChild(item);
+  }
 }
 if (data.check) {
   el("validation").hidden = false;

@@ -113,9 +113,12 @@ def describe(options, command, capture, region, matcher, start, offset):
     mode = "beam" if options.exhaustive is None else "exhaustive"
     if options.backtrack is not None:
         mode = "backtrack"
+    if options.candidate:
+        mode = "candidate"
     return dict(tool="sentar", version=1, region=region, rom_sha256=digest(options.rom),
                 ratnes_sha256=digest(binary) if binary else None,
                 prefix_sha256=digest(options.prefix) if options.prefix else None,
+                candidate_sha256=digest(options.candidate) if options.candidate else None,
                 video_sha256=options.video_sha256, capture_sha256=capture.signature.hexdigest(),
                 picture_count=len(capture.index),
                 compared_pixels=matcher.view.pixels, known_frames=start, start_offset=offset,
@@ -160,11 +163,36 @@ def solve(capture, options):
         return report, text, gallery
 
 
+def candidate_alphabet(pads, options):
+    if options.audit or options.refine:
+        if not set(pads).issubset(options.pads):
+            raise ValueError("include all candidate inputs in --pads and --pads2 to audit or refine")
+    else:
+        options.pads = sorted(set(pads))
+        options.players = 2 if any(pad >> 8 for pad in pads) else 1
+
+
+def check_candidate(pipe, matcher, pads):
+    """Score the supplied rows once, with exactly the same replay checks as a search."""
+    if len(pads) != len(matcher.groups):
+        raise ValueError("candidate length disagrees with the picture timestamps")
+    chain = b""
+    loss = 0
+    for i, pad in enumerate(pads):
+        video = pipe.play(pad)
+        loss += matcher.compare(i, video)
+        chain = extend(chain, video)
+    return Solution(pads, list(range(len(pads))), [{pad} for pad in pads],
+                    1, pipe.save(), chain, loss, 0, "candidate", None)
+
+
 def solve_rom(capture, options):
     command = [options.ratnes] if options.ratnes else default_ratnes_cmd(str(ROOT))
     with tempfile.TemporaryDirectory(prefix="sentar-") as folder:
         movie = Path(folder, "candidate.rnm")
-        start = record_prefix(command, options, movie)
+        start, candidate = record_prefix(command, options, movie, capture)
+        if candidate is not None:
+            candidate_alphabet(candidate, options)
         with Machine(command, options.rom, movie, folder) as pipe:
             if pipe.movie_total != start:
                 raise ValueError("ratnes did not record the requested prefix")
@@ -174,23 +202,26 @@ def solve_rom(capture, options):
             offset = dict(idle=0, window=0, ties=1)
             if options.find_start:
                 offset = find_start(pipe, matcher, options.find_start)
-            report = describe(options, command, capture, pipe.region, matcher, start, offset)
-            engine = Backtrack if options.backtrack is not None else Search
-            search = engine(pipe, matcher, options)
             initial = pipe.save()
-            frontier = search.run()
-            if frontier:
+            report = describe(options, command, capture, pipe.region, matcher, start, offset)
+            if candidate is None:
+                engine = Backtrack if options.backtrack is not None else Search
+                search = engine(pipe, matcher, options)
+                frontier = search.run()
+                report["search"] = search.stats
+                if not frontier:
+                    search.stats["movie_frame"] = report["start_frame"] + search.stats["stopped_at_step"]
+                    report["status"] = search.failure
+                    return report, None, None
                 winner = Solution.extract(frontier, search.exhaustive)
                 if options.backtrack is not None:
                     winner.scope = "first_match"
-                if options.refine or options.audit:
-                    sweep = Sweep(pipe, initial, matcher, winner, options)
-                    report["refinement"] = sweep.run(report["start_frame"])
-        report["search"] = search.stats
-        if not frontier:
-            search.stats["movie_frame"] = report["start_frame"] + search.stats["stopped_at_step"]
-            report["status"] = search.failure
-            return report, None, None
+            else:
+                winner = check_candidate(pipe, matcher, candidate)
+                report["search"] = dict(trials=0, candidate_steps=len(candidate))
+            if options.refine or options.audit:
+                sweep = Sweep(pipe, initial, matcher, winner, options)
+                report["refinement"] = sweep.run(report["start_frame"])
         gallery = Gallery(len(capture.index)) if options.review else None
         text = finish(report, command, options, movie, capture, matcher, winner, gallery)
         if hashlib.sha256(text.encode()).hexdigest() != report["movie_sha256"]:

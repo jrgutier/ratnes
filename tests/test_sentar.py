@@ -99,6 +99,9 @@ class SentarReplay(unittest.TestCase):
         done = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
         self.assertEqual(done.returncode, code, done.stderr + done.stdout)
         self.assertEqual(movie.exists(), code == 0)
+        if code == 2:
+            self.assertFalse(movie.with_suffix(".json").exists())
+            return done.stderr
         return json.loads(movie.with_suffix(".json").read_text())
 
     def test_all_bits_and_fresh_movie(self):
@@ -398,16 +401,63 @@ class SentarReplay(unittest.TestCase):
         self.assertEqual(report["histories"], "1")
         self.assertEqual([p["outliers"] for p in report["pictures"]], [1, 1, 1])
 
-    def test_prefix_is_cut_before_the_unknown_rows(self):
+    def opening(self, keys):
         prefix = self.folder / "opening.rnm"
         header = ("rnm 1\nregion ntsc\npower-on.ram fill:00\npower-on.alignment 0\n"
                   "port0 gamepad\nport1 gamepad\nport2 none\n")
-        prefix.write_text(header + "f . ........ ........\n" * 7 + "f . ......B. ........\n" * 5)
+        rows = "".join(f"f . {format_pad_str(a)} {format_pad_str(b)}\n" for a, b in keys)
+        prefix.write_text(header + "f . ........ ........\n" * 7 + rows)
+        return prefix
+
+    def test_prefix_is_cut_before_the_unknown_rows(self):
+        prefix = self.opening([(2, 0)] * 5)
         report = self.run_clip(frames(self.rom, [1, 0]), "--prefix", prefix, "--exhaustive", 0,
                                "--pads", ".,A,B")
         self.assertEqual(report["start_frame"], 7)
         self.assertEqual([r["pad"] for r in report["inputs"]], [".......A", "........"])
         self.assertNotIn("......B.", (self.folder / "out.rnm").read_text())
+
+    def test_candidate_scores_the_supplied_rows_even_when_they_disagree(self):
+        candidate = self.opening([(255, 1), (0, 0), (2, 0)])
+        actual = frames(self.rom, [255, 1])
+        report = self.run_clip(actual, "--candidate", candidate)
+        self.assertEqual(report["candidate_sha256"], sha256(candidate.read_bytes()).hexdigest())
+        self.assertEqual(report["mode"], "candidate")
+        self.assertEqual(report["history_scope"], "candidate")
+        self.assertEqual(report["search"], dict(trials=0, candidate_steps=2))
+        self.assertEqual(report["summary"]["exact_pictures"], 1)
+        self.assertEqual(report["players"], 2)
+        self.assertEqual([row["pad"] for row in report["inputs"]],
+                         ["RLDUTSBA/.......A", "......../........"])
+        self.assertNotIn("......B.", (self.folder / "out.rnm").read_text())
+
+    def test_candidate_refinement_can_fix_a_single_row(self):
+        movie = self.opening([(0, 0), (0, 0), (2, 0)])
+        report = self.run_clip(frames(self.rom, [0, 1, 2]), "--candidate", movie,
+                               "--pads", ".,A,B", "--refine", 1)
+        self.assertEqual(report["search"]["trials"], 0)
+        self.assertEqual(report["history_scope"], "single_edits")
+        self.assertEqual(report["refinement"]["edits"][0]["frame"], 8)
+        self.assertEqual(report["summary"]["exact_pictures"], 3)
+        self.assertNotIn(".......A", movie.read_text())
+
+    def test_candidate_consumes_the_missing_steps_too(self):
+        movie = self.opening([(0, 0), (1, 0), (0, 0)])
+        report = self.run_clip(frames(self.rom, [0, 1, 0])[::2], "--candidate", movie,
+                               "--fps", "30", "--pads", ".,A", "--audit")
+        self.assertEqual(report["search"]["candidate_steps"], 3)
+        self.assertEqual(report["history_scope"], "sampled_edits")
+        self.assertEqual(report["inputs"][1]["pad"], ".......A")
+        self.assertEqual(report["inputs"][1]["raw_possible"], [".......A"])
+        self.assertEqual(report["inputs"][1]["possible"], ["........", ".......A"])
+
+    def test_candidate_rejects_missing_rows_or_choices(self):
+        movie = self.opening([(0, 1)])
+        pictures = frames(self.rom, [0, 0])
+        error = self.run_clip(pictures, "--candidate", movie, code=2)
+        self.assertIn("candidate ends before", error)
+        error = self.run_clip(pictures[:1], "--candidate", movie, "--audit", code=2)
+        self.assertIn("include all candidate inputs", error)
 
     def test_search_for_idle_opening(self):
         report = self.run_clip(frames(self.rom, [0] * 10), "--pads", ".", "--find-start", 10, start=0)
@@ -450,6 +500,8 @@ class SentarVideo(unittest.TestCase):
                           ["--backtrack", "256"], ["--backtrack", "0", "--refine", "1"],
                           ["--backtrack", "1", "--exhaustive", "1"],
                           ["--backtrack", "0", "--max-trials", "0"],
+                          ["--candidate", "x", "--prefix", "y"], ["--builder", "--send-candidate"],
+                          ["--candidate", "x", "--backtrack", "0"], ["--candidate", "x", "--jitter", "1"],
                           ["--send-rom"], ["--builder", "--send-prefix"],
                           ["--report", str(movie)], ["--review", str(movie)]):
                 cmd = [sys.executable, "-B", str(SENTAR), "x", "y", "-o", str(movie), *extra]

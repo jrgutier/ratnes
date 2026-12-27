@@ -41,10 +41,10 @@ tools/builder.sh dev
 python3 tools/sentar --builder /games/game.nes capture.mp4 --frames 120 --refine 1 -o guess.rnm
 ```
 
-By default the ROM and optional prefix paths refer to files already on the
-builder. Use `--send-rom` or `--send-prefix` to opt into transferring the
+By default the ROM and optional movie paths refer to files already on the
+builder. Use `--send-rom`, `--send-prefix` or `--send-candidate` to transfer the
 corresponding local file to that builder. Each flag sends the **entire** file,
-including every member of a ZIP or any unused rows of a prefix. The worker checks its SHA-256 and
+including every member of a ZIP or any unused rows of a movie. The worker checks its SHA-256 and
 stores it in the sandbox's temporary directory. Keep ROMs outside the checkout.
 As usual, the builder also copies the working tree with its normal exclusions.
 
@@ -134,6 +134,34 @@ python3 tools/sentar game.nes phone.mp4 --skip 15 --frames 90 \
   picture or advance two frames holding the same input. Both cost a penalty.
   This handles occasional duplicates or drops with misleading timestamps. It
   does not model edits, rolling shutter, interlacing or blended frames.
+
+### Check or improve an existing movie
+
+Use `--candidate` to measure an existing RNM or FM2 against a recording.
+This is useful for checking a recovery made in chunks, measuring errors on a
+known control recording, or doing a later audit without repeating the beam search.
+
+```sh
+python3 tools/sentar game.nes capture.mp4 --candidate guess.rnm --frames 120 \
+    --review checked.html -o checked.rnm
+python3 tools/sentar game.nes clip.mkv --candidate guess.rnm --start 190 --frames 75 \
+    --refine 1 -o revised.rnm
+```
+
+The supplied movie determines the initial state and the inputs to compare.
+The first selected picture corresponds to row `--start` (default 0). The output
+includes the opening through the final comparison. Later rows are omitted.
+Use ordinary gamepad inputs without resets or other commands in the selected
+rows. The timing must be fixed. A previous run with `--jitter` may have a
+different mapping. This mode takes the place of `--prefix`, the initial search
+and automatic start detection.
+
+By itself, this checks just one movie and records its actual controller bytes.
+Even a poor fit can exit 0. Compare `pictures` and the visual review.
+`--audit` checks alternatives and `--refine N` can also change the supplied
+inputs in the output copy. In those cases the chosen pad lists must include
+every candidate input in the segment. On the builder, use `--send-candidate`
+for a local file. The report records the source movie's `candidate_sha256`.
 
 ## What the search establishes
 
@@ -291,7 +319,8 @@ The JSON contains measurements for **every** picture and no images.
   `histories` counts matching input strings in exhaustive mode. In beam mode it
   counts retained histories tied in loss, slip count and length, including distinct
   alignments. In unaudited backtracking, `first_match` reports just the chosen
-  witness. The value one says nothing about uniqueness. With `--audit` or
+  witness. In a simple movie check, `candidate` reports just the supplied rows.
+  The value one says nothing about uniqueness. With `--audit` or
   `--refine` it instead counts the chosen movie plus
   individual substitutions preserving its sampled raw pictures. In that case
   `refinement.raw_histories` counts replays preserving every picture. Check `history_scope`

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from tools.video.movie_util import format_pad_str
+from tools.video.movie_util import format_pad_str, parse_pad_str
 from tools.video.pipe_client import PipeClientError, PipeSession
 
 
@@ -21,11 +21,18 @@ def advance(pipe, count):
         raise ValueError("movie ended before the requested start")
 
 
-def record_prefix(command, options, path):
-    """Have ratnes write the correct ROM hashes, power-on header and *only* the known rows."""
-    with PipeSession(command, options.rom, movie=options.prefix, console=Record(path)) as pipe:
+def record_prefix(command, options, path, capture):
+    """Let ratnes interpret the movie and produce a canonical header and frame rows."""
+    source = options.prefix or options.candidate
+    with PipeSession(command, options.rom, movie=source, console=Record(path)) as pipe:
         start = options.start
-        if options.prefix:
+        if options.candidate:
+            start = start or 0
+            count = len(capture.timeline(pipe.region))
+            if start + count > pipe.movie_total:
+                raise ValueError("candidate ends before the last selected picture")
+            advance(pipe, start + count)
+        elif options.prefix:
             if start is None:
                 start = pipe.movie_total
             advance(pipe, start)
@@ -35,7 +42,23 @@ def record_prefix(command, options, path):
         pipe._send("quit")
         if pipe._readline() != "ok bye" or pipe.proc.wait() != 0:
             raise PipeClientError("could not record the initial movie")
-    return start
+    return start, split_candidate(path, count) if options.candidate else None
+
+
+def split_candidate(path, count):
+    """Leave only the known prefix on disk. Use ratnes's own FM2 frame numbering."""
+    lines = path.read_bytes().splitlines(keepends=True)
+    pads = []
+    for line in lines[-count:]:
+        fields = line.split()
+        if len(fields) != 4 or fields[:2] != [b"f", b"."]:
+            raise ValueError("candidate segment must have only ordinary gamepad rows without commands")
+        a, b = (parse_pad_str(token.decode("ascii")) for token in fields[2:])
+        if (format_pad_str(a).encode(), format_pad_str(b).encode()) != tuple(fields[2:]):
+            raise ValueError("candidate requires two standard gamepad ports")
+        pads.append(a | (b << 8))
+    path.write_bytes(b"".join(lines[:-count]))
+    return pads
 
 
 def append_inputs(path, idle, pads):

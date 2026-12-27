@@ -15,7 +15,7 @@ from .replay import ROOT, solve
 def stage_inputs(options, stream):
     """Only include files the caller explicitly selected for transfer."""
     attachments = {}
-    for name in ("rom", "prefix"):
+    for name in ("rom", "prefix", "candidate"):
         if not getattr(options, "send_" + name):
             continue
         path = Path(getattr(options, name))
@@ -36,14 +36,14 @@ def stage_inputs(options, stream):
 
 def receive_inputs(options, stream, folder):
     """Store transferred inputs in the sandbox's private, temporary /tmp."""
-    for name in ("rom", "prefix"):
+    for name in ("rom", "prefix", "candidate"):
         if name not in options.attachments:
             continue
         info = options.attachments[name]
         if name == "rom":
             suffix = ".zip" if options.rom.endswith(".zip") else ".nes"
         else:
-            suffix = ".fm2" if options.prefix.endswith(".fm2") else ".rnm"
+            suffix = ".fm2" if getattr(options, name).lower().endswith(".fm2") else ".rnm"
         path = Path(folder, name + suffix)
         digest = hashlib.sha256()
         left = info["size"]

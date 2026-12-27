@@ -74,6 +74,8 @@ def arguments():
     parser.add_argument("--builder", action="store_true", help="decode here and solve via tools/builder.sh")
     parser.add_argument("--send-rom", action="store_true", help="transfer a local ROM to the builder sandbox")
     parser.add_argument("--send-prefix", action="store_true", help="transfer the local --prefix to the builder sandbox")
+    parser.add_argument("--send-candidate", action="store_true",
+                        help="transfer the local --candidate to the builder sandbox")
     parser.add_argument("--progress", type=int, default=100, metavar="N",
                         help="report every N steps (trials in backtracking), 0 to mute")
     source = parser.add_argument_group("recording")
@@ -91,7 +93,9 @@ def arguments():
                         help="exclude a rectangle in NES coordinates, repeatable")
     source.add_argument("--shift", type=int, default=0, help="allow this many pixels of translation (0-4)")
     search = parser.add_argument_group("input search")
-    search.add_argument("--prefix", help="known .rnm or .fm2 opening, on the builder unless sent explicitly")
+    movie = search.add_mutually_exclusive_group()
+    movie.add_argument("--prefix", help="known .rnm or .fm2 opening, on the builder unless sent explicitly")
+    movie.add_argument("--candidate", help="check a supplied movie from --start instead of running the beam")
     search.add_argument("--start", type=int, help="known movie rows or idle frames before picture 0")
     search.add_argument("--find-start", type=int, default=0, metavar="N", help="try 0..N additional idle frames")
     search.add_argument("--pads", type=pads, default="common",
@@ -129,10 +133,12 @@ def check_corners(parser, coordinates):
 
 
 def validate(parser, opts):
-    if (opts.send_prefix or opts.send_rom) and not opts.builder:
-        parser.error("--send-rom and --send-prefix require --builder")
-    if opts.send_prefix and not opts.prefix:
-        parser.error("--send-prefix requires --prefix")
+    for name in ("rom", "prefix", "candidate"):
+        if getattr(opts, "send_" + name) and not (opts.builder and getattr(opts, name)):
+            parser.error(f"--send-{name} requires --builder and a {name} file")
+    if opts.candidate and (opts.exhaustive is not None or opts.backtrack is not None or
+                           opts.jitter or opts.find_start):
+        parser.error("--candidate checks one movie at a fixed start and timing, optionally with --refine or --audit")
     for name in ("skip", "start", "progress", "find_start", "lookahead", "jitter", "refine"):
         if (getattr(opts, name) or 0) < 0:
             parser.error(f"--{name.replace('_', '-')} must be nonnegative")
@@ -203,8 +209,10 @@ def publish(options, report, text, gallery):
     print(f"{info['exact_pictures']}/{report['picture_count']} exact pictures, "
           f"mean RGB error {info['mean_mae']}, worst 8x8 error {info['worst_tile_mae']} "
           f"at video frame {info['worst_video_frame']}")
-    if report["history_scope"] == "first_match":
-        print("Stopped at the first matching movie. Alternatives unchecked. No cheating verdict.")
+    if report["history_scope"] in ("first_match", "candidate"):
+        action = "Checked the supplied movie" if report["history_scope"] == "candidate" else (
+            "Stopped at the first matching movie")
+        print(f"{action}. Alternatives unchecked. No cheating verdict.")
         return 0
     label = {"all_matches": "matching histories", "retained_ties": "retained ties (heuristic)",
              "single_edits": "replays including single-input alternatives",

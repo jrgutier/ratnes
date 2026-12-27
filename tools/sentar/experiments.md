@@ -6,6 +6,20 @@ development build of ratnes. Several experiments use input sets or thresholds
 chosen after inspecting the source. They show what is possible on these
 clips. They give no estimate of accuracy on arbitrary runs or real cameras.
 
+| Experiment | Result to look for |
+| --- | --- |
+| [Opening from power-on](#from-power-on) | 270/270 pictures restored, 245/270 pad bytes |
+| [Later gameplay](#later-gameplay-with-the-default-inputs) | Reopening the last 30 rows corrected a drift at the end |
+| [Different emulator](#independent-mesen-recording) | Different colors still permitted the same picture sequence in ratnes |
+| [30 Hz capture](#dropping-every-second-picture) | A button affected 22 pictures that were never recorded |
+| [Camera simulation](#simulated-off-axis-capture) | Supplied corners and an opening, recovered 75/75 pictures |
+| [Opposing directions](#testing-a-specific-input-restriction) | Measured a 39-pixel gap, a failed calibration and a control |
+| [Two players](#a-second-game-and-two-controllers) | 30/30 pictures restored, 29/30 joint inputs |
+
+Picture counts here compare **raw ratnes outputs** from the original and
+recovered movies. The CLI's `exact pictures` compares the replay with the
+decoded recording instead. Ordinary compression can make that number zero.
+
 ## From power-on
 
 On the first 270 frames of [the repository's Mario movie](../../runs/mario-3416.fm2),
@@ -96,6 +110,118 @@ python3 -B tools/sentar --builder "$rom" "$TMPDIR/intro.mp4" --crop auto --backt
     --pads .,T,A,B,BA,R,RB,RBA,L,LB,LBA,RLB --progress 1000 -o "$TMPDIR/intro-dfs.rnm"
 python3 -B tools/sentar --builder "$rom" "$TMPDIR/intro.mp4" --crop auto --backtrack 23 --audit \
     --pads .,T,A,B,BA,R,RB,RBA,L,LB,LBA,RLB --progress 1000 -o "$TMPDIR/intro-23.rnm"
+```
+
+## Later gameplay with the default inputs
+
+We then recorded a different stretch of the Mario movie, beginning just
+after the 270-frame test. For this test we chose the existing defaults and
+one retrospective edit before checking the controller bytes. We supplied
+the first 270 rows for the initial state. The search used all 46 default
+choices for each of the following 75 rows.
+
+```sh
+python3 -B tools/video export "$rom" -m "$movie" -o "$TMPDIR/later.mkv" \
+    -p lossless --scale 1 --aspect square --no-audio --start 270 --duration 120f --ratnes-cmd "$pipe"
+ffmpeg -nostdin -v error -i "$TMPDIR/later.mkv" \
+    -vf 'scale=640:480:flags=neighbor,pad=800:520:80:20,noise=alls=8:allf=t+u' \
+    -pix_fmt yuv420p -c:v libx264 -crf 24 "$TMPDIR/later.mp4"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/later.mp4" --crop auto --prefix "$movie" \
+    --start 270 --frames 75 --refine 1 --progress 15 -o "$TMPDIR/new-play.rnm" --review "$TMPDIR/new-play.html"
+```
+
+The search took about 254 seconds with 27,278 branch trials and 97,354
+additional frame steps for refinement and audit. The edit released A at
+row 322, first changing picture 325. The resulting movie reproduced **74/75**
+original raw pictures, with a single discrepancy at row 344, the last
+picture and the one highlighted in the review. The mean channel error was
+4.38364 and the peak tile error was 39.9375. Just 22 of the 75 original
+bytes were chosen. The source byte appeared among the individual alternatives
+on 70 rows. Audio differed on 12 frames.
+
+Applying the previous tile bound of 23 also failed to settle the question.
+The search stopped at row 300 with exit 3. Even the successful beam replay
+up to this point has a tile error above 23 on that picture.
+
+```sh
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/later.mp4" --crop auto --prefix "$movie" \
+    --start 270 --frames 75 --backtrack 23 --progress 2000 -o "$TMPDIR/later-dfs.rnm" --review "$TMPDIR/later-dfs.html"
+```
+
+### Repair and check the ending
+
+We repeated just the last 30 rows with a four-step forecast. This time the
+opening came from the previous **recovered** movie through row 314. The new
+search saw no further input from the original. This took about 85 seconds.
+The forecast alone was enough. The two allowed refinement passes made no edits.
+
+```sh
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/later.mp4" --crop auto \
+    --prefix "$TMPDIR/new-play.rnm" --send-prefix --skip 45 --start 315 --frames 30 \
+    --lookahead 4 --refine 2 --progress 10 --review "$TMPDIR/tail.html" -o "$TMPDIR/tail.rnm"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/later.mp4" --crop auto \
+    --candidate "$TMPDIR/tail.rnm" --send-candidate --start 270 --frames 75 \
+    --review "$TMPDIR/checked.html" -o "$TMPDIR/checked.rnm"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/later.mp4" --crop auto \
+    --candidate "$movie" --start 270 --frames 75 \
+    --review "$TMPDIR/ground.html" -o "$TMPDIR/ground.rnm"
+cmp "$TMPDIR/checked.rnm" "$TMPDIR/tail.rnm"
+python3 -B - "$TMPDIR" <<'PY'
+import json, sys
+from pathlib import Path
+a, b = [json.loads((Path(sys.argv[1]) / (name + ".json")).read_bytes())
+        for name in ("checked", "ground")]
+assert a["replay_chain_sha256"] == b["replay_chain_sha256"]
+assert a["pictures"] == b["pictures"]
+assert len(a["inputs"]) == len(b["inputs"]) == 75
+print(a["replay_chain_sha256"])
+print(sum(x["pad"] == y["pad"] for x, y in zip(a["inputs"], b["inputs"])), "of 75 equal input rows")
+PY
+```
+
+Checking each movie against the whole clip took about four seconds. Both
+checks gave the same picture chain and the same measurements on every row.
+The mean error changed only from 4.38364 to 4.38247, but the peak tile error
+fell from 39.9375 to 25.46354. All 75 raw pictures now agreed.
+
+```text
+454236c1106d86fec61e3ee33daa128a54252b94f7143f55056a3b8ff6df1177
+25 of 75 equal input rows
+```
+
+The bytewise replay check below, with `tail.rnm` as input, found eight
+audio differences at 271, 273, 293, 300, 304, 329, 331 and 337. As a separate
+continuation test we appended rows 345–389 from the source to the recovered
+movie and replayed both. Those 45 subsequent pictures and audio frames all
+agreed. These last 45 inputs were supplied for the check, never inferred.
+
+```sh
+tools/builder.sh run python3 -B -c '
+import sys, tempfile
+from pathlib import Path
+from tools.video.movie_util import inspect_movie
+from tools.video.pipe_client import PipeSession
+from tools.sentar.emulator import append_inputs
+with tempfile.TemporaryDirectory() as folder:
+    path = Path(folder, "continuation.rnm")
+    path.write_bytes(sys.stdin.buffer.read())
+    source = "runs/mario-3416.fm2"
+    original = inspect_movie(source).pads
+    assert len(inspect_movie(str(path)).pads) == 345
+    append_inputs(path, 0, [a | (b << 8) for a,b in original[345:390]])
+    cmd = ["/work/build/ratnes-dev"]
+    rom = "/games/Super Mario Bros. (World).nes"
+    with PipeSession(cmd, rom, movie=source) as a, PipeSession(cmd, rom, movie=str(path)) as b:
+        assert a.skip_movie(345) == b.skip_movie(345) == 345
+        bad_video, bad_audio = [], []
+        for i in range(345,390):
+            va, aa = a.step_movie()
+            vb, ab = b.step_movie()
+            if va != vb: bad_video.append(i)
+            if aa != ab: bad_audio.append(i)
+        print("Future picture differences",len(bad_video),bad_video[:10])
+        print("Future audio differences",len(bad_audio),bad_audio[:10])
+' < "$TMPDIR/tail.rnm"
 ```
 
 ## Independent Mesen recording

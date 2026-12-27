@@ -146,12 +146,14 @@ const el = id => document.getElementById(id);
 const write = (id, value) => { el(id).textContent = value; };
 const fmt = x => x.toFixed(2);
 const peak = samples.findIndex(s => s.picture.video_frame === summary.worst_video_frame);
-write("mode", data.region.toUpperCase() + "  /  " + data.mode + " search" +
+const unchecked = ["candidate", "first_match"].includes(data.history_scope);
+write("mode", data.region.toUpperCase() + "  /  " +
+  (data.mode === "candidate" ? "Candidate replay" : data.mode + " search") +
   (data.mode === "backtrack" ? "  /  tile MAE ≤ " + data.tile_limit : ""));
 write("mean", fmt(summary.mean_mae));
 write("worst", fmt(summary.worst_tile_mae));
 write("exact", summary.exact_pictures + " / " + data.picture_count);
-write("ambiguous", data.history_scope === "first_match" ? "Unchecked" :
+write("ambiguous", unchecked ? "Unchecked" :
   summary.ambiguous_inputs + " / " + data.input_count);
 write("sampling", samples.length === data.picture_count ? "One bar per picture" :
   "Worst 8×8 error in each of " + samples.length + " intervals");
@@ -172,6 +174,7 @@ if (data.constraints) {
 write("scope", {
   all_matches:"Alternatives come from all matching histories within the specified bounds.",
   first_match:"Search stopped at the first matching movie. Other inputs may also fit.",
+  candidate:"Only the supplied movie was checked. Inspect the differences against the recording.",
   retained_ties:"Alternatives come from tied branches retained by the beam. Other inputs may also fit.",
   sampled_edits:"Individual alternatives preserve every sampled replay picture. An asterisk marks those changing an unsampled picture.",
   single_edits:"Each alternative preserves every replay picture when changed alone. Combined edits can differ."
@@ -282,7 +285,7 @@ function showPad(row) {
     return inputLabel(pad) + (hidden ? "*" : "");
   });
   write("alternatives", others.length ? "? marks differing buttons. Other choices · " + others.join(", ") :
-    data.history_scope === "first_match" ? "Alternatives were not enumerated." : "No alternative found for this row.");
+    unchecked ? "Alternatives were not enumerated." : "No alternative found for this row.");
   el("alternatives").scrollTop = 0;
   showEffects(row.flips || {});
 }

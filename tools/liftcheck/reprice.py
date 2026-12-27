@@ -53,6 +53,11 @@ def filters(labels, offers, changes, original):
     return edited(group_masks(labels, offers), changes, original)
 
 
+def _without(active, removed):
+    """Subtract the intersection so wide receiver masks stay unsigned."""
+    return active ^ (active & removed)
+
+
 def edited(groups, changes, original):
     """Apply whole-group edits. Index equal receiver sets just once."""
     positions = {}
@@ -62,7 +67,7 @@ def edited(groups, changes, original):
         for group in edits:
             remove |= groups[group]
         for cutoff, active in original.items():
-            mask = active & ~remove
+            mask = _without(active, remove)
             for group, fee in edits.items():
                 if fee is not None and fee >= cutoff:
                     mask |= groups[group]
@@ -256,6 +261,7 @@ class GroupSummary:
         order = sorted(range(len(self.base)), key=self.base.__getitem__, reverse=True)
         for j, (_, pc, planes) in enumerate(rows):
             hits = 0
+            backup = None
             for i in order:
                 eligible = pc & self.base[i]
                 if cache is None:
@@ -274,16 +280,25 @@ class GroupSummary:
                 adjust(self.totals[i], distance, 1)
                 if hits:
                     group = offers[labels[first]][1]
-                    self.remove(i, planes, eligible, group, hits, distance)
+                    backup = self.remove(i, planes, eligible, group, hits, distance, backup)
 
-    def remove(self, i, planes, eligible, group, hits, distance):
+    def remove(self, i, planes, eligible, group, hits, distance, backup=None):
         # Only a group containing every tied winner can change the distance.
         if not group or hits & self.groups[group] != hits:
             return
-        other, _ = compatibility.minimum(planes, eligible & ~self.groups[group])
+        # For the same exclusion, the next cutoff can only remove receivers.
+        # Retain every tie outside the group so any survivor proves the minimum.
+        survivors = 0
+        if backup is not None and backup[0] == group:
+            _, other, tied = backup
+            survivors = tied & eligible
+        if not survivors:
+            remaining = _without(eligible, self.groups[group])
+            other, survivors = compatibility.minimum(planes, remaining)
         delta = self.loss[i].setdefault(group, [0] * 5)
         adjust(delta, distance, -1)
         adjust(delta, UNAVAILABLE if other is None else other, 1)
+        return group, other, survivors
 
     def evaluate(self, rows, original, changes):
         # Setting a group's fee either admits the entire group or excludes it.
@@ -299,7 +314,7 @@ class GroupSummary:
                     (group, fee), = edits.items()
                     if fee is None or fee < cutoff:
                         delta = self.loss[i].get(group)
-                    elif self.groups[group] & ~mask:
+                    elif self.groups[group] & mask != self.groups[group]:
                         delta = gains.setdefault(group, {}).setdefault(i, [0] * 5)
                 requests[name, cutoff] = i, delta
         if gains:

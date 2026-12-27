@@ -35,6 +35,41 @@ class Repricing(unittest.TestCase):
             group: sum(1 << i for i, name in enumerate(groups) if name == group)
             for group in ("left", "top", "right")})
 
+    def test_removal_keeps_all_tied_alternatives_until_they_expire(self):
+        # A wins at every cutoff. Of the tied runners-up at distance one,
+        # only the second survives cutoff 2. Both are gone by cutoff 4.
+        fees = b"label\tfee\tgroup\n0\t9\tA\n1\t1\tB\n2\t3\tB\n3\t5\tC\n4\t7\tD\n"
+        labels = list(range(5))
+        offers, original = maskplan.prices(fees, labels, set(), [8, 0, 6, 2, 4, 9])
+        groups = reprice.group_masks(labels, offers)
+        rows = [(17, 0b11111, [0b10110, 0b11000])]
+        changes = reprice.scenarios(HEADER + b"drop\tA\t-\n", offers)
+        minimum = reprice.compatibility.minimum
+        cache = reprice.base_cache(rows, len(labels), original.values())
+        with mock.patch.object(reprice.compatibility, "minimum", wraps=minimum) as search:
+            summary = reprice.GroupSummary(rows, labels, offers, groups, original, cache)
+        self.assertEqual([call.args[1] for call in search.call_args_list if call.args[1]],
+                         [0b11110, 0b11000, 0b10000])
+        result = list(summary.evaluate(rows, original, changes))
+        self.assertEqual({r[1]: (r[-2], r[-1]) for r in result if r[0] == "drop"},
+                         {0: (0, 1), 2: (0, 1), 4: (0, 2), 6: (0, 3),
+                          8: (1, 0), 9: (1, 0)})
+
+    def test_removal_changes_winning_group_and_resets_between_rows(self):
+        fees = b"label\tfee\tgroup\n0\t1\tA\n1\t4\tB\n2\t7\tC\n"
+        labels = [0, 1, 2]
+        offers, original = maskplan.prices(fees, labels, set(), [0, 2, 6])
+        groups = reprice.group_masks(labels, offers)
+        changes = reprice.scenarios(HEADER + b"first\tA\t-\nsecond\tB\t-\nthird\tC\t-\n", offers)
+        # After A leaves, its former alternative B must itself be excluded
+        # when pricing removal of B. The next row has a different order.
+        rows = [(0, 7, [2, 4]), (1, 7, [4, 2]), (2, 7, [4]), (3, 0, [])]
+        masks, indices = reprice.edited(groups, changes, original)
+        expected = list(reprice.summarize(reprice.score(rows, masks, original.values()), indices))
+        for cache in (None, reprice.base_cache(rows, len(labels), original.values())):
+            summary = reprice.GroupSummary(rows, labels, offers, groups, original, cache)
+            self.assertEqual(list(summary.evaluate(rows, original, changes)), expected)
+
     def test_shared_conflicts_across_batch_boundaries(self):
         # Adjacent queries share masks at different depths. The final batch
         # is uneven, and an empty row breaks sharing in the middle batch.

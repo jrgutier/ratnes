@@ -9,7 +9,7 @@ or audio. They are **not the runners' original input files**.
 | Question | Observation |
 | --- | --- |
 | [Can a whole recording replay?](#a-complete-game-with-a-visible-controller) | 19,487 movie rows reached the ending with help from the controller display |
-| [What survives when we hide that display?](#blind-test-on-the-same-recording) | All eight A presses lined up, five releases lined up, 319 of 536 whole pad readings agreed |
+| [What survives when we hide that display?](#blind-test-on-the-same-recording) | Another complete movie. 195 of 197 A presses lined up, as did 146 releases and 9,995 of 18,854 full pad readings |
 | [Can a recent run yield an opening?](#two-recent-mario-openings) | Two untrimmed archived streams yielded different first jumps |
 | [Can we transfer the start and finish cues?](#transfer-the-start-and-finish) | Both starts agreed with the independent boot search. The video intervals were within 18 ms of the posted times |
 | [What about a CRT camera?](#two-views-of-a-crt-run) | Three A presses agreed to one frame with the direct view under a restricted input model |
@@ -55,13 +55,15 @@ also regenerate a local visual comparison.
 ex=tools/sentar/examples
 python3 tools/sentar verify "$combo" "$src/4 57.mp4" "$ex/kryisu-reconstruction.rnm" \
     --review "$out/whole.html"
+python3 tools/sentar verify "$combo" "$src/4 57.mp4" "$ex/kryisu-hidden.rnm" \
+    --review "$out/hidden-check.html"
 python3 tools/sentar verify "$smb" "$src/gWerwfLe-MU.webm" "$ex/niftski-opening.rnm"
 python3 tools/sentar verify "$smb" "$src/c8mZMi1FyU0.webm" "$ex/lekukie-opening.rnm"
 python3 tools/sentar verify "$smb" "$src/hDitYMLZ1QU.mkv" "$ex/kosmic-crt.rnm"
 python3 tools/sentar verify "$smb" "$src/hDitYMLZ1QU.mkv" "$ex/kosmic-direct.rnm"
 ```
 
-All five checks reproduced the recorded measurements. Source encodes are
+All six checks reproduced the recorded measurements. Source encodes are
 identified by [file hashes](#source-fingerprints) below. A different
 transcode of the same run needs a fresh comparison.
 
@@ -195,6 +197,87 @@ one movie row earlier. This agreement checks the time between
 two events. It does not resolve the exact input history.
 
 ## Blind test on the same recording
+
+Can we reach the ending without reading the counter or buttons?
+Use the same two-game cartridge, an opening script and a recording that
+includes the end of an earlier attempt. The [preset](README.md#mario-recording-presets)
+selects a 48×24 mask over both the controller and the counter.
+`--check-display` reads them **after** the fresh replay. The two
+picture numbers given to `--time` are for measurement only. The solver
+finds the start independently.
+
+```sh
+python3 tools/sentar "$combo" "$src/4 57.mp4" --preset smb-combo \
+    --frames 18854 --check-display "$profile" --time 664 18542 \
+    -o "$out/hidden.rnm" --review "$out/hidden.html"
+python3 tools/sentar inputs "$out/kryisu.rnm" "$out/hidden.rnm" \
+    --chart "$out/run.svg" -o "$out/buttons.json"
+```
+
+The result was [19,487 RNM rows](examples/kryisu-hidden.rnm) in one
+search, including 602 menu and wait rows. The last screen matches
+the ending within the chosen tolerances. You can [regenerate this
+chart](README.md#compare-two-recovered-movies) from the two included
+movies and their records without access to the game or video.
+
+![First is the controller-assisted movie, second is the blind search](examples/kryisu-run.svg)
+
+| Measurement | Result |
+| --- | --- |
+| Start found in first 900 pictures | Picture 659 matched row 597. Gameplay comparison starts at 664 ↔ 602 |
+| Opening fit | Right+B won among 17 constant holds over 48 rows. Seven Start timings tied. We retained row 436 |
+| Through the ending | 18,854 recorded pictures covering 18,885 inferred inputs. Last picture 19,517 ↔ row 19,486 |
+| Clock corrections | 240 unsampled rows, 209 repeated observations. 18,695 counter readings agreed exactly, 140 inferred rows were one early and 19 one late |
+| Jump button | 195 shared presses, two display-only at 1,218 and 7,610, one inferred-only at 4,006. 146 of 197 displayed releases agreed |
+| All eight buttons | 9,995 of 18,854 pictures agreed (53.0%) |
+| Error after masking | 188 exact RGB pictures. Worst luma tile 37.28. On 25 pictures a single line exceeded the 48 limit |
+| Independent check | All 19,487 rows replayed. The raw picture chain from row 602 and all 18,854 measurements matched the [record](examples/kryisu-hidden.json) |
+
+Between pictures 664 and 18,542 the tracker made 448 clock corrections,
+adding a net 30 rows. The result is **17,908 frames or 4:57.976** between
+the same events as the counter-assisted test. The first event is also the
+first observation in the blind report, so this report alone cannot bound
+its onset from the preceding movie row. The original MP4 timestamps
+still bracket the interval as above.
+
+We developed the search on this recording. We used the display-assisted
+solution to diagnose failures, choose the menu script, choose allowed
+chords and calibrate the luma and scanline limits. The display was hidden
+from the search itself. These results measure what the procedure can
+reconstruct on this particular encode. Test other videos independently.
+The preset excludes opposing directions. It cannot settle whether the
+player ever pressed them.
+
+### How many inputs can change without changing a picture?
+
+Take the completed blind reconstruction and [challenge its long
+holds](README.md#test-long-button-holds). Keep the exact clock, including
+every previously missing or repeated picture. Prefer neutral, then Right+B.
+
+```sh
+ex=tools/sentar/examples
+python3 tools/sentar "$combo" "$src/4 57.mp4" --preset smb-combo \
+    --map "$ex/kryisu-hidden.json" --candidate "$ex/kryisu-hidden.rnm" \
+    --check-display "$profile" --trim-holds 96 --rest-pads .,RB \
+    --max-trials 100000 --time 664 18542 -o "$out/rested.rnm" --review "$out/rested.html"
+python3 tools/sentar inputs "$ex/kryisu-hidden.rnm" "$out/rested.rnm"
+```
+
+The second movie changed **6,970 of 18,885 gameplay rows**. Both movies
+produced the same raw nine-bit pictures on **every console frame** of the
+comparison, including the 240 unsampled rows. The test tried 567 blocks
+in 11,950 emulator steps beyond its baseline. Of those, 24 replacements
+were independently interchangeable, giving at least **16,777,216**
+distinct input histories under these assumptions. For example, replacing
+Down+B+A on rows 984–999 by neutral yielded the same full state before
+row 1,008. The JSON includes the changes and these disjoint intervals.
+
+The revised history agreed with 13,232 whole pad observations (70.2%).
+It also introduced seven more inferred A presses, for 203 total, still
+with 195 shared. Closer agreement on one measure can come at the expense
+of another. Neither RNM can tell us what generated the display.
+
+### A short experiment with a different cartridge
 
 For a separate test, start on the standalone game with a scripted menu.
 The counter and all buttons are masked. We also exclude the score and

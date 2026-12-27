@@ -41,7 +41,7 @@ def pack(report):
     return dict(values, tool="sentar", format="check-v1", region=report["region"],
                 start_frame=report["start_frame"], movie_frames=report["start_frame"] + len(report["inputs"]),
                 picture_count=len(report["pictures"]), changes=changes, settings=settings,
-                offsets=calibration.get("offsets"), marks=marks,
+                offsets=report.get("registration", calibration.get("offsets")), marks=marks,
                 capture_sha256=report["capture_sha256"] if report["status"] == "replayed" else None,
                 measurements_sha256=fingerprint(report["pictures"]))
 
@@ -52,6 +52,8 @@ def integers(values, length):
 
 
 def validate(data):
+    if data.get("region") not in REGION_FPS:
+        raise ValueError("unknown verification region")
     for key in BINDINGS + ("measurements_sha256", "capture_sha256"):
         if key == "capture_sha256" and data[key] is None:
             continue

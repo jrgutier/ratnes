@@ -497,6 +497,14 @@ class Track(Backtrack):
                 return True
         if self.options.jitter and not self.failure:
             from .retime import change_across_gap, retry_burst, undo_gap
+            if self.options.rescue:
+                from .long_hold import pulse_lengths
+                release = self.repair(i, pulse_lengths(self, i))
+                if release is not None:
+                    self.replace(*release)
+                    return True
+                if self.failure:
+                    return False
             if change_across_gap(self, i, held):
                 return True
             if self.options.rescue and not self.failure:

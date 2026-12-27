@@ -1,6 +1,8 @@
 """Local capture-clock corrections for the long-run tracker."""
 from __future__ import annotations
 
+from collections import OrderedDict
+from copy import copy
 from dataclasses import dataclass
 
 
@@ -99,7 +101,29 @@ def adjust(track, step, held, current):
                 break
     if best is None:
         return revisit_gap(track, step)
+    if (track.options.rescue and count == 1 and best.previous
+            and static_change(track, step)):
+        return True
+    if track.failure:
+        return False
     best.apply(track, step, count)
+    return True
+
+
+def static_change(track, step):
+    """A static shot gives little support to repeatedly moving the same observation back."""
+    if step < 8:
+        return False
+    groups = track.matcher.groups
+    for group in groups[step-8:step]:
+        if not group or track.matcher.measure(group, track.last_video) is None:
+            return False
+    # Try a local control correction on the unchanged clock before calling
+    # another indistinguishable picture a repeat.
+    result = track.repair(step, track.proposals(step))
+    if result is None:
+        return False
+    track.replace(*result)
     return True
 
 
@@ -202,16 +226,18 @@ def undo_gap(track, end):
         return False
     if groups[start + count][0] + track.options.skip != event["video_frame"]:
         return False
-    from .long_hold import after_tap, combined, endings, two_edges
+    from .long_hold import after_tap, combined, endings, pulse_lengths, two_edges
 
     def retry():
         yield start, track.pads[start + count:] + [track.held()]
+        yield from pulse_lengths(track, end - count, start)
         for moves in (endings(track, end), combined(track, end), track.proposals(end),
                       after_tap(track, end), two_edges(track, end)):
             for i, pads in moves:
                 if i <= start:
                     yield i, pads[:start - i] + pads[start - i + count:]
         yield from earlier_holds(track, end - count, start)
+        yield from at_first_slip(track, start, end - count)
 
     # All candidate starts precede the gap, so their old checkpoints
     # remain valid even while the observation clock is being revised.
@@ -235,6 +261,9 @@ def undo_gap(track, end):
 
 def earlier_holds(track, end, latest):
     """Revisit a sustained hold, particularly one that began after a long pause."""
+    from .long_hold import pulse_lengths, transient_release
+    yield from pulse_lengths(track, end, latest)
+    yield from transient_release(track, end, latest)
     first = max(next(iter(track.checkpoints)), latest - 63)
     path = track.pads
     if latest < first:
@@ -252,6 +281,23 @@ def earlier_holds(track, end, latest):
             held = path[i] if i < len(path) else track.held()
             for pad in track.choices(held):
                 yield i, [pad] * (end - i + 1)
+
+
+def at_first_slip(track, start, end):
+    """On the original clock, revisit a pair of changes near the first bad prediction."""
+    from .long_hold import after_tap, two_edges
+    from .rescue import turns
+    if start > end:
+        return
+    # Ignore guesses from the slipped portion. Their checkpoints may
+    # refer to different rows. The trials themselves run on the full
+    # machine and must satisfy all newly reassigned observations.
+    guide = copy(track)
+    guide.pads = track.pads[:start]
+    guide.checkpoints = OrderedDict((i, p) for i, p in track.checkpoints.items() if i <= start)
+    for generate in (turns, two_edges, after_tap):
+        for i, moves in generate(guide, start):
+            yield i, moves + [moves[-1]] * (end - start)
 
 
 def original_groups(track, end, burst):
@@ -300,7 +346,9 @@ def retry_burst(track, end):
     track.n = len(groups)
     result = None
     try:
-        result = track.repair(last, earlier_holds(track, last, start), verified=start)
+        from itertools import chain
+        moves = chain(earlier_holds(track, last, start), at_first_slip(track, start, last))
+        result = track.repair(last, moves, verified=start)
     finally:
         if result is None:
             groups[start:last + 1] = original

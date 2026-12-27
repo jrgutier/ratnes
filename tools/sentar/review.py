@@ -123,6 +123,8 @@ def page(report, gallery):
         model["mapping"] = report["mapping"]
     if "menu_fit" in report:
         model["menu_fit"] = report["menu_fit"]
+    if "holds" in report:
+        model["holds"] = report["holds"]
     if "synchronization" in report:
         sync = report["synchronization"]
         model.update(anchor=sync["anchor_movie_frame"], start=sync["alternatives"][0])

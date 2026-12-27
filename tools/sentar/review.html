@@ -240,6 +240,16 @@ if (summary.worst_luma_mae !== undefined) {
   notes.push("Worst 8×8 luma error " + fmt(summary.worst_luma_mae) + " at picture " +
     summary.worst_luma_frame + ". The chart and outlined tiles show RGB differences.");
 }
+if (data.holds) {
+  const h = data.holds;
+  notes.push("Changing long holds preserved all raw pictures and altered " + h.changed +
+    " movie rows. " + (h.limited ? "The trial limit stopped this pass early." :
+    "The JSON lists the original controls at each edit."));
+  if (h.independent_blocks.length) {
+    notes.push("Disjoint changes that return to the same emulator state give at least " +
+      h.minimum_histories + " histories with the same pictures.");
+  }
+}
 if (data.menu_fit) {
   const m = data.menu_fit;
   notes.push("Start at row " + m.press + " (original " + m.original_press + "). " +
@@ -321,6 +331,7 @@ if (data.constraints) {
 write("scope", {
   all_matches:"Alternatives come from all matching histories within the specified bounds.",
   first_match:"Search stopped at the first matching movie. Other inputs may also fit.",
+  hold_variants:"The two histories before and after changing holds give identical raw pictures. Individual changes may interact.",
   candidate:"The displayed rows come from the supplied movie. Inspect the differences against the recording.",
   display:"Buttons come from an unverified on-screen display. Gaps and conflicts are resolved by replay.",
   retained_ties:"Alternatives come from tied branches retained by the beam. Other inputs may also fit.",

@@ -148,7 +148,7 @@ def describe(options, command, capture, region, matcher, start, offset):
                           ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan", "ignore",
                            "shift", "find_start", "lead", "beam", "metric", "lookahead", "jitter", "exhaustive",
                            "max_states", "outliers", "fold_final", "audit", "audit_edges", "refine", "backtrack",
-                           "scale_filter", "audit_opposites", "pixel_limit", "bad_lines",
+                           "preset", "scale_filter", "audit_opposites", "pixel_limit", "bad_lines",
                            "track", "rewind", "rescue", "rescue_window", "resume", "keep_prefix", "max_trials")})
 
 
@@ -185,9 +185,9 @@ def solve(capture, options):
 
 
 def candidate_alphabet(pads, options):
-    if options.audit or options.refine:
+    if options.audit or options.refine or options.trim_holds:
         if not set(pads).issubset(options.pads):
-            raise ValueError("include all candidate inputs in --pads and --pads2 to audit or refine")
+            raise ValueError("include all candidate inputs in --pads and --pads2 to audit, refine or trim")
     else:
         options.pads = sorted(set(pads))
         options.players = 2 if any(pad >> 8 for pad in pads) else 1
@@ -243,6 +243,11 @@ def infer(pipe, matcher, options, report, choices):
 
 def audit_inputs(pipe, initial, matcher, winner, options, report):
     start = report["start_frame"]
+    if options.trim_holds:
+        from .holds import Holds
+        report["holds"] = Holds(pipe, winner, options).run(initial, winner, start)
+        if options.resume:
+            report["search"]["revised"] = sum(a != b for a, b in zip(options.seed, winner.pads))
     if options.refine or options.audit:
         report["refinement"] = Sweep(pipe, initial, matcher, winner, options).run(start)
     if options.audit_edges:
@@ -278,6 +283,19 @@ def prepare_movie(command, options, movie, capture):
     return start, candidate
 
 
+def attach_opening(report, options, menu):
+    if menu is not None:
+        report["menu_fit"] = menu
+    if options.extend:
+        report["continuation"] = options.extend
+    if getattr(options, "registration", None):
+        report["registration"] = options.registration
+    if options.mapping:
+        if report["rom_sha256"] != options.mapping["rom_sha256"]:
+            raise ValueError("--map was made with a different ROM")
+        report["mapping"] = dict(options.mapping)
+
+
 def attach_display(report, choices, sources, display):
     report["display"] = display
     report["history_scope"] = "display"
@@ -295,7 +313,10 @@ def solve_rom(capture, options):
         with Machine(command, options.rom, movie, folder) as pipe:
             if pipe.movie_total != start:
                 raise ValueError("ratnes did not record the requested prefix")
-            choices = None
+            if options.extend:
+                from .continuation import check_replay
+                check_replay(options, pipe.region, start)
+            choices = menu = None
             if options.display:
                 from .display import schedule
                 groups, choices, sources, display = schedule(capture, pipe.region, options)
@@ -317,12 +338,7 @@ def solve_rom(capture, options):
                 offset = find_start(pipe, matcher, options.find_start)
             initial = pipe.save()
             report = describe(options, command, capture, pipe.region, matcher, start, offset)
-            if options.fit_menu:
-                report["menu_fit"] = menu
-            if options.mapping:
-                if report["rom_sha256"] != options.mapping["rom_sha256"]:
-                    raise ValueError("--map was made with a different ROM")
-                report["mapping"] = dict(options.mapping)
+            attach_opening(report, options, menu)
             if candidate is None:
                 winner = infer(pipe, matcher, options, report, choices)
                 if winner is None:

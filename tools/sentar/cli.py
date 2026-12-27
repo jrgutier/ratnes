@@ -13,6 +13,7 @@ import tempfile
 from tools.video.movie_util import PAD_ORDER
 from tools.video.pipe_client import PipeClientError
 from .capture import Capture, HEIGHT, WIDTH, decode, digest
+from . import preset
 from .replay import solve
 from .review import page
 from .search import opposing
@@ -52,13 +53,15 @@ def viewport(text):
 def rate(text):
     if text == "native":
         return 0
+    if text == "timestamps":
+        return None
     try:
         value = float(Fraction(text))
         if math.isfinite(value) and value > 0:
             return value
     except (ValueError, OverflowError, ZeroDivisionError):
         pass
-    raise argparse.ArgumentTypeError("use native, a positive number or a ratio like 60000/1001")
+    raise argparse.ArgumentTypeError("use timestamps, native, a positive number or a ratio like 60000/1001")
 
 
 def boot_sequence(text):
@@ -98,7 +101,7 @@ def recording_options(parser, review=True, comparison=False):
 def source_options(source, prefix):
     source.add_argument(prefix + "skip", type=int, default=0, help="discard this many video pictures first")
     source.add_argument(prefix + "frames", type=int, help="take exactly this many pictures after skipping")
-    source.add_argument(prefix + "fps", type=rate, help="override timestamps with a rate or native (one per step)")
+    source.add_argument(prefix + "fps", type=rate, help="timestamps, a rate or native (one per step)")
     source.add_argument(prefix + "raw", action="store_true", help="packed 256x240 RGB24 file, default native rate")
     box = source.add_mutually_exclusive_group()
     box.add_argument(prefix + "crop", type=viewport, metavar="X,Y,W,H|auto|sync",
@@ -114,7 +117,7 @@ def arguments():
     parser = argparse.ArgumentParser(prog="sentar", description=(
         "Infer controller inputs from video using ratnes. A replay cannot establish cheating."),
         epilog="Other commands: sync (opening), splits (transfer marks), time (marked events), "
-               "scan (known TAS), compare (two recordings).",
+               "scan (known TAS), compare (two recordings), verify (fresh replay), inputs (two RNMs).",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     recording_options(parser)
     parser.add_argument("-o", "--output", required=True, type=Path, help="new .rnm file")
@@ -123,6 +126,10 @@ def arguments():
                         help="measure two events at absolute video picture numbers and include them in --review")
     parser.add_argument("--send-candidate", action="store_true", help="transfer the local --candidate to the builder")
     search = parser.add_argument_group("input search")
+    search.add_argument("--preset", choices=preset.CARTS,
+                        help="tracking defaults for a 60 Hz Mario stream or a two-game cartridge capture")
+    search.add_argument("--extend", metavar="REPORT.json",
+                        help="resume an earlier track with its crop, clock position, pads and search limits")
     movie = opening_options(search)
     movie.add_argument("--candidate", help="check a supplied movie from --start instead of running the beam")
     search.add_argument("--fit-menu", type=int, metavar="N",
@@ -161,6 +168,10 @@ def arguments():
                         help="shift each press and release up to N rows and test the replay")
     search.add_argument("--audit-opposites", action="store_true",
                         help="try removing opposing directions jointly and write .reduced.rnm on improvement")
+    search.add_argument("--trim-holds", type=int, default=0, metavar="N",
+                        help="try releasing constant inputs lasting at least N rows without changing any raw picture")
+    search.add_argument("--rest-pads", type=pads, default=".", metavar="PADS",
+                        help="preferred player one inputs for --trim-holds, in order (default neutral)")
     bounded_options(search)
     return parser
 
@@ -306,6 +317,14 @@ def validate(parser, opts):
 
 
 def check_mode(parser, opts):
+    if opts.trim_holds < 0 or (opts.trim_holds and opts.track is None and not opts.candidate):
+        parser.error("--trim-holds needs a positive duration with --track or --candidate")
+    if opts.trim_holds and opts.refine:
+        parser.error("run --trim-holds on the refined movie so the reported raw picture chain stays fixed")
+    if opts.rest_pads != [0] and not opts.trim_holds:
+        parser.error("--rest-pads requires --trim-holds")
+    if opts.trim_holds and not set(opts.rest_pads).issubset(opts.pads):
+        parser.error("include the desired --rest-pads in --pads")
     if opts.fit_menu is not None:
         fixed = opts.candidate and opts.start
         tracking = opts.track is not None and (opts.prefix or opts.boot) and not opts.resume
@@ -451,6 +470,15 @@ def print_replay(options, report):
             pilot = menu["pilot"]
             print(f"Initial hold estimate {pilot['hold']} from {pilot['steps']} steps. "
                   f"{len(pilot['tied'])} of {pilot['tested']} holds tied.")
+    if "holds" in report:
+        holds = report["holds"]
+        print(f"Changed {holds['changed']} rows while preserving all raw replay pictures. "
+              f"Tested {holds['checked']} blocks in {holds['trial_steps']} steps.")
+        if holds["independent_blocks"]:
+            print(f"Disjoint substitutions give at least {holds['minimum_histories']} input histories "
+                  "with those pictures.")
+        if holds["limited"]:
+            print("Hold search reached its trial limit. Later holds were left unchanged.")
     if report["search"].get("clock_edits"):
         edits = report["search"]["clock_edits"]
         print(f"Adjusted the observation clock {len(edits)} times, final offset {edits[-1]['drift']:+d} rows.")
@@ -489,6 +517,7 @@ def report_scope(report):
         return 0
     count = report["histories"]
     labels = {"all_matches": ("matching history", "matching histories"),
+              "hold_variants": ("hold history", "checked histories before and after changing holds"),
               "retained_ties": ("retained history (heuristic)", "retained ties (heuristic)"),
               "single_edits": ("replay after checking single-input alternatives",
                                "replays including single-input alternatives"),
@@ -529,10 +558,12 @@ def sync_main(argv):
     return 0 if result["status"] == "aligned" else 1
 
 
-def extract_main(argv):
-    from .sync import align_start, opening
+def prepare_recording(argv):
     parser = arguments()
-    options = parser.parse_args(argv)
+    options = preset.parse(parser, argv)
+    if options.extend:
+        from . import continuation
+        options = continuation.parse(parser, argv, options)
     validate(parser, options)
     check_display = options.check_display
     del options.check_display
@@ -545,8 +576,18 @@ def extract_main(argv):
                 raise ValueError("--fit-counter requires a counter in the display profile")
         else:
             check_display = config
-        options.ignore.extend(exclusion(box, options.shift) for box in excluded)
+        masks = {tuple(rect) for rect in options.ignore}
+        for box in excluded:
+            extra = exclusion(box, options.shift)
+            if tuple(extra) not in masks:
+                masks.add(tuple(extra))
+                options.ignore.append(extra)
     options.video_sha256 = digest(options.video)
+    if options.extend:
+        continuation.check_source(options)
+        print(f"Rechecking {options.resume} movie rows from video picture {options.skip}. "
+              f"The previous comparison covered {options.extend['previous_pictures']} pictures from here.",
+              file=sys.stderr)
     counter_start = None
     if options.mapping:
         from .mapping import prepare
@@ -557,6 +598,12 @@ def extract_main(argv):
         options.skip, options.start = counter_start["video_frame"], counter_start["movie_frame"]
         print(f"Counter start at video {options.skip} ↔ movie {options.start}. "
               f"Assuming {options.start} initial idle rows.", file=sys.stderr)
+    return options, check_display, counter_start
+
+
+def extract_main(argv):
+    from .sync import align_start, opening
+    options, check_display, counter_start = prepare_recording(argv)
     with opening(options), tempfile.TemporaryFile() as scratch:
         sync = align_start(options)
         attachments = stage_inputs(options, scratch)
@@ -596,6 +643,9 @@ def extract_main(argv):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
+        if argv and argv[0] == "inputs":
+            from .inputs import inputs_main
+            return inputs_main(argv[1:])
         if argv and argv[0] == "verify":
             from .verify import verify_main
             return verify_main(argv[1:])

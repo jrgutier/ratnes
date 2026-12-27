@@ -16,11 +16,14 @@ power-on state, palette, camera or a search that discarded the right branch.
 
 | What you have | What to try | Output |
 |---|---|---|
+| An untrimmed 60 Hz [Mario stream](#mario-recording-presets) | `python3 tools/sentar game.nes stream.webm --preset smb --frames 600 -o run.rnm` | Locate gameplay, fit the opening and infer a checked segment |
 | A recording and matching ROM | `python3 tools/sentar game.nes capture.mp4 --frames 120 -o guess.rnm` | A beam-search hypothesis checked by fresh replay |
 | A clean, long emulator capture | Add `--track 0 --keep-prefix --fps native` | A movie matching the measured pixels up to the first unresolved mismatch |
 | A recording with missing or extra frames | Add [`--track 20 --jitter 2`](#repair-the-capture-clock) after calibrating the error limit | A checked RNM and the clock adjustments, with every picture retained |
+| A successful or partial tracking pass | [`--extend run.json`](#resume-a-partial-search) | Reopen the tail and continue with the previous geometry and controls |
 | A previously aligned recording | Add [`--map prior.json`](#repeat-a-comparison-on-the-same-clock) | A new search or candidate check on the same picture schedule |
 | A movie and its sentar report | [`python3 tools/sentar verify game.nes capture.mp4 guess.rnm`](#independently-check-a-reconstruction) | A fresh replay and comparison against the original measurements |
+| Two movies from one video | [`python3 tools/sentar inputs one.rnm two.rnm`](#compare-two-recovered-movies) | Agreement on the video clock, including missed presses and extra releases |
 | A known opening somewhere in a stream | `python3 tools/sentar sync game.nes video.mp4 --prefix opening.rnm -o times.json` | Candidate video and movie rows and presentation times |
 | A good opening with the wrong animation phase | [Fit the Start press](#fit-the-start-press) with `--candidate opening.rnm --start 195 --fit-menu 24` | A retimed movie and alternative waits, with the gameplay held fixed |
 | A menu script and no gameplay inputs | Add `--fit-menu 24` to `--track` with `--boot` or `--prefix` | Estimate the initial hold, fit the menu timing and track the game |
@@ -28,6 +31,7 @@ power-on state, palette, camera or a search that discarded the right branch.
 | Two visible events in a replay report | `python3 tools/sentar time recovered.json 664 18542` | Elapsed console frames, video time and the effect of gaps |
 | A readable controller display | Add `--display profile.json` | A movie based on the display with gaps identified |
 | A test of blind recovery | Add `--check-display profile.json` | Agreement and button timing against a display hidden during search |
+| Long stretches where a button seems stuck down | [`--trim-holds 96 --rest-pads .,RB`](#test-long-button-holds) | A second input history that produces exactly the same raw pictures |
 | Left+Right or Up+Down in a replay | Add [`--audit-opposites`](#test-opposing-directions-together) | Which opposing pairs can be removed together, with a second RNM if successful |
 | A possible source TAS | `python3 tools/sentar scan game.nes clip.mp4 --tas reference.fm2 -o scan.json --review scan.html` | Intervals to review against a supplied movie |
 | Two recordings, including a TV and a direct feed | `python3 tools/sentar compare direct.mp4 camera.mp4 -o clocks.json` | A picture-by-picture correspondence without a ROM |
@@ -40,9 +44,28 @@ power-on state, palette, camera or a search that discarded the right branch.
 
 ### A complete public recording
 
-With [Kryisu’s recorded 4:57.976](https://archive.org/details/4-57_20261130),
-the visible controller and frame counter let sentar reconstruct a full game.
-The first 11 movie rows were assumed idle. The profile read 19,180 distinct
+We reconstructed [Kryisu’s recorded 4:57.976](https://archive.org/details/4-57_20261130)
+twice. With the counter and all buttons masked, sentar found a
+[full-length movie](examples/kryisu-hidden.rnm) from the menu onward.
+It recovered **195 of 197 A presses** on the same video picture as the display,
+with one extra press. Both methods put 17,908 console frames between the
+two [timing cues](recordings.md#check-the-time-independently).
+
+```sh
+python3 tools/sentar 'Super Mario Bros. + Duck Hunt (USA).nes' '4 57.mp4' \
+    --preset smb-combo --frames 18854 --time 664 18542 -o hidden.rnm --review hidden.html
+```
+
+![Presses, releases and whole pad agreement through the ending](examples/kryisu-run.svg)
+
+The first movie in the chart uses the display. The second hides it.
+Only **9,995 of 18,854** complete pad readings agreed. Some buttons
+can stay down for hundreds of extra rows without changing the screen.
+See [the full experiment](recordings.md#blind-test-on-the-same-recording)
+for the calibration, counter check, extra press and two misses.
+
+For the display-assisted reconstruction we assumed 11 idle rows.
+The profile read 19,180 distinct
 controller rows, with 264 repeated pictures and 296 gaps. A fresh replay
 reached the ending with 107,850 points. Download the [movie](examples/kryisu-reconstruction.rnm)
 and [gap list](examples/kryisu-gaps.csv). The [display profile](examples/kryisu.json)
@@ -60,12 +83,8 @@ The standalone Super Mario Bros. ROM with a different title wait reached 8-2
 before diverging. The cartridge, menu inputs and start time matter even when the
 opening level looks identical.
 
-![A press and release comparison over 536 gameplay pictures](examples/kryisu-jumps.svg)
-
-In a second test we masked the display and read it only after replay. All
-eight A presses lined up with the display. Five releases matched. The full
-controller matched on 319 of 536 pictures. See [real recordings](recordings.md)
-for this test, recent Mario runs, a CRT camera, a disputed clip and controls.
+See [real recordings](recordings.md) for recent Mario runs, a CRT camera,
+a disputed clip and controls.
 
 [Experiments and reproduction commands](experiments.md) include a five-minute
 generated video with 18,000 known inputs, a reordered 30 Hz recording, a
@@ -130,6 +149,52 @@ Start with short clips, especially with a large alphabet or `--refine`.
 All output files must be new. `--report PATH` moves the JSON. All indices are zero-based.
 The movie includes the known opening. Inferred rows start at `start_frame` in the report.
 Run `python3 tools/sentar --help` for all arguments.
+
+### Mario recording presets
+
+Try a short segment first. These commands take the original stream plus
+the matching image of the cartridge. All outputs are new files.
+
+```sh
+python3 tools/sentar game.nes stream.webm --preset smb --frames 600 \
+    -o start.rnm --review start.html
+python3 tools/sentar game.nes stream.webm --extend start.json --frames 3000 \
+    -o more.rnm --review more.html
+```
+
+The presets encode assumptions from [specific digital recordings](recordings.md).
+They never read game memory, load a reference TAS or read a controller display.
+The fitted opening and every inferred input are hypotheses. Choose the matching
+**NTSC** cartridge and layout. Use the ordinary options for a different setup.
+
+| Assumption | `--preset smb` | `--preset smb-combo` |
+| --- | --- | --- |
+| Game | Standalone Super Mario Bros. | Super Mario Bros. + Duck Hunt |
+| Layout | Find the game rectangle, restore eight rows of overscan on both sides vertically | Full 256×240 playfield, including the border |
+| Mask | Top 64 rows for the stream graphics | Lower-left 48×24 controller overlay |
+| Search window | First 1,800 pictures | First 900 pictures |
+| Script before fitting | `.:40,T,.:154` | `.:12,T:6,.:155,T:3,.:260,T:4,.:162` |
+| Start search radius | 60 rows | 25 rows |
+| Pads | `.,R,B,RB,BA,RBA,DB,RDB,DBA,RDBA,LBA,LB` | Those pads plus `RD,RDA,RA,A,D` |
+| Rescue depth | 10 rows | 12 rows |
+
+Shared defaults are `--fps native --scale-filter neighbor --metric luma
+--track 38 --pixel-limit 48 --bad-lines 1 --jitter 40 --rewind 160
+--lookahead 4 --rescue 24 --max-trials 390000 --keep-prefix --progress 250`.
+For native raw RGB input there is no crop, overscan or resampling.
+The assumptions about the pads **exclude opposing directions**. Finding
+a replay this way establishes nothing about whether those combinations
+occurred. Test unusual inputs separately.
+
+Explicit options override these defaults. Use `--sync 5400` for a longer
+intro. A positive `--skip` without `--sync` starts at the given picture.
+Supply a crop if the game does not fill the video and automatic
+synchronization is off. An explicit `--ignore` list replaces the preset
+mask. Use `--fps timestamps` to follow the container times. A supplied
+`--boot`, `--prefix` or `--start` replaces the opening and automatic
+synchronization. With `--candidate` the preset only supplies the image,
+sampling and controller defaults. Use `--extend` on its own to pick up
+settings from a previous search.
 
 ### Synchronize an untrimmed video
 
@@ -573,6 +638,29 @@ timestamps and both sides of the transition before timing a run.
 
 ### Resume a partial search
 
+The simplest continuation uses a full tracking report from the same recording.
+
+```sh
+python3 tools/sentar game.nes capture.mkv --extend partial.json --resume 64 \
+    --frames 610 --max-trials 375000 -o continued.rnm --review continued.html
+```
+
+By default `--extend` expects the same-stem RNM. Use `--prefix` to give
+a different location. On the builder, supply `--send-prefix` for a local RNM.
+The report stays local. Sentar checks the movie, ROM image, region and video
+against the previous report. It reuses the sampling and image settings,
+pad lists and tracking budgets. Override the search limits when necessary.
+The previous display masks are kept. Repeat `--check-display` if you want
+new held-out numbers.
+
+The default overlap is 96 movie rows or the available length if shorter.
+If that starts on an unsampled row, sentar backs up to a sampled one.
+It includes repeated pictures of that row. Check `continuation` for the
+selected row and picture. The timeline is fitted again from that point.
+Only the new comparison interval appears in this report. Use
+[`--map` with both reports](#repeat-a-comparison-on-the-same-clock)
+to check the whole movie. You can also select the overlap manually.
+
 For example, suppose `partial.rnm` contains 3,032 rows from a recording
 with one picture per console step, starting at power-on. To reconsider the
 last 64 rows, start reading the video at picture 2,968.
@@ -677,6 +765,35 @@ an untrusted recording or record, establish which inputs were unique,
 or repeat a button audit. Read the full report for those search results.
 The regenerated review shows one candidate. Use `--map` with the compact
 record or the full report for new searches or different error settings.
+
+### Compare two recovered movies
+
+Try this from the repository root with Python alone. Each RNM has an
+adjacent JSON report or compact verification record. The comparison checks
+the two movie hashes and requires a common source video hash. It does no
+emulation. Use [verify](#independently-check-a-reconstruction) to check
+either claim against the video.
+
+```sh
+ex=tools/sentar/examples
+python3 tools/sentar inputs "$ex/kryisu-reconstruction.rnm" "$ex/kryisu-hidden.rnm" \
+    --chart compare.svg -o compare.json
+```
+
+Each source picture in the overlap contributes one pair of pads, even when
+the two reconstructions used different menu timings, cartridges or clock
+corrections. A missing row has no vote. A repeat counts again. A press or
+release counts at the first **sampled** picture with the changed value.
+An entire tap may disappear between samples. The first picture has no
+observed edge. A nonzero offset means the second movie's row number minus
+the first one's. The reported mode is the most frequent offset.
+
+The chart shows button A on player one. Choose `--player 2 --button B`
+to plot the other port and a different button. Use `--reference-report` and
+`--other-report` when the records live elsewhere. The JSON lists sampled
+press and release times for every button and both histories. The raw frame
+chain comparison is only reported for the same region, ROM and row interval.
+Identical hashes in a pair of records still need independent verification.
 
 ### Repeat a comparison on the same clock
 
@@ -802,6 +919,41 @@ preserves all emulated pictures at recorded times. The subset in `raw_possible`
 also preserves the missing pictures. The review marks choices in the difference
 with an asterisk. For example, in a 30 Hz recording an edit may affect only
 the pictures between samples. No amount of denoising can recover that evidence.
+
+### Test long button holds
+
+A tracker keeps holding the last input until a picture forces it to change.
+On a loading screen this can leave every button pressed for several seconds.
+Try a second history on the identical picture schedule.
+
+```sh
+python3 tools/sentar game.nes capture.mp4 --candidate run.rnm --map run.json \
+    --trim-holds 96 --rest-pads .,RB --pads .,R,B,RB,RBA \
+    -o shorter.rnm --review shorter.html
+```
+
+Include all the original chords in `--pads` and, for two players, `--pads2`.
+Use `--trim-holds N` with either `--track` or `--candidate`. Each constant
+stretch of at least N inferred rows is split into blocks of at most 16 rows.
+For each block try replacing player one's chord with each preferred chord
+in order, stopping at the original. The default is neutral. Player two stays
+fixed. Run `--refine` separately first if you want to change the pictures.
+
+Every accepted block must preserve **every raw console picture**, including
+those the camera missed. It also has to reach the same full saved state
+after eight more rows, or match all remaining pictures to the end of the
+movie. A different final state can affect any later extension. Each test
+keeps earlier accepted edits. The output gets another replay from power-on.
+
+In the JSON, `holds.edits` lists changed intervals and `holds.changed` counts
+changed rows. The separate list `holds.independent_blocks` contains changes
+that can each be applied to the original movie in any combination. They start
+after earlier edits have rejoined and also rejoin before the end. K such
+blocks give a lower bound of 2^K distinct histories with the same pictures.
+`holds.limited` means the additional `--max-trials` budget ran out. A failed
+edit rules out only that specific change. With `history_scope: hold_variants`
+the input stripes compare the two full histories. With `--audit` they instead
+describe individual alternatives around the new movie.
 
 ### Test opposing directions together
 

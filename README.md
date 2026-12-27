@@ -171,13 +171,24 @@ controller inputs and replays the resulting [`.rnm`](docs/movie-format.md) from 
 It can also synchronize an untrimmed stream, compare two videos, or look for pieces
 of a known TAS after cuts, compression and dropped frames.
 
-In [Kryisu’s 4:57.976](https://archive.org/details/4-57_20261130), the on-screen
-controller and frame counter made a [full 19,487-row replay](tools/sentar/examples/kryisu-reconstruction.rnm)
-possible. It reaches the ending, and a [noisy half-size re-encode](tools/sentar/recordings.md#degrade-the-complete-recording)
-gave the same RNM byte for byte. In a separate test we hid the display.
-All eight A presses lined up. Only **319 of 536** complete pad readings agreed.
+We hid the controller and frame counter in [Kryisu’s 4:57.976](https://archive.org/details/4-57_20261130).
+Starting with a menu script and the two-game cartridge, sentar found a
+[19,487-row movie](tools/sentar/examples/kryisu-hidden.rnm) that tracks the game
+through the ending. The [two marked events](tools/sentar/recordings.md#check-the-time-independently)
+landed 17,908 console frames apart, **4:57.976**. After replay we checked the
+display. **195 of 197 A presses** lined up on the same video picture. Only
+**53% of whole pad readings** agreed.
 
-![Eight A presses line up in the two timelines. One inferred release is 118 pictures late.](tools/sentar/examples/kryisu-jumps.svg)
+![Controller display vs hidden-display reconstruction. 195 A presses and 146 releases agree.](tools/sentar/examples/kryisu-run.svg)
+
+Try the [comparison](tools/sentar/README.md#compare-two-recovered-movies) with the included
+movies. It needs only Python. The [display-assisted movie](tools/sentar/examples/kryisu-reconstruction.rnm)
+also survived a [noisy half-size transcode](tools/sentar/recordings.md#degrade-the-complete-recording)
+byte for byte.
+
+```sh
+python3 tools/sentar inputs tools/sentar/examples/kryisu-reconstruction.rnm tools/sentar/examples/kryisu-hidden.rnm
+```
 
 | Watch the recording | Try the reconstruction |
 | --- | --- |

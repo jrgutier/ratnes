@@ -56,8 +56,15 @@ def record_prefix(command, options, path, capture):
 def split_candidate(path, count):
     """Leave only the known prefix on disk. Use ratnes's own FM2 frame numbering."""
     lines = path.read_bytes().splitlines(keepends=True)
+    pads = gamepads(lines[-count:])
+    path.write_bytes(b"".join(lines[:-count]))
+    return pads
+
+
+def gamepads(lines):
+    """Read a sequence of canonical sentar movie rows."""
     pads = []
-    for line in lines[-count:]:
+    for line in lines:
         fields = line.split()
         if len(fields) != 4 or fields[:2] != [b"f", b"."]:
             raise ValueError("candidate segment must have only ordinary gamepad rows without commands")
@@ -65,7 +72,6 @@ def split_candidate(path, count):
         if (format_pad_str(a).encode(), format_pad_str(b).encode()) != tuple(fields[2:]):
             raise ValueError("candidate requires two standard gamepad ports")
         pads.append(a | (b << 8))
-    path.write_bytes(b"".join(lines[:-count]))
     return pads
 
 

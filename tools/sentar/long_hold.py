@@ -250,3 +250,38 @@ def after_tap(track, end):
                         yield start, ([pressed] * (i - start - gap) + [before] * gap +
                                       [last] * (end - i + 1))
         break
+
+
+def pulse_lengths(track, end, latest=None):
+    """A short button press may affect motion long after the button was released."""
+    first = max(next(iter(track.checkpoints)), end - 40)
+    last = end if latest is None else min(end, latest)
+    for i in range(last - 1, first, -1):
+        before, pressed = track.pads[i - 1:i + 1]
+        edges = (pressed & ~before) & 0x0303  # A or B on either controller.
+        if not edges:
+            continue
+        for duration in range(1, min(16, last - i) + 1):
+            j = i + duration
+            yield j, [before] * (end - j + 1)
+            if j < len(track.pads) and track.pads[j] != pressed:
+                break
+        break
+
+
+def transient_release(track, end, latest):
+    """A tap near a long hold can be followed by a brief release, then a resumption."""
+    path = track.pads
+    first = max(next(iter(track.checkpoints)), latest - 95)
+    for start in range(min(latest - 8, len(path) - 9), first, -1):
+        base = path[start]
+        if not base or path[start-1] == base or path[start:start+8] != [base] * 8:
+            continue
+        choices = ([0] if 0 in track.allowed else []) + track.subsets(base)
+        for offset in (1, 2, 3, 4):
+            i = start + offset
+            for duration in (1, 2, 3, 4):
+                for pad in choices:
+                    if pad != base:
+                        yield i, [pad] * duration + [base] * (end + 1 - i - duration)
+        break

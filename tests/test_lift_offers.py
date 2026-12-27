@@ -60,6 +60,24 @@ class OfferTests(unittest.TestCase):
                 offers.describe({A: (B,), B: value}, {(A, 0): (B, B)}, {(A, 0): 1},
                                 {(B, "here"): 2})
 
+    def test_later_paths_replace_queued_requirements(self):
+        # B receives a redundant path, a stricter one and an incomparable one.
+        # Its own offer also makes two distinct arrivals identical.
+        parents = {A: [], B: [A], C: [B], D: [B], E: [B], F: [B]}
+        masks = {A: 16, B: 8, C: 3, D: 1, E: 9, F: 4}
+        for order in [(C, D, E, F), (C, F, D, E), (F, E, D, C)]:
+            with self.subTest(order=order):
+                paths = offers.propagate(parents, order, masks)
+                self.assertCountEqual(paths[B], [9, 12])
+                self.assertCountEqual(paths[A], [25, 28])
+
+    def test_uncovered_path_overrides_all_prior_alternatives(self):
+        parents = {A: [], B: [A], C: [B], D: [B], E: [B]}
+        for order in [(C, D, E), (E, D, C)]:
+            paths = offers.propagate(parents, order, {A: 8, C: 1, D: 2})
+            self.assertCountEqual(paths[B], [0])
+            self.assertCountEqual(paths[A], [8])
+
     def test_distinct_gains_and_unbounded_bit_numbers(self):
         edits = {(A, 0): (B, B), (A, 1): (B, B)}
         menu = {(B, "work%d" % i): 1 + i for i in range(101)}

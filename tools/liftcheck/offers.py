@@ -83,8 +83,12 @@ def propagate(parents, terminal, available):
     A path through a loop can only add choices to the loop-free path.
     Discarding supersets therefore preserves the answer even with cycles.
     """
-    paths = {tag: {available.get(tag, 0)} for tag in terminal}
-    queue = deque((tag, available.get(tag, 0)) for tag in terminal)
+    paths = {}
+    queue = deque()
+    for tag in terminal:
+        mask = available.get(tag, 0)
+        paths[tag] = (mask,)
+        queue.append((tag, mask))
     while queue:
         tag, mask = queue.popleft()
         if mask not in paths[tag]:
@@ -93,11 +97,24 @@ def propagate(parents, terminal, available):
             if parent in terminal:
                 # Its direct member exit already imposes a stronger requirement.
                 continue
-            if parent not in paths:
-                paths[parent] = set()
+            prior = paths.get(parent)
+            # Every stored mask already includes the offers at this parent.
+            if prior is not None and mask in prior:
+                continue
             extended = mask | available.get(parent, 0)
-            if retain(paths[parent], extended):
-                queue.append((parent, extended))
+            # Most rows require just one choice list. Allocate a set only
+            # when two paths impose incomparable requirements.
+            if prior is None:
+                paths[parent] = (extended,)
+            elif isinstance(prior, tuple):
+                only, = prior
+                common = only & extended
+                if common == only:
+                    continue
+                paths[parent] = (extended,) if common == extended else {only, extended}
+            elif not retain(prior, extended):
+                continue
+            queue.append((parent, extended))
     if len(paths) != len(parents):
         raise ValueError("reachable gate row has no route to a member")
     return paths

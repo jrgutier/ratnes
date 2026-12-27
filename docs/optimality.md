@@ -680,8 +680,12 @@ Repeated exits count separately in `member_exits`.
 
 In the output, `before` and `after` are hexadecimal bit sets. Bit zero
 represents the first data row of `edits.tsv`, bit one the second, and so
-on. Each bit records which selected exits can lead to that endpoint. Only
-newly arrived bits need to travel farther, so cycles reach a fixed point.
+on. Each bit records which selected exits can lead to that endpoint.
+The planner follows both versions of the graph in one traversal. It keeps
+their bits separate, passing both sets along unchanged links together.
+At an edited row each set follows its own links, including on returns to
+that row. Only newly arrived bits travel farther, so cycles reach a fixed
+point.
 `origins_without_endpoint` counts selected exits with no path to a cut or
 member. A path in this graph may be infeasible on the machine. The tool
 does not check masks, prices, coverage of all possible starts or proof

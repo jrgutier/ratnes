@@ -163,6 +163,40 @@ class ImpactTests(unittest.TestCase):
             expected = one_walk_at_a_time(graph, roots, cut, altered)
             self.assertEqual(impact.propagate(graph, roots, cut, altered), expected)
 
+    def test_paired_walks_keep_original_and_redirected_routes_separate(self):
+        graph = {A: (C,), B: (D,), C: (C,), D: (B,)}
+        owners = impact.propagate(graph, [A, B], set(), {A: (E,)}, split=1)
+        self.assertEqual(owners, {A: 1, B: 2, C: 1, D: 2})
+        with self.assertRaisesRegex(ValueError, "missing reachable gate row"):
+            impact.propagate(graph, [B, A], set(), {A: (E,)}, split=1)
+
+    def test_both_reports_match_independent_walks(self):
+        rng = random.Random(193)
+        nodes = [FIRST + i for i in range(65)]
+        for _ in range(8):
+            graph = {t: tuple(rng.choices(nodes + [0, 4, 4], k=rng.randrange(6))) for t in nodes}
+            changed = {t: list(out) for t, out in graph.items()}
+            cut = set(rng.sample(nodes, 5))
+            edits = {}
+            for tag, out in changed.items():
+                for i, target in enumerate(out):
+                    if target >= FIRST and rng.randrange(4):
+                        out[i] = rng.choice(nodes)
+                        edits[tag, i] = (target, out[i])
+            report, first, last = impact.analyze(graph, edits, cut)
+            for side, edges, result, col in (("before", graph, first, 0), ("after", changed, last, 1)):
+                roots = [pair[col] for pair in edits.values()]
+                reached = one_walk_at_a_time(edges, roots, cut, {})
+                ends = {}
+                for tag, bits in reached.items():
+                    count = sum(t < FIRST for t in edges[tag])
+                    if tag in cut:
+                        ends[tag] = ("cut", 0, bits)
+                    elif count:
+                        ends[tag] = ("terminal", count, bits)
+                self.assertEqual(result, ends)
+                self.assertEqual(report[side]["reached"], len(reached))
+
     def test_reject_stale_or_duplicate_edits(self):
         graph = {A: (B,), B: (4,), C: (A,)}
         head = "source\texit\told\tnew\n"

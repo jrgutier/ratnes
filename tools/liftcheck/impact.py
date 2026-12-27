@@ -5,7 +5,7 @@ Each selected exit owns one bit. Bits flow to every successor until a proposed
 cut or an exit to a member. This measures structural reachability only.
 """
 import argparse
-from collections import Counter, deque
+from collections import Counter
 import csv
 import hashlib
 import json
@@ -172,67 +172,84 @@ def redirects(graph, edits):
     return {tag: tuple(targets) for tag, targets in altered.items()}
 
 
-def propagate(graph, roots, cut, altered):
-    """Only send newly arrived bits. Pending work for a row is coalesced."""
+def forward(pending, tag, targets, bits):
+    """Merge arrivals at each destination before the next round."""
+    if bits:
+        for target in targets:
+            if target >= GATE and target != tag:
+                pending[target] = pending.get(target, 0) | bits
+
+
+def propagate(graph, roots, cut, altered, split=0):
+    """Bits below split follow the original links. The rest follow the edits."""
+    original = (1 << split) - 1
     owners, pending = {}, {}
-    queue = deque()
-
-    def add(label, bits):
-        old = owners.get(label, 0)
-        fresh = bits & ~old
-        if fresh:
-            owners[label] = old | fresh
-            if label not in pending:
-                queue.append(label)
-            pending[label] = pending.get(label, 0) | fresh
-
     for i, tag in enumerate(roots):
-        add(tag, 1 << i)
-    while queue:
-        tag = queue.popleft()
-        bits = pending.pop(tag)
-        if tag in cut:
-            continue
-        for target in altered.get(tag, graph[tag]):
-            if target < GATE or target == tag:
+        pending[tag] = pending.get(tag, 0) | (1 << i)
+    while pending:
+        batch, pending = pending, {}
+        for tag, bits in batch.items():
+            old = owners.get(tag, 0)
+            if old:
+                bits &= ~old
+                if not bits:
+                    continue
+            targets = graph.get(tag)
+            if targets is None:
+                raise ValueError("missing reachable gate row %d" % tag)
+            owners[tag] = old | bits
+            if tag in cut:
                 continue
-            if target not in graph:
-                raise ValueError("missing reachable gate row %d" % target)
-            add(target, bits)
+            if tag in altered:
+                forward(pending, tag, targets, bits & original)
+                forward(pending, tag, altered[tag], bits & ~original)
+            else:
+                forward(pending, tag, targets, bits)
     return owners
 
 
-def endpoints(graph, owners, cut, altered):
-    """Keep a terminal row once, counting all its physical exits to members."""
-    result = {}
+def endpoints(graph, owners, cut, width):
+    """Edits redirect only gate links, so both walks count the same member exits."""
+    mask = (1 << width) - 1
+    first, last = {}, {}
+    before = after = 0
     for tag, bits in owners.items():
+        low = bits & mask
+        before += bool(low)
+        after += bits > mask
+        count = 0
         if tag in cut:
-            result[tag] = ("cut", 0, bits)
+            kind = "cut"
         else:
-            count = sum(x < GATE for x in altered.get(tag, graph[tag]))
-            if count:
-                result[tag] = ("terminal", count, bits)
-    return result
+            for target in graph[tag]:
+                if target < GATE:
+                    count += 1
+            if not count:
+                continue
+            kind = "terminal"
+        if low:
+            first[tag] = (kind, count, low)
+        if bits > mask:
+            last[tag] = (kind, count, bits >> width)
+    return before, after, first, last
 
 
-def stats(owners, ends, selected):
+def stats(reached, ends, selected):
     counts = Counter()
     hits = 0
     for kind, count, bits in ends.values():
         counts[kind] += 1
         counts["member_exits"] += count
         hits |= bits
-    return dict(reached=len(owners), cuts=counts["cut"], terminals=counts["terminal"],
+    return dict(reached=reached, cuts=counts["cut"], terminals=counts["terminal"],
                 member_exits=counts["member_exits"],
                 origins_without_endpoint=selected - bin(hits).count("1"))
 
 
 def analyze(graph, edits, cut):
-    before = propagate(graph, [old for old, _ in edits.values()], cut, {})
-    changed = redirects(graph, edits)
-    after = propagate(graph, [new for _, new in edits.values()], cut, changed)
-    first = endpoints(graph, before, cut, {})
-    last = endpoints(graph, after, cut, changed)
+    roots = [old for old, _ in edits.values()] + [new for _, new in edits.values()]
+    owners = propagate(graph, roots, cut, redirects(graph, edits), split=len(edits))
+    before, after, first, last = endpoints(graph, owners, cut, len(edits))
     shared = first.keys() & last.keys()
     report = dict(selected=len(edits), retargeted=sum(a != b for a, b in edits.values()),
                   before=stats(before, first, len(edits)), after=stats(after, last, len(edits)),

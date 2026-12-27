@@ -21,6 +21,9 @@ class Track(Backtrack):
         self.width = limit - int(self.cache_prefix)
         self.checkpoints = OrderedDict()
         self.pads = []
+        self.last_video = None
+        self.drift_steps = 0
+        self.slips = 0
         self.seed = getattr(options, "seed", ())
         if len(self.seed) > self.n:
             raise ValueError("--resume exceeds the number of selected console steps")
@@ -34,7 +37,7 @@ class Track(Backtrack):
                 if opposing(choice) == chord:
                     yield choice
 
-    def try_step(self, i, pad):
+    def draw(self, pad):
         if self.stats["trials"] >= self.options.max_trials:
             self.failure = "trial_limit"
             return None
@@ -42,8 +45,11 @@ class Track(Backtrack):
         if self.options.progress and self.stats["trials"] % 20000 == 0:
             print(f"sentar {self.stats['trials']} trials, testing repairs at step {len(self.pads)}",
                   file=sys.stderr, flush=True)
-        video = self.machine.play(pad)
-        if self.matcher.compare(i, video) is None:
+        return self.machine.play(pad)
+
+    def try_step(self, i, pad):
+        video = self.draw(pad)
+        if video is None or self.matcher.compare(i, video) is None:
             return None
         return video
 
@@ -365,6 +371,7 @@ class Track(Backtrack):
         return 0 if 0 in self.allowed else self.options.pads[0]
 
     def accept(self, pad, video):
+        self.last_video = video
         i = len(self.pads)
         chain = extend(self.checkpoints[i][1], video)
         self.pads.append(pad)
@@ -394,7 +401,7 @@ class Track(Backtrack):
         for i, pad in enumerate(self.pads):
             trace = Trace(i + 1, [(trace, pad)])
         state, chain = self.checkpoints[len(self.pads)]
-        return [Node(state, trace, chain=chain)]
+        return [Node(state, trace, chain=chain, slips=self.slips)]
 
     def alternatives(self, end):
         """Use spare states for a local beam only when the user requested one."""
@@ -412,7 +419,9 @@ class Track(Backtrack):
 
     def drift(self, end):
         if self.options.rescue:
-            from .rescue import drift
+            from .rescue import drift, turns
+            if self.options.jitter:
+                yield from turns(self, end)
             yield from drift(self, end)
 
     def methods(self, i):
@@ -423,26 +432,56 @@ class Track(Backtrack):
                 self.pauses(i), self.rolls(i, True),
                 self.proposals(i, True))
 
+    def follow(self, i):
+        """A resumed guess and the usual hold must start at the same checkpoint."""
+        held = self.held()
+        if i < len(self.seed) and self.seed[i] != held:
+            video = self.try_step(i, self.seed[i])
+            if video is not None:
+                self.accept(self.seed[i], video)
+                return True
+            if self.failure:
+                return False
+            self.machine.restore(self.checkpoints[i][0])
+        video = self.draw(held)
+        if video is None:
+            return False
+        if self.matcher.compare(i, video) is not None:
+            self.accept(held, video)
+            return True
+        if self.options.jitter:
+            from .retime import adjust
+            if adjust(self, i, held, video):
+                self.machine.restore(self.checkpoints[len(self.pads)][0])
+                return True
+        methods = iter(self.methods(i))
+        if not self.failure:
+            quick = self.repair(i, next(methods))
+            if quick is not None:
+                self.replace(*quick)
+                return True
+        if self.options.jitter and not self.failure:
+            from .retime import change_across_gap
+            if change_across_gap(self, i, held):
+                return True
+        for proposals in methods:
+            if self.failure:
+                break
+            choice = self.repair(i, proposals)
+            if choice is not None:
+                self.replace(*choice)
+                return True
+        return False
+
     def run(self):
         self.checkpoints[0] = self.machine.save(), b""
-        for i in range(self.n):
-            pad = self.seed[i] if i < len(self.seed) else self.held()
-            video = self.try_step(i, pad)
-            if video is None and i < len(self.seed) and pad != self.held() and not self.failure:
-                pad = self.held()
-                video = self.try_step(i, pad)
-            if video is not None:
-                self.accept(pad, video)
-            else:
-                choice = None
-                for proposals in self.methods(i):
-                    choice = self.repair(i, proposals)
-                    if choice is not None or self.failure:
-                        break
-                if choice is None:
-                    self.stop(self.failure or "tracking_lost", i)
-                    return self.frontier() if i and self.options.keep_prefix else []
-                self.replace(*choice)
+        while len(self.pads) < self.n:
+            i = len(self.pads)
+            if not self.follow(i):
+                self.stop(self.failure or "tracking_lost", i)
+                return self.frontier() if i and self.options.keep_prefix else []
+            if len(self.pads) <= i:
+                continue
             if self.options.progress and (i + 1) % self.options.progress == 0:
                 print(f"sentar tracked {i+1}/{self.n} steps, {self.stats['corrections']} corrections, "
                       f"{self.stats['trials']} trials", file=sys.stderr, flush=True)

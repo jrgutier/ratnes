@@ -68,6 +68,11 @@ def measure(report, start, end):
         result.update(frame_range=[lo, hi], seconds_range=[float(lo / rate), float(hi / rate)])
     result["scope"] = ("Assumes the marked pictures are the first to show each event. "
                        "The range covers unsampled rows on this alignment only.")
+    edits = report.get("search", {}).get("clock_edits")
+    if edits:
+        between = [e["shift"] for e in edits if start < e["video_frame"] <= end]
+        result["clock_correction"] = dict(events=len(between), steps=sum(map(abs, between)),
+                                          net=sum(between), nominal_frames=gap - sum(between))
     return result
 
 
@@ -79,6 +84,10 @@ def describe(result):
              f"{result['region'].upper()} frames and {result['video_frames']} source picture intervals."]
     if result["video_seconds"] is not None:
         lines.append(f"Recording clock difference {result['video_seconds']:.6f} s.")
+    if "clock_correction" in result:
+        clock = result["clock_correction"]
+        lines.append(f"{clock['events']} clock adjustments between marks. "
+                     f"Net {clock['net']:+d} rows relative to the original {clock['nominal_frames']} intervals.")
     if result["frame_range"]:
         lo, hi = result["frame_range"]
         if lo != hi:

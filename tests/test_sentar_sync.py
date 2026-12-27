@@ -14,7 +14,8 @@ from types import SimpleNamespace
 import unittest
 
 from test_sentar import RATNES, SENTAR, frames, sprite_rom
-from tools.sentar.align import steady_path
+from tools.sentar.align import Index, area, steady_path
+from tools.sentar import pace
 from tools.sentar.calibrate import Registered, estimate, excluded, mapping
 from tools.sentar.capture import Capture, RGB_SIZE
 from tools.sentar.cli import arguments
@@ -25,7 +26,8 @@ from tools.sentar.evidence import contradiction, interior
 from tools.sentar.emulator import append_inputs
 from tools.sentar.events import events, introduces_opposition
 from tools.sentar.opposition import Removal, variants
-from tools.sentar.rescue import axes, axis_choices, drift
+from tools.sentar.rescue import axes, axis_choices, drift, reopen, turns
+from tools.sentar.retime import delayed_change
 from tools.sentar.search import extend
 from tools.sentar.scan import scan, summarize
 from tools.sentar.scan_review import page
@@ -72,6 +74,65 @@ def defaults():
 
 
 class SentarVideoSync(unittest.TestCase):
+    def test_turns_release_the_direction_before_a_reversal(self):
+        opts = defaults()
+        opts.pads, opts.previous_pad = [2, 3, 66, 130, 131], 131
+        track = Track(None, SimpleNamespace(groups=[]), opts)
+        track.pads = [131] * 15 + [66] * 2
+        track.checkpoints[4] = (b"", b"")
+        choices = list(turns(track, 17))
+        self.assertIn((8, [2] * 6 + [66] * 4), choices)
+        for start, pads in choices:
+            self.assertGreaterEqual(start, 4)
+            self.assertEqual(start + len(pads), 18)
+            self.assertTrue(set(pads) <= set(opts.pads))
+        track.pads = [131] * 15 + [3] * 2
+        self.assertEqual(list(turns(track, 17)), [])
+
+    def test_earlier_edge_is_required_when_the_first_response_was_dropped(self):
+        class Machine:
+            state = b""
+
+            def save(self):
+                return self.state
+
+            def restore(self, state):
+                self.state = state
+
+            def play(self, pad):
+                self.state += bytes([pad])
+                return bytes([len(self.state) - 1, (b"\0\0" + self.state)[-3]])
+
+        class Match:
+            def __init__(self):
+                self.groups = [[i] for i in range(5)]
+                self.expected = [(0, 0), (1, 0), (3, 1), (4, 1), (5, 1)]
+
+            def compare(self, step, video):
+                return self.measure(self.groups[step], video)
+
+            def measure(self, indices, video):
+                return 0 if all(self.expected[k] == tuple(video) for k in indices) else None
+
+        opts = defaults()
+        opts.pads, opts.previous_pad, opts.jitter = [0, 1], 0, 1
+        track = Track(Machine(), Match(), opts)
+        self.assertEqual(track.run()[0].state, bytes([0, 1, 1, 1, 1, 1]))
+        self.assertEqual(track.matcher.groups, [[0], [1], [], [2], [3], [4]])
+        self.assertEqual(track.slips, 1)
+        # Abort while trying a new clock. The accepted prefix and source
+        # pictures must still refer to the original, unmodified clock.
+        track = Track(Machine(), Match(), opts)
+        track.checkpoints[0] = (b"", b"")
+        for _ in range(2):
+            track.accept(0, track.draw(0))
+        opts.max_trials = 3
+        self.assertFalse(delayed_change(track, 2))
+        self.assertEqual(track.failure, "trial_limit")
+        self.assertEqual(track.pads, [0, 0])
+        self.assertEqual(track.matcher.groups, Match().groups)
+        self.assertEqual((track.n, track.slips), (5, 0))
+
     def test_reopen_one_axis_preserves_other_buttons_and_prioritizes_holds(self):
         allowed = {0, 2, 66, 130, 194, 192, 34}
         self.assertEqual(axis_choices(allowed, 66, 130, 192), [130, 2, 66, 194])
@@ -112,6 +173,113 @@ class SentarVideoSync(unittest.TestCase):
         self.assertEqual(len(choices), 256)
         self.assertIn(0x0f01, choices)
         self.assertEqual({value & 0x0f0f for value in choices}, {0x0f01})
+
+    def test_mapping_checks_file_region_and_streams_only_the_row_numbers(self):
+        from tools.sentar.mapping import groups, prepare
+        from tools.sentar.worker import receive_inputs, stage_inputs
+
+        with tempfile.TemporaryDirectory() as folder:
+            opts = defaults()
+            path = Path(folder, "old.json")
+            report = dict(tool="sentar", status="partial", region="ntsc", start_frame=0,
+                          video_sha256=opts.video_sha256, rom_sha256="0"*64, replay_chain_sha256="1"*64,
+                          pictures=[dict(video_frame=42+j, movie_frame=row) for j, row in enumerate([0, 0, 2])],
+                          inputs=[{"pad": "secret guesses"}] * 3)
+            path.write_text(json.dumps(report))
+            opts.mapping = path
+            prepare(opts)
+            buffer = io.BytesIO()
+            opts.attachments = stage_inputs(opts, buffer)
+            self.assertEqual(buffer.getvalue(), b"[0,0,2]")
+            with self.assertRaisesRegex(ValueError, "changed during transfer"):
+                receive_inputs(opts, io.BytesIO(b"[0,0,3]"), folder)
+            buffer.write(b"picture data")
+            buffer.seek(0)
+            receive_inputs(opts, buffer, folder)
+            self.assertEqual(buffer.read(), b"picture data")
+            capture = SimpleNamespace(index=[0, 1, 2])
+            self.assertEqual(groups(capture, "ntsc", opts), [[0, 1], [], [2]])
+            with self.assertRaisesRegex(ValueError, "another region"):
+                groups(capture, "pal", opts)
+            for fault in ({"video_sha256": "wrong"}, {"rom_sha256": "bad"}, {"pictures": [{}]},
+                          {"pictures": list(reversed(report["pictures"]))}):
+                opts.mapping = path
+                path.write_text(json.dumps(dict(report, **fault)))
+                with self.assertRaises(ValueError):
+                    prepare(opts)
+
+    def test_resumed_beam_checks_a_tap_against_the_earlier_continuation(self):
+        class Machine:
+            def restore(self, state):
+                self.state = state
+
+            def save(self):
+                return self.state
+
+            def play(self, pad):
+                self.state += bytes([pad])
+                return self.state
+
+        class Match:
+            groups = [[i] for i in range(3)]
+
+            def compare(self, i, image):
+                if i == 0 or image == bytes([1, 0, 0][:i+1]):
+                    return 0
+                return None
+
+        opts = defaults()
+        opts.pads, opts.previous_pad, opts.lookahead = [0, 1], 0, 1
+        track = Track(Machine(), Match(), opts)
+        track.pads = [0]
+        track.checkpoints[0] = (b"", b"")
+        self.assertIsNone(reopen(track, 1, 1))
+        track.seed = [0]
+        self.assertEqual(reopen(track, 1, 1), (0, [1, 0]))
+
+    def test_tracker_keeps_all_observations_when_correcting_the_frame_clock(self):
+        class Machine:
+            state = b""
+
+            def restore(self, state):
+                self.state = state
+
+            def save(self):
+                return self.state
+
+            def play(self, pad):
+                self.state += bytes([pad])
+                return bytes([len(self.state) - 1])
+
+        class Match:
+            def compare(self, step, video):
+                return self.measure(self.groups[step], video)
+
+            def measure(self, indices, video):
+                return 0 if all(self.observed[k] == video[0] for k in indices) else None
+
+        opts = defaults()
+        opts.pads, opts.previous_pad, opts.jitter = [0], 0, 2
+        opts.skip = 30
+        for mapped, groups in [([0, 1, 1, 2, 5, 6, 7, 7], [[i] for i in range(8)]),
+                               ([0, 1, 2, 3, 4], [[0], [1, 2], [3], [4]]),
+                               ([0, 0, 1, 2, 3], [[0], [1, 2], [3], [4]]),
+                               ([0, 1, 1, 2, 3], [[0], [1], [], [2], [3], [4]]),
+                               ([0, 1, 2, 3], [[0], [1], [], [2], [3]])]:
+            matcher = Match()
+            matcher.observed, matcher.groups = mapped, groups
+            track = Track(Machine(), matcher, opts)
+            result = track.run()
+            self.assertIsNone(track.failure, mapped)
+            self.assertEqual(len(result[0].state), mapped[-1] + 1)
+            self.assertEqual([k for g in groups for k in g], list(range(len(mapped))))
+            self.assertEqual([row for row, g in enumerate(groups) for _ in g], mapped)
+            self.assertEqual(track.slips, sum(abs(e["shift"]) for e in track.stats["clock_edits"]))
+            self.assertTrue(all(abs(e["drift"]) <= 2 for e in track.stats["clock_edits"]))
+        matcher.observed, matcher.groups = [0, 4, 5], [[0], [1], [2]]
+        track = Track(Machine(), matcher, opts)
+        self.assertEqual(track.run(), [])
+        self.assertEqual(track.failure, "tracking_lost")
 
     def test_joint_direction_edits_keep_complete_histories_through_state_merges(self):
         class Machine:
@@ -708,6 +876,54 @@ class SentarVideoSync(unittest.TestCase):
             self.assertEqual(report["segments"], [])
             self.assertEqual(summarize(report["segments"]), {"spans": 0, "pictures": 0})
 
+    def test_retrieval_averages_complete_unmasked_cells_only(self):
+        light = random.Random(7519).randbytes(256 * 240)
+        result = area(int.from_bytes(light, "little"))
+        expected = bytearray()
+        for y in range(0, 240, 4):
+            for x in range(0, 256, 4):
+                start = 256 * y + x
+                expected.append((sum(light[start + i + 256*j] for i in range(4) for j in range(4)) + 8) // 16)
+        self.assertEqual(result, expected)
+        self.assertEqual(area(int.from_bytes(b"\xff" * len(light), "little")), b"\xff" * 3840)
+        opts = defaults()
+        opts.ignore = [(0, 0, 1, 1)]
+        base = bytes(RGB_SIZE)
+        index = Index(sequence([base]), View(opts), smooth=True)
+        self.assertEqual(index.pixels, 3839)
+        self.assertEqual(index.grid(b"\xff" * 3 + base[3:]), index.grid(base))
+
+    def test_speed_fit_handles_bad_matches_and_declines_short_or_inconsistent_runs(self):
+        for num, den in [(1, 2), (3, 4), (2, 1), (1, 1)]:
+            pairs = [(j * den, 250 + j * num + (0 if j % 11 else 83)) for j in range(100)]
+            fit = pace.estimate(pairs)
+            self.assertEqual(fit["status"], "estimated")
+            self.assertEqual(fit["speed"], num / den)
+            self.assertEqual(fit["inliers"], 90)
+        for pairs in ([], [(j, 1) for j in range(100)], [(j, j) for j in range(17)],
+                      [(j, j if j < 40 else (j + 42) % 80) for j in range(80)]):
+            self.assertEqual(pace.estimate(pairs)["status"], "inconclusive")
+        self.assertEqual(pace.speed("3/4"), 0.75)
+
+    def test_auto_speed_detects_a_half_speed_excerpt_and_keeps_video_times(self):
+        opts = defaults()
+        opts.speed, opts.smooth, opts.motion_window = "auto", True, 3
+        opts.challenge = 0
+        pictures = [screen(i) for i in range(76)]
+        reference = sequence(pictures, 30)
+        reference.origin = 45.0
+        indices = [j // 2 + 3 for j in range(120)]
+        capture = sequence([pictures[i] for i in indices], 30)
+        capture.origin = 72.0
+        info = dict(video_sha256="ref", settings=dict(skip=1350))
+        report = scan(capture, reference, info, View(opts), opts)
+        self.assertEqual(report["pace"]["status"], "estimated")
+        self.assertEqual(report["pace"]["speed"], 0.5)
+        self.assertEqual([p["reference_frame"] for p in report["pictures"]], [i + 1350 for i in indices])
+        self.assertEqual(report["pictures"][0]["reference_time"], 45.1)
+        self.assertEqual(report["pictures"][0]["video_time"], 72.0)
+        self.assertEqual(report["segments"][0]["pictures"], 120)
+
 
 class SentarSyncReplay(unittest.TestCase):
     def setUp(self):
@@ -812,6 +1028,12 @@ class SentarSyncReplay(unittest.TestCase):
         checked = self.invoke("extended_check", updated, "--candidate", self.root / "extended.rnm",
                               "--start", 7)
         self.assertEqual(checked["summary"]["exact_pictures"], 6)
+        # A failed prior guess must be undone before retrying the ordinary hold.
+        hold = frames(self.game, [1] * 6)
+        retry = self.invoke("hold", hold, "--skip", 1, "--prefix", old, "--resume", 3,
+                            "--track", 0, "--pads", "A,B")
+        self.assertEqual((retry["search"]["trials"], retry["search"]["revised"]), (8, 3))
+        self.assertEqual(retry["summary"]["exact_pictures"], 5)
         for i, args in enumerate([["--resume", 99], ["--resume", 2, "--pads", "A"],
                                   ["--resume", 1, "--start", 9], ["--resume", 7]]):
             cmd = [sys.executable, "-B", str(SENTAR), str(self.game), str(self.raw), "--raw",
@@ -819,6 +1041,101 @@ class SentarSyncReplay(unittest.TestCase):
                    "-o", str(self.root / f"wrong{i}.rnm")]
             done = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
             self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+
+    def test_tracking_drops_and_repeats_with_a_bound_and_checked_replay(self):
+        keys = [0] * 4 + [2] * 8 + [1] * 7 + [2] * 8
+        source = frames(self.game, keys)
+        mapping = [*range(8), 7, *range(8, 14), *range(16, 24), 23, *range(24, 27)]
+        take = [source[j] for j in mapping]
+        result = self.invoke("slips", take, "--start", 7, "--track", 0, "--jitter", 1,
+                             "--pads", ".,A,B", "--time", 1, 15, "--review", self.root / "slips.html")
+        self.assertEqual(result["slips"], 4)
+        self.assertEqual(result["timing"]["frame_range"], [13, 15])
+        self.assertEqual(result["timing"]["clock_correction"],
+                         dict(events=2, steps=3, net=1, nominal_frames=14))
+        self.assertEqual([p["movie_frame"] for p in result["pictures"]], [j + 7 for j in mapping])
+        self.assertEqual(result["summary"]["exact_pictures"], len(mapping))
+        self.assertEqual(result["summary"]["missing_pictures"], 2)
+        self.assertEqual(result["summary"]["repeated_pictures"], 2)
+        self.assertEqual([(e["video_frame"], e["movie_frame"], e["shift"], e["drift"])
+                          for e in result["search"]["clock_edits"]], [(8, 14, -1, -1), (15, 23, 2, 1), (23, 30, -1, 0)])
+        self.assertIn('"clock_edits":', (self.root / "slips.html").read_text())
+        checked = self.invoke("steady", source, "--start", 7, "--candidate", self.root / "slips.rnm")
+        self.assertEqual(checked["summary"]["exact_pictures"], len(source))
+        partial = self.invoke("no_slips", take, "--start", 7, "--track", 0, "--pads", ".,A,B",
+                              "--keep-prefix", code=3)
+        self.assertEqual(partial["picture_count"], 8)
+
+    def test_reuse_a_checked_alignment_without_reusing_the_inputs(self):
+        keys = [1] * 4 + [2] * 4 + [0] * 4
+        clean = frames(self.game, keys)
+        take = [bytes(RGB_SIZE)] + [clean[j] for j in (0, 1, 2, 2, 3, 4, 6, 7, 8, 9, 10, 11)]
+        prior = self.invoke("timing", take, "--start", 7, "--skip", 1, "--track", 0,
+                            "--jitter", 1, "--pads", ".,A,B")
+        mapping = self.root / "timing.json"
+        candidate = self.root / "timing.rnm"
+        full = self.invoke("reuse", take, "--map", mapping, "--candidate", candidate)
+        self.assertEqual(full["summary"]["exact_pictures"], 12)
+        self.assertTrue(full["mapping"]["same_raw"])
+        self.assertEqual(full["movie_sha256"], prior["movie_sha256"])
+        self.assertEqual(full["pictures"], prior["pictures"])
+        # Change a single unobserved picture. The video still agrees and
+        # the complete chain must now disagree with the original chain.
+        edited = self.root / "alternate.rnm"
+        lines = candidate.read_bytes().splitlines(keepends=True)
+        lines[-7] = b"f . ........ ........\n"
+        edited.write_bytes(b"".join(lines))
+        other = self.invoke("in_gap", take, "--map", mapping, "--candidate", edited)
+        self.assertFalse(other["mapping"]["same_raw"])
+        self.assertEqual(other["summary"]["exact_pictures"], 12)
+        part = self.invoke("submap", take, "--map", mapping, "--skip", 4, "--frames", 6,
+                           "--prefix", candidate, "--track", 0, "--pads", ".,A,B")
+        self.assertNotIn("same_raw", part["mapping"])
+        self.assertEqual(part["pictures"], prior["pictures"][3:9])
+        self.assertEqual(part["start_frame"], 9)
+        for n, extra in enumerate([["--jitter", 1], ["--start", 2], ["--frames", 99]]):
+            cmd = [sys.executable, "-B", str(SENTAR), str(self.game), str(self.raw), "--raw",
+                   "--map", str(mapping), "--candidate", str(candidate), "--ratnes", RATNES, *map(str, extra),
+                   "-o", str(self.root / f"wrong-map{n}.rnm")]
+            done = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+
+    def test_input_change_and_a_missing_picture_can_coincide(self):
+        take = frames(self.game, [1] * 4 + [2] * 5)
+        result = self.invoke("jump", take[:3] + take[4:], "--start", 7, "--track", 0,
+                             "--jitter", 1, "--pads", "A,B")
+        self.assertEqual(result["summary"]["exact_pictures"], 8)
+        self.assertEqual(result["summary"]["missing_pictures"], 1)
+        self.assertEqual([r["pad"] for r in result["inputs"]], [".......A"] * 4 + ["......B."] * 5)
+        self.assertEqual(result["search"]["clock_edits"][0]["movie_frame"], 11)
+
+    def test_join_rechecks_the_prefix_and_takes_the_newer_clock_at_the_seam(self):
+        source = frames(self.game, [1] * 4 + [2] * 8)
+        take = [source[j] for j in (0, 1, 2, 2, 3, 4, 5, 7, 8, 9, 10, 11)]
+        args = ["--track", 0, "--jitter", 1, "--pads", "A,B"]
+        first = self.invoke("start", take, "--start", 7, "--frames", 7, *args)
+        self.assertEqual(len(first["inputs"]), 6)
+        second = self.invoke("continue", take, "--skip", 5, "--prefix", self.root / "start.rnm",
+                             "--resume", 2, *args)
+        prior = self.root / "start.json"
+        current = self.root / "continue.json"
+        joined = self.invoke("combined", take, "--map", prior, "--map", current,
+                             "--candidate", self.root / "continue.rnm")
+        self.assertEqual(joined["summary"]["exact_pictures"], 12)
+        self.assertEqual(joined["pictures"], first["pictures"][:5] + second["pictures"])
+        self.assertEqual(joined["movie_sha256"], second["movie_sha256"])
+        self.assertNotIn("same_raw", joined["mapping"])
+        self.assertEqual(len(joined["mapping"]["report_sha256"]), 2)
+
+    def test_unseen_response_can_require_an_earlier_press(self):
+        self.game.write_bytes(sprite_rom(delayed=True))
+        take = frames(self.game, [1] * 3 + [2] * 8)
+        # The first picture after the press is missing. The next one
+        # includes a visible delay and requires the new pad.
+        result = self.invoke("late", take[:3] + take[4:], "--start", 7,
+                             "--track", 0, "--jitter", 1, "--pads", "A,B")
+        self.assertEqual(result["summary"]["exact_pictures"], 10)
+        self.assertEqual(result["summary"]["missing_pictures"], 1)
 
     def test_timed_review_includes_both_markers_and_their_predecessors(self):
         take = [bytes(RGB_SIZE)] * 2 + frames(self.game, [0, 1, 0, 2] * 12)

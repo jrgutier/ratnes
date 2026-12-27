@@ -130,6 +130,8 @@ def arguments():
                         help="find the end of the opening in up to N pictures, then take --frames")
     timing.add_argument("--counter-start", type=int, metavar="N",
                         help="seek one reset in N pictures of a --display movie-row counter")
+    timing.add_argument("--map", dest="mapping", action="append", metavar="REPORT.json",
+                        help="reuse picture positions from this video, repeat for successive extractions")
     timing.add_argument("--lead", type=int, default=0, help="unobserved input rows before the first picture")
     displays = search.add_mutually_exclusive_group()
     displays.add_argument("--display", metavar="PROFILE.json",
@@ -169,6 +171,8 @@ def bounded_options(search):
     search.add_argument("--rewind", type=int, default=16, metavar="N", help="recent inputs to try changing in --track")
     search.add_argument("--rescue", type=int, default=0, metavar="N",
                         help="with --track, reopen recent rows with a beam of up to N states")
+    search.add_argument("--rescue-window", type=int, metavar="N", default=16,
+                        help="how many recent rows to reconsider jointly with --rescue, including the mismatch")
     search.add_argument("--resume", type=int, metavar="N",
                         help="with --track, retry the final N rows of --prefix as editable guesses")
     search.add_argument("--keep-prefix", action="store_true",
@@ -271,6 +275,8 @@ def validate(parser, opts):
         parser.error("--keep-prefix requires --track")
     if opts.rescue < 0 or (opts.rescue and opts.track is None):
         parser.error("--rescue requires --track and a nonnegative beam width")
+    if opts.rescue_window < 1 or (opts.rescue_window != 16 and not opts.rescue):
+        parser.error("--rescue-window needs --rescue and a positive row count")
     if opts.resume is not None and (opts.resume < 1 or opts.track is None or not opts.prefix or
                                     opts.sync or opts.start is not None):
         parser.error("--resume needs a positive count, --track and --prefix, without --start or --sync")
@@ -294,6 +300,8 @@ def validate(parser, opts):
 
 
 def check_mode(parser, opts):
+    if opts.mapping and (opts.jitter or opts.find_start or opts.resume or opts.display):
+        parser.error("--map fixes the timing and cannot use --jitter, --find-start, --resume or --display")
     if opts.metric == "edges" and any(v is not None for v in (opts.track, opts.exhaustive, opts.backtrack)):
         parser.error("--metric edges ranks hypotheses and cannot be used with hard limits.")
     if opts.metric == "luma" and opts.exhaustive is not None:
@@ -305,8 +313,8 @@ def check_mode(parser, opts):
     if opts.track is not None:
         if not 0 <= opts.track <= 255:
             parser.error("--track tolerance must be in 0..255")
-        if opts.jitter or opts.find_start or opts.refine:
-            parser.error("--track requires fixed timing and start and cannot use --refine")
+        if opts.find_start or opts.refine:
+            parser.error("--track requires a fixed start and cannot use --refine")
     if opts.backtrack is not None:
         if not 0 <= opts.backtrack <= 255:
             parser.error("--backtrack tolerance must be in 0..255")
@@ -399,6 +407,12 @@ def publish(options, report, text, gallery):
     if "resumed" in report["search"]:
         stats = report["search"]
         print(f"Rechecked {stats['resumed']} prior inputs and revised {stats['revised']}.")
+    if report["search"].get("clock_edits"):
+        edits = report["search"]["clock_edits"]
+        print(f"Adjusted the observation clock {len(edits)} times, final offset {edits[-1]['drift']:+d} rows.")
+    if "same_raw" in report.get("mapping", {}):
+        match = "matched" if report["mapping"]["same_raw"] else "differed from"
+        print(f"The raw replay {match} the picture chain in the timing report.")
     if "timing" in report:
         from .timing import describe
         print(describe(report["timing"]))
@@ -499,6 +513,9 @@ def extract_main(argv):
         options.ignore.extend(exclusion(box, options.shift) for box in excluded)
     options.video_sha256 = digest(options.video)
     counter_start = None
+    if options.mapping:
+        from .mapping import prepare
+        prepare(options)
     if options.counter_start is not None:
         from .display import locate_counter
         counter_start = locate_counter(options)

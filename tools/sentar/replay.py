@@ -13,6 +13,7 @@ from tools.video.pipe_client import default_ratnes_cmd
 from .backtrack import Backtrack
 from .capture import digest
 from .emulator import Machine, advance, append_inputs, format_input, previous_pad, record_prefix
+from .mapping import groups as picture_groups
 from .search import Search, Solution, extend, find_start, opposing
 from .refine import Sweep
 from .review import Gallery, highlights
@@ -107,6 +108,8 @@ def finish(report, command, options, movie, capture, matcher, winner, gallery):
             row["raw_possible"] = [format_input(pad, options.players) for pad in sorted(choices)]
     if winner.directions is not None:
         report["constraints"] = constraints(winner, start)
+    if options.mapping and options.mapping.get("source_chain") and "requested_pictures" not in report:
+        report["mapping"]["same_raw"] = winner.chain.hex() == options.mapping["source_chain"]
     report.update(status="partial" if "requested_pictures" in report else "replayed", movie_sha256=digest(movie),
                   replay_chain_sha256=winner.chain.hex(), slips=winner.slips,
                   history_scope=winner.scope, loss=winner.loss,
@@ -141,7 +144,7 @@ def describe(options, command, capture, region, matcher, start, offset):
                            "shift", "find_start", "lead", "beam", "metric", "lookahead", "jitter", "exhaustive",
                            "max_states", "outliers", "fold_final", "audit", "audit_edges", "refine", "backtrack",
                            "scale_filter", "audit_opposites",
-                           "track", "rewind", "rescue", "resume", "keep_prefix", "max_trials")})
+                           "track", "rewind", "rescue", "rescue_window", "resume", "keep_prefix", "max_trials")})
 
 
 def unpack_rom(source, target):
@@ -222,6 +225,14 @@ def infer(pipe, matcher, options, report, choices):
             return None
         report["requested_pictures"] = report["picture_count"]
         report["picture_count"] = checked
+    if "clock_edits" in search.stats:
+        # A cut-off during the forecast may leave a pending edit past
+        # the last verified picture. Only describe the returned movie.
+        edits = [e for e in search.stats["clock_edits"] if e["video_frame"] < options.skip + report["picture_count"]]
+        for edit in edits:
+            edit["movie_frame"] = report["start_frame"] + edit.pop("step")
+        search.stats["clock_edits"] = edits
+        winner.slips = sum(abs(event["shift"]) for event in edits)
     return winner
 
 
@@ -249,19 +260,24 @@ def verify_alternative(command, options, other, capture, matcher, alternative, r
     audit["movie_sha256"] = digest(other)
 
 
+def prepare_movie(command, options, movie, capture):
+    start, candidate = record_prefix(command, options, movie, capture)
+    if options.track is not None:
+        options.previous_pad = previous_pad(movie)
+        if options.resume:
+            if not set(candidate).issubset(options.pads):
+                raise ValueError("include all resumed inputs in --pads and --pads2")
+            options.seed, candidate = candidate, None
+    if candidate is not None:
+        candidate_alphabet(candidate, options)
+    return start, candidate
+
+
 def solve_rom(capture, options):
     command = [options.ratnes] if options.ratnes else default_ratnes_cmd(str(ROOT))
     with tempfile.TemporaryDirectory(prefix="sentar-") as folder:
         movie = Path(folder, "candidate.rnm")
-        start, candidate = record_prefix(command, options, movie, capture)
-        if options.track is not None:
-            options.previous_pad = previous_pad(movie)
-            if options.resume:
-                if not set(candidate).issubset(options.pads):
-                    raise ValueError("include all resumed inputs in --pads and --pads2")
-                options.seed, candidate = candidate, None
-        if candidate is not None:
-            candidate_alphabet(candidate, options)
+        start, candidate = prepare_movie(command, options, movie, capture)
         with Machine(command, options.rom, movie, folder) as pipe:
             if pipe.movie_total != start:
                 raise ValueError("ratnes did not record the requested prefix")
@@ -272,7 +288,7 @@ def solve_rom(capture, options):
                 groups, choices, sources, display = schedule(capture, pipe.region, options)
                 options.pads = sorted({pad for row in choices for pad in row})
             else:
-                groups = [[] for _ in range(options.lead)] + capture.timeline(pipe.region, getattr(options, "phase", 0))
+                groups = picture_groups(capture, pipe.region, options)
             matching = capture
             if getattr(options, "registration", None):
                 from .calibrate import Registered
@@ -283,6 +299,10 @@ def solve_rom(capture, options):
                 offset = find_start(pipe, matcher, options.find_start)
             initial = pipe.save()
             report = describe(options, command, capture, pipe.region, matcher, start, offset)
+            if options.mapping:
+                if report["rom_sha256"] != options.mapping["rom_sha256"]:
+                    raise ValueError("--map was made with a different ROM")
+                report["mapping"] = dict(options.mapping)
             if candidate is None:
                 winner = infer(pipe, matcher, options, report, choices)
                 if winner is None:

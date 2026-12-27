@@ -18,6 +18,8 @@ power-on state, palette, camera or a search that discarded the right branch.
 |---|---|---|
 | A recording and matching ROM | `python3 tools/sentar game.nes capture.mp4 --frames 120 -o guess.rnm` | A beam-search hypothesis checked by fresh replay |
 | A clean, long emulator capture | Add `--track 0 --keep-prefix --fps native` | A movie matching the measured pixels up to the first unresolved mismatch |
+| A recording with missing or extra frames | Add [`--track 20 --jitter 2`](#repair-the-capture-clock) after calibrating the error limit | A checked RNM and the clock adjustments, with every picture retained |
+| A previously aligned recording | Add [`--map prior.json`](#repeat-a-comparison-on-the-same-clock) | A new search or candidate check on the same picture schedule |
 | A known opening somewhere in a stream | `python3 tools/sentar sync game.nes video.mp4 --prefix opening.rnm -o times.json` | Candidate video and movie rows and presentation times |
 | Two videos with the same start or finish cue | `python3 tools/sentar splits ref.mp4 other.mp4 --mark 664,204,22,30,12 -o marks.json` | Matching transition and other plausible times, without a ROM |
 | Two visible events in a replay report | `python3 tools/sentar time recovered.json 664 18542` | Elapsed console frames, video time and the effect of gaps |
@@ -26,6 +28,7 @@ power-on state, palette, camera or a search that discarded the right branch.
 | Left+Right or Up+Down in a replay | Add [`--audit-opposites`](#test-opposing-directions-together) | Which opposing pairs can be removed together, with a second RNM if successful |
 | A possible source TAS | `python3 tools/sentar scan game.nes clip.mp4 --tas reference.fm2 -o scan.json --review scan.html` | Intervals to review against a supplied movie |
 | Two recordings, including a TV and a direct feed | `python3 tools/sentar compare direct.mp4 camera.mp4 -o clocks.json` | A picture-by-picture correspondence without a ROM |
+| Footage that may be slowed down or sped up | Add [`--speed auto`](#recognize-a-speed-change) to `compare` or `scan` | A playback rate estimate and the number of distinct anchors supporting it |
 
 [Synchronize](#synchronize-an-untrimmed-video) · [Transfer marks](#transfer-timing-marks-between-runs) · [TV footage](#handle-a-recording) ·
 [Controller displays](#read-or-hide-a-controller-display) · [Long captures](#track-a-long-clean-recording) ·
@@ -85,6 +88,7 @@ python3 tools/video export game.nes -m guess.rnm -o replay.mp4
 On a Mac with the project's [builder](../builder.sh), build once and then run
 sentar with `--builder`. Extraction sends the selected normalized screen
 pictures, timestamps, video hash and search parameters to the builder.
+With `--map` it also sends the selected row numbers and hashes from the earlier report.
 Masks exclude pixels from scoring. **They do not redact the transferred pictures.**
 The `sync` and `scan` commands render movies on the builder and compare locally.
 Input challenges send selected movie intervals, prior pads and trial controls too.
@@ -339,8 +343,9 @@ python3 tools/sentar game.nes phone.mp4 --skip 15 --frames 90 \
   one picture per step or `--fps 60000/1001` to replace incorrect timestamps.
   `--raw` takes a headerless 256×240 RGB24 file at native rate unless overridden.
 - `--jitter N` lets the count of emulated frames deviate from the timestamp map
-  by at most N. At each observed step after the first, it can repeat the previous
+  by at most N. In the beam, each observed step after the first can repeat the previous
   picture or advance two frames holding the same input. Both cost a penalty.
+  The [long-run tracker](#repair-the-capture-clock) uses a local timing search.
   This handles occasional duplicates or drops with misleading timestamps. It
   does not model edits, rolling shutter, interlacing or blended frames.
 
@@ -426,7 +431,7 @@ python3 tools/sentar game.nes capture.mkv --fps native --track 0 \
     --rewind 96 --lookahead 3 --max-trials 200000 --keep-prefix -o trace.rnm
 ```
 
-Tracking assumes a fixed timeline and tries to hold the last input. When a
+Tracking starts on the timestamp map and tries to hold the last input. When a
 picture fails, it restores earlier checkpoints to try taps, releases, chord
 changes and changes in hold duration. The search can revise up to a recent
 window of `--rewind` rows, bounded by `--max-states`. The current state and
@@ -437,7 +442,8 @@ helps rank repairs. Every accepted row still has to pass the same local
 Use `--rescue 8` to try several histories in the last 16 available rows
 when cheaper local repairs fail. This is an additional beam, ranked by
 how long holding each new pad continues to match, with fewer opposing
-inputs and fewer changes breaking ties. If those 16 rows cannot explain
+inputs and fewer changes breaking ties. Use `--rescue-window N` to change
+the depth, still bounded by the retained checkpoints. If those rows cannot explain
 the mismatch, it can reopen up to 48 rows by varying just one directional
 axis on one controller at a time. It also tries pairs of directional
 taps around the start of longer holds in the retained history. A small
@@ -453,6 +459,36 @@ frame would stop the search. Tracking failure never proves impossibility.
 The exit code is still 3. Resume with `--prefix trace.rnm`, taking an overlap
 with `--start` and `--skip` if a visually silent early choice may have caused
 the failure. Use the picture map to count rows when the frame rates differ.
+
+### Repair the capture clock
+
+If a capture device drops frames or repeats them with new timestamps,
+try a small amount of timing freedom on a short, well-aligned clip.
+
+```sh
+python3 tools/sentar game.nes capture.mkv --track 0 --fps native --jitter 2 \
+    --rewind 32 --keep-prefix --time 100 600 --review timing.html -o timing.rnm
+```
+
+This allows the assigned console row to move up to two rows in either
+direction from one picture per step. Omit `--fps native` to measure that
+offset from the presentation timestamps. The tracker keeps **every**
+observation and requires each one to meet the same image bound. It can
+associate two observations with one row, split a group at a transition,
+or insert up to three unseen rows at a mismatch within the drift bound.
+It can also revisit an unseen row or try a button change on either side
+of a gap. The corrections are local. They can miss a cut, infer a timing
+change where the buttons changed or put a gap at the wrong end of a
+stationary scene.
+
+`search.clock_edits` records the first affected video picture and movie
+row of each adjustment. A positive `shift` moves that picture later in
+the movie. `drift` is the running offset and `preview_matches` counts
+the nearby observations used to choose it. `slips` sums absolute changes,
+so a drop and a repeat count even when their offsets cancel. The timing
+report also gives the interval before corrections and the net change.
+Treat these as alternative clock hypotheses. Inspect the original
+timestamps and both sides of the transition before timing a run.
 
 ### Resume a partial search
 
@@ -476,6 +512,15 @@ Each of these rows records its `previous_pad` next to the new `pad`.
 The review includes pictures at the first changed inputs.
 The original file is untouched. Use an input alphabet covering the
 reopened rows. A small alphabet can greatly reduce the cost.
+
+With `--rescue` and either `--resume` or `--jitter`, the short beam tries the already
+accepted continuation after each proposed change. This can reveal a
+single tap even if holding that tap for another row would fail. The
+beam keeps one guess for each distinct forecast state, up to its width.
+Only the chosen row is carried forward. Two guesses that converge on
+this forecast may respond differently to other future inputs.
+On a flexible clock, rescue also tries a short pause between opposite
+directions. A player can release a button during the turn.
 
 This needs `--track` and `--prefix`. Omit `--start` and `--sync`.
 When timing differs, find the appropriate `--skip` from the previous
@@ -501,9 +546,9 @@ The supplied movie determines the initial state and the inputs to compare.
 The first selected picture corresponds to row `--start` (default 0). The output
 includes the opening through the final comparison. Later rows are omitted.
 Use ordinary gamepad inputs without resets or other commands in the selected
-rows. The timing must be fixed. A previous run with `--jitter` may have a
-different mapping. This mode takes the place of `--prefix`, the initial search
-and automatic start detection.
+rows. The timing must be fixed. Use `--map` to retain a previous alignment
+that included clock adjustments. This mode takes the place of `--prefix`
+and the initial search. It also works with `--sync` and a supplied `--start`.
 
 By itself, this checks just one movie and records its actual controller bytes.
 Even a poor fit can exit 0. Compare `pictures` and the visual review.
@@ -511,6 +556,50 @@ Even a poor fit can exit 0. Compare `pictures` and the visual review.
 inputs in the output copy. In those cases the chosen pad lists must include
 every candidate input in the segment. On the builder, use `--send-candidate`
 for a local file. The report records the source movie's `candidate_sha256`.
+
+### Repeat a comparison on the same clock
+
+After a search with skipped pictures, a variable capture rate or a
+visible frame counter, reuse the exact picture positions in the report.
+
+```sh
+python3 tools/sentar game.nes capture.mkv --map timing.json --candidate timing.rnm \
+    --audit-opposites -o checked.rnm --review checked.html
+python3 tools/sentar game.nes capture.mkv --map timing.json --prefix timing.rnm \
+    --skip 400 --frames 50 --pads no-opposites --beam 12 -o another.rnm
+```
+
+The first command takes the same pictures in the same order. The second
+uses the existing movie only up to the row corresponding to video
+picture 400 and searches again over 50 pictures on this clock. Use
+absolute video indices inside the original report. For a partial result,
+only the interval already compared is available. The report itself
+supplies no controller inputs. Provide the same crop, masks, palette
+and other image settings if the measurements need to be comparable.
+
+Sentar checks the video and ROM hashes, region and sequence of picture
+positions. The map fixes timing, so omit `--lead`, `--sync`, `--jitter`,
+`--resume`, `--display` and `--find-start`. With a complete comparison
+of the same interval, `mapping.same_raw` checks the **entire** emulator
+picture chain, including unseen steps. Two RNMs can match every sampled
+picture and still differ there. A matching chain establishes agreement
+with the earlier replay, subject to the accuracy of that report.
+
+Repeat `--map` to check an extraction continued in pieces. For example,
+suppose `continued.rnm` was made with `--prefix partial.rnm --resume 64`.
+
+```sh
+python3 tools/sentar game.nes capture.mkv --map partial.json --map continued.json \
+    --candidate continued.rnm -o whole.rnm --review whole.html
+```
+
+Each new report must extend the covered video without leaving a gap.
+Its clock replaces the overlapping tail of the previous one. If it used
+`--resume`, its prefix hash must agree with the preceding movie hash.
+Review the seam. A repeated picture or a skipped row there may reflect a
+new alignment. The combined check replays the entire candidate and
+measures each picture exactly once. Only a single complete map can
+provide the earlier raw chain for comparison.
 
 ## What the search establishes
 
@@ -756,6 +845,8 @@ a local movie.
 | `--max-mae` | 22 | Maximum mean absolute RGB channel error per picture |
 | `--max-conflict` | 32 | Maximum mean count of severe disagreements in the worst 8×8 tile |
 | `--motion-window` | 1 | Measure motion between pictures this far apart, up to 60 |
+| `--smooth` | off | Average complete, visible 4×4 cells in the retrieval grid |
+| `--speed` | 1 | Scale the recording clock relative to the reference, or estimate it with `auto` |
 | `--steady N` | off | Fit a single clock offset and allow ±N reference rows around it, 0–12 |
 | `--challenge` | 12 | Full reference rows per control test, zero disables the second playback |
 
@@ -828,6 +919,37 @@ The raw clock offset in `clock.reference_offset` counts reference rows
 relative to the two selected starts. For a lag in seconds, subtract the
 aligned timestamps in moving scenes. Compare several spans. Screens can
 repeat and capture hardware can buffer different amounts over time.
+
+### Recognize a speed change
+
+For a clip containing one continuous replay try
+
+```sh
+python3 tools/sentar compare normal.mp4 replay.mp4 --speed auto \
+    --motion-window 3 -o pace.json --review pace.html
+python3 tools/sentar scan game.nes slow.mp4 --tas reference.fm2 --speed 1/2 \
+    --smooth -o half.json --review half.html
+```
+
+`1/2` means the target plays at half the reference speed. Values from
+`1/8` through `8` are accepted. Rates apply to the expected step
+positions after accounting for the two frame rates. The report retains
+the original frame numbers and presentation times.
+
+Automatic estimation samples up to 360 pictures. It skips ambiguous or
+repeated matches and fits a line through separated pairs of corresponding
+times. At least 10 anchors and 60% of the votes must agree within three
+reference rows. The fit must cover at least half the span of the anchors
+and 24 rows on each clock. A small fraction with denominator at most 12
+is preferred if it changes the fitted interval by at most one row.
+Inspect `pace` in JSON. An inconclusive fit leaves the nominal clock in
+place. Matching and motion tests still run. A speed estimate alone cannot
+establish a shared source or explain why the playback rate changed.
+
+Use `--smooth` to reduce interference from dither or scaling during
+retrieval. Final color and motion measurements use the original pixels.
+Separate a montage into passages when the rate changes between edits.
+See [a slow-motion repeat and a control](recordings.md#a-slow-motion-repeat).
 
 ## Read the report
 

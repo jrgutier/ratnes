@@ -184,6 +184,7 @@ All eight A presses lined up. Only **319 of 536** complete pad readings agreed.
 | [Niftski’s 4:54.299](https://www.youtube.com/watch?v=gWerwfLe-MU&t=25s) | [Opening movie](tools/sentar/examples/niftski-opening.rnm) · first inferred A press at video frame 1,616 |
 | [LeKukie’s 4:54.365](https://www.youtube.com/watch?v=c8mZMi1FyU0&t=22s) | [Opening movie](tools/sentar/examples/lekukie-opening.rnm) · first inferred A press at video frame 1,418 |
 | [Kosmic’s April Fools video](https://www.youtube.com/watch?v=hDitYMLZ1QU&t=11s) | [CRT camera](tools/sentar/examples/kosmic-crt.rnm) and [direct capture](tools/sentar/examples/kosmic-direct.rnm) · three A presses within one frame, assuming Right+B |
+| [Ghosts ’n Goblins jumps](https://www.youtube.com/watch?v=vaUaaefKrTY&t=326s) | [Slow-motion replay](tools/sentar/recordings.md#a-slow-motion-repeat) · 245 pictures matched an earlier passage at half speed |
 
 The [timing experiment](tools/sentar/recordings.md#transfer-the-start-and-finish)
 found the same start and finish cues in two other streams, within 18 ms of the

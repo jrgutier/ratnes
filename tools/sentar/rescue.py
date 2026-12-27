@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 
 from .search import HORIZONTAL, VERTICAL, opposing
 
@@ -12,6 +13,29 @@ def nudge(pad, axis, allowed):
         revised = (pad & ~axis) | value
         if revised != pad and revised in allowed:
             yield revised
+
+
+def turns(track, end):
+    """A turn may include a short neutral interval and a button release."""
+    first = next(iter(track.checkpoints))
+    path = [*track.pads, track.held()]
+    for pivot in range(end - 1, max(first, end - 10), -1):
+        before, after = path[pivot - 1:pivot + 1]
+        for axis in (HORIZONTAL, VERTICAL, HORIZONTAL << 8, VERTICAL << 8):
+            if (before ^ after) & axis != axis or not before & axis or not after & axis:
+                continue
+            for base in dict.fromkeys((before & ~axis, *track.subsets(before & ~axis), 0)):
+                resume = base | (after & axis)
+                if base not in track.allowed or resume not in track.allowed:
+                    continue
+                for delta in (0, -1, 1, -2, 2, -3, 3):
+                    turn = pivot + delta
+                    if turn <= first or turn > end:
+                        continue
+                    for start in range(min(turn, pivot) - 1, max(first - 1, turn - 17), -1):
+                        if path[start] != before:
+                            break
+                        yield start, [base] * (turn - start) + [resume] * (end - turn + 1)
 
 
 def drift(track, end):
@@ -52,18 +76,24 @@ class Branch:
                       self.chords + opposing(pad), self.buttons + bin(pad).count("1"), forecast)
 
 
-def extend(track, prefix, i, pad):
-    """Require this row to match. Rank by how far the held input keeps working."""
+def extend(track, prefix, i, pad, guide):
+    """Require this row to match. Only the score depends on the forecast."""
     track.machine.restore(prefix.state)
     if track.try_step(i, pad) is None:
         return None
     state = track.machine.save()
     j = i + 1
     while j < min(track.n, i + 1 + track.options.lookahead):
-        if track.try_step(j, pad) is None:
+        future = guide[min(j, len(guide) - 1)] if guide else pad
+        if track.try_step(j, future) is None:
             break
         j += 1
-    return prefix.child(state, pad, j - i - 1)
+    branch = prefix.child(state, pad, j - i - 1)
+    # In the guided beam, reserve slots for different predicted futures.
+    # This only prunes guesses. The real child state is always the one
+    # immediately after the chosen pad and must pass every later test.
+    key = (j, sha256(track.machine.save()).digest()) if guide else state
+    return key, branch
 
 
 def axes(track, end, width):
@@ -83,11 +113,14 @@ def axes(track, end, width):
 
 def reopen(track, end, width, axis=0):
     """Retry a short stretch of rapid changes with several histories alive at once."""
-    start = max(next(iter(track.checkpoints)), end - (47 if axis else 15))
+    rows = 48 if axis else track.options.rescue_window
+    start = max(next(iter(track.checkpoints)), end + 1 - rows)
     held = track.pads[start - 1] if start else track.options.previous_pad
     frontier = [Branch(track.checkpoints[start][0], [], held)]
+    guided = track.seed or track.options.jitter
+    guide = [*track.pads, track.held()] if guided and not axis else None
     for step in range(start, end + 1):
-        frontier = advance(track, frontier, step, width, axis)
+        frontier = advance(track, frontier, step, width, axis, guide)
         if not frontier:
             return None
     return start, frontier[0].pads
@@ -100,22 +133,23 @@ def axis_choices(allowed, current, last, axis):
         opposing(choice), bin(last ^ choice).count("1"), bin(choice).count("1"), choice))
 
 
-def advance(track, frontier, step, width, axis):
+def advance(track, frontier, step, width, axis, guide):
     best = {}
     current = track.pads[step] if step < len(track.pads) else track.held()
     for parent in frontier:
         pads = axis_choices(track.allowed, current, parent.last, axis) if axis else track.choices(parent.last)
         for pad in pads:
-            trial = extend(track, parent, step, pad)
+            result = extend(track, parent, step, pad, guide)
             if track.failure:
                 return []
-            if trial is None:
+            if result is None:
                 continue
+            key, trial = result
             peak = len(track.checkpoints) + len(frontier) + len(best) + 1
             track.stats["peak_states"] = max(track.stats["peak_states"], peak)
-            if trial.state not in best or trial.rank() < best[trial.state].rank():
-                best[trial.state] = trial
+            if key not in best or trial.rank() < best[key].rank():
+                best[key] = trial
             if len(best) > width:
-                del best[max(best.values(), key=Branch.rank).state]
-            del trial
+                del best[max(best, key=lambda k: best[k].rank())]
+            del trial, key, result
     return sorted(best.values(), key=Branch.rank)

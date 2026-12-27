@@ -40,6 +40,7 @@ footer{padding-top:15px;border-top:1px solid var(--rule);font-size:13px;overflow
 <span id="source"></span> These results cannot establish how anyone played.</p>
 <div class="row"><small id="first"></small><small>Recording · pictures</small><small id="last"></small></div>
 <div id="timeline"><i id="cursor" hidden></i></div>
+<p id="speed" hidden></p>
 <p id="totals" hidden></p>
 <div class="scroller">
 <table><thead><tr><th>Recording</th><th>Reference</th><th>Pictures</th><th>Distinct changes</th><th>Motion</th><th>RGB error</th><th>vs hold</th><th>vs release</th></tr></thead><tbody></tbody></table>
@@ -73,7 +74,7 @@ An advantage over these alternatives cannot rule out other input histories.</p>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
-const {first,count,segments,samples,settings,reference,compare,totals} = JSON.parse($("#model").textContent);
+const {first,count,segments,samples,settings,reference,compare,totals,pace} = JSON.parse($("#model").textContent);
 const percent = n => (n * 100).toFixed(1) + "%";
 const blocks = trial => trial ? trial.favored + " / " + trial.visible + " / " + trial.tested +
   (trial.contradicted ? " (−" + trial.contradicted + ")" : "") : "—";
@@ -85,6 +86,16 @@ $("#first").textContent = first;
 $("#last").textContent = first+count-1;
 $("#hash").textContent = "Reference SHA-256  " + reference;
 $("#count").textContent = segments.length + (segments.length===1 ? " span" : " spans") + " for review";
+if(pace){
+  const factor = Number(pace.speed.toPrecision(6)) + "×";
+  const message = pace.status === "estimated" ?
+    "Estimated playback speed " + factor + " · " + pace.inliers + " of " + pace.anchors +
+    " distinct visual matches fit one rate within three reference rows." :
+    pace.status === "supplied" ? "Supplied playback speed " + factor + "." :
+    "No reliable speed estimate. Scanned at the nominal rate.";
+  $("#speed").hidden = false;
+  $("#speed").textContent = message + " Capture clocks and video editing can both affect this measurement.";
+}
 if(totals){
   let text = totals.pictures + " of " + count + " pictures lie in these spans.";
   if(totals.hold){
@@ -102,6 +113,7 @@ $("#criteria").textContent = "At least " + settings.min_run + " consecutive pict
   " distinct changing pictures. Minimum motion overlap " + percent(settings.min_motion_score) +
   ". Maximum mean RGB error per picture " + settings.max_mae +
   ". Average worst-tile conflict limit " + settings.max_conflict + " of 64 pixels.";
+if(settings.smooth) $("#criteria").append(" Scene search used 4×4 averages. Errors use the full visible pixels.");
 if(!settings.challenge) document.querySelectorAll("th:nth-last-child(-n+2)").forEach(th=>th.hidden=true);
 $("#challenge").textContent = settings.challenge ?
   "The last columns show blocks favoring the movie / blocks with a visible change / all " +

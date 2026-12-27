@@ -14,6 +14,7 @@ or audio. They are **not the runners' original input files**.
 | [Can we transfer the start and finish cues?](#transfer-the-start-and-finish) | Both starts agreed with the independent boot search. The video intervals were within 18 ms of the posted times |
 | [What about a CRT camera?](#two-views-of-a-crt-run) | Three A presses agreed to one frame with the direct view under a restricted input model |
 | [What about edited footage?](#a-disputed-speedrun) | One reference matched much longer spans than another. The opposing-direction claim stayed inconclusive |
+| [Can it spot a slow replay?](#a-slow-motion-repeat) | The estimated rate was 0.5× across 245 pictures. A different passage gave no match |
 
 The results depend on the exact encodes, viewport, initial states and search
 limits. We chose layouts and some thresholds while looking at these clips.
@@ -489,6 +490,62 @@ apparently decisive test. The evidence supports investigating particular
 spans. It does not establish the exact keys, who generated the video or
 whether anyone cheated.
 
+## A slow-motion repeat
+
+[Loan Shark Joe describes using save states](https://www.youtube.com/watch?v=vaUaaefKrTY&t=225s)
+in an NES Ghosts ’n Goblins run. The [upload shown later in the video](https://www.youtube.com/watch?v=vaUaaefKrTY&t=367s)
+also labels the assistance. The available recording is a retrospective
+with commentary, close-ups and slow motion. It gives us an example of an
+admitted technique and a known edit. We cannot establish from it what
+reviewers were told or what any leaderboard accepted.
+
+Watch the [jumps at 5:26 and their repeat at 5:33](https://www.youtube.com/watch?v=vaUaaefKrTY&t=326s).
+We used `2g7jj4.mp4` from the [archived copy](https://archive.org/details/youtube-vaUaaefKrTY).
+Both inputs below use that same 1280×720, 30000/1001 fps file. The first
+window ends immediately before the second. No playback rate was supplied.
+
+```sh
+joe="$src/2g7jj4.mp4"
+for first in 9680 9270
+do
+    python3 tools/sentar compare "$joe" "$joe" \
+        --ref-crop 224,37,834,646 --crop 224,37,834,646 \
+        --ref-skip "$first" --ref-frames 287 --skip 9967 --frames 285 \
+        --speed auto --motion-window 3 -o "$out/joe-$first.json" \
+        --review "$out/joe-$first.html"
+done
+```
+
+| Earlier window | Estimated speed | Pictures passing all filters | Motion overlap |
+| --- | ---: | ---: | ---: |
+| Jump sequence | 0.5× (58 of 59 anchors) | 245 of 285 | 96.53% |
+| Different passage | Inconclusive (2 of 12) | 0 of 285 | — |
+
+The fitted rate was 0.49794. Pictures **9,980–10,224** (332.999–341.141 s)
+aligned to **9,778–9,900** (326.259–330.330 s). There were 91 distinct
+changing reference pictures. The mean RGB channel error was 2.40 on
+a 0–255 scale. The match identifies an editorial repeat. There is no
+evidence here about how the earlier pictures were made.
+
+As a separate test, we compared the surrounding passage with a published
+TAS by [Arc and Koh1fds](https://toolassisted.run/runs/M3173/)
+([FM2](https://raw.githubusercontent.com/ToolAssisted-run/archive/main/games/nes/ghosts-n-goblins/runs/M3173/M3173.fm2)).
+
+```sh
+python3 tools/sentar scan "/path/to/Ghosts'n Goblins (USA).nes" "$joe" \
+    --tas "$src/M3173.fm2" --skip 9190 --frames 1010 \
+    --crop 224,37,834,646 --overscan 21 --ignore 0,0,256,54 \
+    --ignore 235,197,21,30 --shift 2 --smooth --challenge 0 \
+    -o "$out/joe-tas.json" --review "$out/joe-tas.html"
+```
+
+The 29,300-row reference yielded **zero qualifying spans**. Averaging
+the retrieval grid helped locate similar scenery, but even the best
+proposed picture had a mean RGB channel error of 34.62, above the
+limit of 22. This shows why searching for a known TAS cannot settle
+a claim about save states. Someone could play every section themselves,
+choose among many attempts and never copy a frame from that TAS.
+
 ## Source fingerprints
 
 These SHA-256 values identify the exact video encodes, uncompressed
@@ -507,3 +564,6 @@ cartridges are not distributed with sentar.
 | darbian | `989e2ddf125849c98bae024756c98e95b3d676869d39318b6572d0047a3225f7` |
 | klmz | `ed37f05ae73575d604308cec3539eb08ad8448809fd92f9009648f07bf5544cb` |
 | HappyLee | `66f28af696f95f642ae962829d51a4d7071ee3255cf39b277c84c6f3ff6e191b` |
+| Loan Shark Joe | `fbb9ac074836c3adb4eebc6b926c750fbb954f9e46837cf30b7c18d444fbbdd0` |
+| Ghosts ’n Goblins (USA) | `a263db625853b563aca356a8651f69c9092428dd2b665b6fd5c75ea5b1439d31` |
+| Arc and Koh1fds | `25e8b7170e745a86ec9b4586bebb9d8737fc49ffd19a927e3e20d7e4b13bbb3c` |

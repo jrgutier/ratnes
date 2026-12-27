@@ -222,6 +222,20 @@ if (data.overlap) {
   notes.push("Rechecked " + o.resumed + " inputs from the previous movie and revised " + o.revised +
     ". Earlier rows are fixed and outside this comparison.");
 }
+if (data.clock_edits) {
+  const c = data.clock_edits;
+  const sign = n => (n > 0 ? "+" : "") + n;
+  notes.push("Clock adjustments · " + c.length + ". First at video " + c[0].video_frame +
+    " ↔ row " + c[0].movie_frame + " (" + sign(c[0].shift) + "). Final offset " +
+    sign(c[c.length - 1].drift) + " rows. Timings depend on this alignment.");
+}
+if (data.mapping) {
+  const same = data.mapping.same_raw;
+  const check = same === undefined ? "" : same ?
+    " All raw pictures matched the earlier replay chain." : " Raw pictures differed from the earlier replay chain.";
+  const count = data.mapping.report_sha256.length;
+  notes.push("Timing from " + count + (count === 1 ? " previous extraction." : " previous extractions.") + check);
+}
 if (summary.worst_luma_mae !== undefined) {
   notes.push("Worst 8×8 luma error " + fmt(summary.worst_luma_mae) + " at picture " +
     summary.worst_luma_frame + ". The chart and outlined tiles show RGB differences.");
@@ -539,6 +553,11 @@ if (data.timing) {
   write("duration", "Movie rows " + t.start.movie_frame + " → " + t.end.movie_frame + " · " +
     t.movie_frames + " console frames · " + t.video_frames + " video intervals" + video + ".");
   let scope = "These marks assume the first visible picture of each event.";
+  if (t.clock_correction) {
+    const c = t.clock_correction;
+    scope += " The initial map gave " + c.nominal_frames + " console frames before " +
+      c.events + " clock adjustments between marks.";
+  }
   if (!t.frame_range) scope += " A missing prior observation or a repeated row prevents an event bracket.";
   else if (t.frame_range[0] !== t.frame_range[1]) {
     scope += " Unsampled rows allow " + t.frame_range.join("–") + " console frames on this alignment.";

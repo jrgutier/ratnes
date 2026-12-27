@@ -28,12 +28,33 @@ def sample_grid(data, channels):
     return b"".join(data[y * stride + 2 * channels:(y + 1) * stride:step] for y in range(2, HEIGHT, 4))
 
 
-def sample(rgb, mask, pixels=None):
+@lru_cache(maxsize=1)
+def masks():
+    return (int.from_bytes(b"\xff\0" * (WIDTH * HEIGHT // 2), "little"),
+            int.from_bytes(b"\xff\xff\0\0" * (WIDTH * HEIGHT // 4), "little"),
+            int.from_bytes(b"\x08\0\0\0" * (WIDTH * HEIGHT // 16), "little"))
+
+
+def area(light):
+    """Round the mean of each 4x4 block of bytes. No horizontal or vertical wrap."""
+    lo, mid, rounding = masks()
+    pairs = (light & lo) + ((light >> 8) & lo)
+    horizontal = ((pairs & mid) + ((pairs >> 16) & mid)).to_bytes(WIDTH * HEIGHT, "little")
+    total = rounding
+    for k in range(4):
+        rows = range(k * WIDTH, len(horizontal), 4 * WIDTH)
+        total += int.from_bytes(b"".join(horizontal[i:i + WIDTH] for i in rows), "little")
+    return (total >> 4).to_bytes(WIDTH * HEIGHT // 4, "little")[::4]
+
+
+def sample(rgb, mask, pixels=None, smooth=False):
     # Integer weights (1/4, 1/2, 1/4) ensure no carry into adjacent pixels.
     size = WIDTH * HEIGHT // 16
-    red, green, blue = (sample_grid(rgb[c:], 3) for c in range(3))
-    value = (packed(red, _QUARTER) + packed(green, _LOW) + packed(blue, _QUARTER)) & mask
-    grid = value.to_bytes(size, "little")
+    red, green, blue = (rgb[c::3] if smooth else sample_grid(rgb[c:], 3) for c in range(3))
+    value = packed(red, _QUARTER) + packed(green, _LOW) + packed(blue, _QUARTER)
+    if smooth:
+        value = int.from_bytes(area(value), "little")
+    grid = (value & mask).to_bytes(size, "little")
     # Level offsets between palettes (especially blue skies) can exceed
     # the cost of a timing slip. Center for retrieval only, before scoring
     # the candidate again in the original RGB coordinates.
@@ -83,17 +104,24 @@ def modes(votes, limit=3):
 
 
 class Index:
-    def __init__(self, reference, view, progress=0):
-        visible = sample_grid(view.mask, 1)
+    def __init__(self, reference, view, progress=0, smooth=False):
+        self.smooth = smooth
+        if smooth:
+            # Require every pixel in a cell to be visible. Masked HUD
+            # values must not leak into a neighbouring sample.
+            averages = area(int.from_bytes(view.mask, "little") * 255)
+            visible = bytes(v == 255 for v in averages)
+        else:
+            visible = sample_grid(view.mask, 1)
         self.mask = int.from_bytes(visible, "little") * 255
         self.pixels = sum(visible)
         if not self.pixels:
-            raise ValueError("scan alignment needs a visible 4x4 cell center")
+            raise ValueError("scan alignment needs a visible 4x4 cell")
         self.frames = []
         self.postings = defaultdict(list)
         prev = None
         for i in range(len(reference.index)):
-            grid = sample(reference.picture(i), self.mask, self.pixels)
+            grid = self.grid(reference.picture(i))
             if grid != prev:
                 for tag in tags(grid):
                     if len(self.postings[tag]) <= 192:
@@ -103,6 +131,9 @@ class Index:
             self.frames.append(low)
             if progress and (i + 1) % progress == 0:
                 print(f"sentar indexed {i+1}/{len(reference.index)} reference pictures", file=sys.stderr)
+
+    def grid(self, rgb):
+        return sample(rgb, self.mask, self.pixels, self.smooth)
 
     def vote(self, grid, step, votes):
         """Look up a few plausible rows without comparing every pair of pictures."""
@@ -124,7 +155,7 @@ class Index:
         for start in range(0, len(steps), BLOCK):
             votes = Counter()
             for i in range(start, min(start + BLOCK, len(steps)), STRIDE):
-                self.vote(sample(capture.picture(i), self.mask, self.pixels), steps[i], votes)
+                self.vote(self.grid(capture.picture(i)), steps[i], votes)
             blocks.append(modes(votes))
         # Carry the last offset across empty blocks, in both directions.
         nearby = [list(offsets) for offsets in blocks]
@@ -149,7 +180,7 @@ class Index:
         previous = {}
         links = []
         for i, step in enumerate(steps):
-            grid = sample(capture.picture(i), self.mask, self.pixels)
+            grid = self.grid(capture.picture(i))
             high = packed(grid, _HIGH)
             advance = step - steps[i - 1] if i else 0
             costs = {}

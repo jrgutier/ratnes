@@ -31,6 +31,8 @@ def stage_inputs(options, stream):
         if not size:
             raise ValueError(f"empty {name}")
         attachments[name] = dict(size=size, sha256=digest.hexdigest())
+    if getattr(options, "mapping", None):
+        stream.write(options.map_table)
     return attachments
 
 
@@ -58,10 +60,15 @@ def receive_inputs(options, stream, folder):
         if digest.hexdigest() != info["sha256"]:
             raise ValueError(f"{name} changed during transfer")
         setattr(options, name, str(path))
+    if getattr(options, "mapping", None):
+        options.map_table = stream.read(options.mapping["table_bytes"])
+        if hashlib.sha256(options.map_table).hexdigest() != options.mapping["table_sha256"]:
+            raise ValueError("picture mapping changed during transfer")
 
 
 def remote(capture, options, attachments):
     args = vars(options).copy()
+    args.pop("map_table", None)
     for key in ("output", "report", "video"):
         del args[key]
     args["attachments"] = attachments

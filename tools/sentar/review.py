@@ -47,6 +47,7 @@ def highlights(report, options, solution, groups):
     selected = [n - options.skip for n in (options.time or ())]
     if selected and selected[-1] >= total:
         selected = []
+    selected.extend(event["video_frame"] - options.skip for event in report["search"].get("clock_edits", ())[:12])
     directions = report.get("direction_audit", {})
     rows = [e["movie_frame"] for e in directions.get("edits", ())]
     rows.extend(report["start_frame"] + i for i, (previous, pad) in
@@ -112,6 +113,10 @@ def page(report, gallery):
         model["counter_start"] = report["counter_start"]
     if "resumed" in report["search"]:
         model["overlap"] = {key: report["search"][key] for key in ("resumed", "revised")}
+    if report["search"].get("clock_edits"):
+        model["clock_edits"] = report["search"]["clock_edits"]
+    if "mapping" in report:
+        model["mapping"] = report["mapping"]
     if "synchronization" in report:
         sync = report["synchronization"]
         model.update(anchor=sync["anchor_movie_frame"], start=sync["alternatives"][0])

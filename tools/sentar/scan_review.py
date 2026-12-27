@@ -36,6 +36,7 @@ def page(report, view, capture, reference):
         images = panels(view, capture.picture(frame - start), reference.picture(j), report["shift"])
         samples.append(dict(row=row, images=images))
     model = dict(first=start, count=len(rows), compare=comparison, samples=samples, totals=report.get("summary"),
+                 pace=report.get("pace"),
                  segments=[{k: v for k, v in s.items() if k != "blocks"} for s in spans],
                  reference=ref["video_sha256" if comparison else "tas_sha256"], settings=report["settings"])
     template = Path(__file__).with_name("scan.html").read_text(encoding="utf-8")

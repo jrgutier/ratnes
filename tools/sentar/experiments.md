@@ -10,6 +10,7 @@ clips. They give no estimate of accuracy on arbitrary runs or real cameras.
 | --- | --- |
 | [Test cartridge](#when-the-buttons-are-visible) | 12/12 bytes recovered uniquely from noisy H.264 |
 | [Long noisy recording](#five-minutes-of-noisy-input-recovery) | 18,000/18,000 controller bytes recovered and checked independently |
+| [Missing and duplicated pictures](#drop-and-repeat-pictures-then-replace-all-timestamps) | 18,001/18,001 assigned to the correct row, six wrong pad bytes on missing pictures |
 | [Scanning a TAS](#scanning-a-full-movie-and-locating-edits) | Aligned all 6,056 pictures of a known reference and found both edits in a 30 Hz cut |
 | [Withholding that TAS](#withhold-the-tas-and-recover-a-long-prefix) | 2,646 raw pictures reproduced from H.264. A clean run inferred five extra Left+Right rows |
 | [Opening from power-on](#from-power-on) | 270/270 pictures restored, 245/270 pad bytes |
@@ -155,6 +156,85 @@ d = Path(os.environ["TMPDIR"])
 pads = inspect_movie(str(d / "five-min.rnm")).pads
 assert bytes(p[0] for p in pads[7:]) == (d / "buttons.keys").read_bytes()
 print(len(pads) - 7, "matching pad bytes")
+PY
+```
+
+### Drop and repeat pictures, then replace all timestamps
+
+Now edit the compressed five-minute test above. In each group of 137
+pictures repeat number 17 once and remove number 83. Encode the result
+again at a steady 60 fps. The output contains **18,001 pictures**.
+The tracker receives only this new file and the cartridge, with the
+same initial wait, pad set and error bound. We allow drift from the
+nominal NTSC clock and ask it to check each one-row change of button
+timing against the final replay.
+
+```sh
+set -eo pipefail
+ffmpeg -nostdin -v error -i "$TMPDIR/five-min.mp4" -f rawvideo -pix_fmt yuv420p pipe:1 |
+python3 -B -c '
+import sys
+for n in range(18000):
+    data = sys.stdin.buffer.read(512*480*3//2)
+    assert len(data) == 512*480*3//2
+    if n % 137 != 83:
+        sys.stdout.buffer.write(data)
+    if n % 137 == 17:
+        sys.stdout.buffer.write(data)
+assert not sys.stdin.buffer.read(1)
+' | ffmpeg -nostdin -v error -f rawvideo -s 512x480 -pix_fmt yuv420p -r 60 -i pipe:0 \
+  -c:v libx264 -crf 24 -threads 3 "$TMPDIR/retimed.mp4"
+ffprobe -v error -show_entries stream=nb_frames,r_frame_rate "$TMPDIR/retimed.mp4"
+python3 -B tools/sentar --builder --send-rom "$TMPDIR/buttons.nes" "$TMPDIR/retimed.mp4" \
+    --start 7 --track 30 --jitter 36 --pads all --rewind 16 --max-trials 210000 \
+    --keep-prefix --progress 1000 --audit-edges 1 --time 1000 17000 \
+    --review "$TMPDIR/retimed.html" -o "$TMPDIR/retimed.rnm"
+```
+
+| Check | Result |
+| --- | ---: |
+| Observations assigned to the correct movie row | 18,001 / 18,001 |
+| Distinct observed rows with the original pad byte | 17,869 / 17,869 |
+| Expected repeats and gaps | 132 repeats, 131 missing rows |
+| All input rows with the original pad byte | 17,994 / 18,000 |
+| Decoded pictures identical to the replay | 0 / 18,001 |
+
+The tracker tried 60,109 steps, including alternate clocks. It made 292
+clock adjustments spanning 293 rows. One repeat coincided with a gap
+predicted by the timestamps. The video marks 1,000 and 17,000 spanned
+16,000 video intervals and 16,001 console frames. Direct rounding of
+the recording clock to the NTSC rate would give 16,026 console frames.
+
+All six pad differences occurred on missing pictures. They involved
+20 button bits. Each of these changes could be moved onto its original
+row **in isolation** with no effect on any observed picture. Of the
+894 edges tested in total, 25 could move one row if we checked only
+recorded times. None could move if we included the unseen pictures.
+The test cartridge has a visible clock sprite and responds to every
+button. A game with pauses or hidden state can be much more ambiguous.
+
+```sh
+python3 -B - <<'PY'
+from pathlib import Path
+from tools.video.movie_util import PAD_ORDER, inspect_movie
+import json, os
+d = Path(os.environ["TMPDIR"])
+source = (d / "buttons.keys").read_bytes()
+expected = [i for i in range(len(source)) if i % 137 != 83 for _ in range(1 + (i % 137 == 17))]
+r = json.loads((d / "retimed.json").read_bytes())
+assert [p["movie_frame"] - 7 for p in r["pictures"]] == expected
+inferred = inspect_movie(str(d / "retimed.rnm")).pads[7:]
+assert len(inferred) == len(source)
+assert all(inferred[i][0] == source[i] for i in expected)
+wrong = [i for i, (pad, _) in enumerate(inferred) if pad != source[i]]
+assert wrong == [2960, 3097, 4193, 8440, 8988, 12687]
+events = r["edge_audit"]["events"]
+for i in wrong:
+    for k, button in enumerate(PAD_ORDER):
+        if (inferred[i][0] ^ source[i]) & (128 >> k):
+            assert any(e["button"] == button and e["movie_frame"] == i + 8
+                       and i + 7 in e["sampled_matches"] for e in events)
+print(len(expected), "positions checked,", len(source) - len(wrong), "original pad bytes")
 PY
 ```
 

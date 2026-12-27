@@ -12,6 +12,7 @@ from .align import BAND, Index, nominal_steps, refine_path, steady_path
 from .capture import Capture, decode, digest
 from .cli import check_paths, check_recording, recording_options
 from .evidence import inspect_path, registration, segments
+from . import pace
 from .reference import playback
 from .vision import View
 
@@ -34,6 +35,10 @@ def arguments(argv, comparison=False):
     parser.add_argument("-o", "--output", required=True, type=Path, help="new JSON report")
     parser.add_argument("--steady", type=int, metavar="N",
                         help="assume one uninterrupted clock offset and allow ±N reference rows")
+    parser.add_argument("--speed", type=pace.speed, metavar="RATIO|auto",
+                        help="reference time per second of video, e.g. 1/2 for a slow replay")
+    parser.add_argument("--smooth", action="store_true",
+                        help="average 4x4 cells for scene retrieval on noisy or dithered screens")
     parser.add_argument("--motion-window", type=int, default=1, metavar="N",
                         help="measure movement over N pictures to accommodate repeated frames")
     parser.add_argument("--min-run", type=int, default=90, help="minimum consecutive video pictures")
@@ -122,7 +127,16 @@ def scan(capture, reference, info, view, options):
         steps, info["average_fps"] = comparison_steps(capture, reference)
     if any(b < a for a, b in zip(steps, steps[1:])):
         raise ValueError("backwards timestamps, specify --fps")
-    path = Index(reference, view, options.progress).path(capture, steps, options.progress)
+    index = Index(reference, view, options.progress, getattr(options, "smooth", False))
+    rate = None
+    if getattr(options, "speed", None) is not None:
+        positions = steps
+        if "pads" in info:
+            positions = capture.timing(info["region"])
+        elif info["average_fps"] is not None:
+            positions = [t * info["average_fps"] for t, _, _ in capture.index]
+        steps, rate = pace.adjust(index, capture, positions, options.speed)
+    path = index.path(capture, steps, options.progress)
     clock, band = None, BAND
     if getattr(options, "steady", None) is not None:
         path, clock = steady_path(path, steps, len(reference.index))
@@ -136,13 +150,16 @@ def scan(capture, reference, info, view, options):
                 ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan", "scale_filter",
                  "ignore", "shift", "min_run", "min_motion", "min_motion_score", "max_mae",
                  "max_conflict", "challenge")}
-    settings.update(steady=getattr(options, "steady", None), motion_window=getattr(options, "motion_window", 1))
+    settings.update(steady=getattr(options, "steady", None), motion_window=getattr(options, "motion_window", 1),
+                    smooth=getattr(options, "smooth", False), speed=getattr(options, "speed", None))
     result = dict(tool="sentar", version=1, mode="scan", status="review" if spans else "no_segment",
                   video_sha256=options.video_sha256, capture_sha256=capture.signature.hexdigest(),
                   reference={k: v for k, v in info.items() if k != "pads"}, settings=settings,
                   clock=clock, shift=list(shift), compared_pixels=view.pixels, picture_count=len(rows),
                   segments=spans, pictures=rows,
                   scope="Proposed visual alignment only. All pads are from the supplied reference.")
+    if rate is not None:
+        result["pace"] = rate
     for span in spans:
         for side in ("start", "end"):
             span["video_time_" + side] = capture.time(span["video_" + side] - options.skip)
@@ -197,6 +214,12 @@ def describe_scan(result, output):
     compare = result["mode"] == "compare"
     key, name = ("reference", "reference") if compare else ("movie", "TAS")
     totals = result["summary"]
+    if "pace" in result:
+        rate = result["pace"]
+        if rate["status"] == "inconclusive":
+            print("Insufficient evidence for one speed. Scanned at the nominal rate.")
+        else:
+            print(f"Using {rate['speed']:.6g}× reference playback speed ({rate['status']}).")
     print(f"{count} {'span' if count == 1 else 'spans'} covering "
           f"{totals['pictures']}/{result['picture_count']} pictures for review in {output}")
     if "hold" in totals:

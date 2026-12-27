@@ -375,14 +375,18 @@ class Matcher:
         return pixels, high, features
 
     def compare(self, step, video):
-        if not self.groups[step]:
+        return self.measure(self.groups[step], video)
+
+    def measure(self, indices, video):
+        """Key the score by observation indices. A clock repair can move them."""
+        if not indices:
             return 0
-        key = (step, video)
+        key = (tuple(indices), video)
         if key in self.cache:
             return self.cache[key]
         pixels, high, features = self.prepare(self.renderer.rgb(video))
         total = 0
-        for index in self.groups[step]:
+        for index in indices:
             score, _ = self.observe(index).compare(pixels, high, self.tolerance, features)
             if score is None:
                 total = None

@@ -10,9 +10,10 @@ import tempfile
 from . import cli
 from .calibrate import Registered
 from .capture import Capture, decode, digest
+from .clock_audit import Audit, describe as describe_clock
 from .reference import playback
 from .record import SETTINGS, fingerprint, integers, pack, positions, validate
-from .replay import input_row, summary
+from .replay import input_row, progress, summary
 from .review import Gallery, page
 from .timing import describe, measure, source_times
 from .vision import Matcher
@@ -89,6 +90,7 @@ def remeasure(source, reference, info, data, opts, review):
             gallery.consider(index, video, measurements)
         t = source.index[index][0]
         pictures.append(dict(video_frame=frame, movie_frame=row, seconds=t if t >= 0 else None, **measurements))
+        progress(opts, "remeasured", index + 1, opts.frames)
     if fingerprint(pictures) != data["measurements_sha256"]:
         raise ValueError("video measurements or picture positions differ from the record")
     pads = info["pads"]
@@ -98,6 +100,12 @@ def remeasure(source, reference, info, data, opts, review):
                   movie_sha256=data["movie_sha256"], start_frame=data["start_frame"],
                   picture_count=len(pictures), history_scope="candidate", settings=data["settings"],
                   summary=summary(pictures, inputs, matcher.view.lines), search={}, pictures=pictures, inputs=inputs)
+    if opts.audit_clock:
+        audit = Audit(matcher, [p["movie_frame"] for p in pictures], opts.audit_clock)
+        for row in range(data["start_frame"], data["movie_frames"]):
+            audit.consider(row, reference.picture(row))
+            progress(opts, "tested alignment of", row - data["start_frame"] + 1, len(pads))
+        report["clock_audit"] = audit.report(opts.skip)
     if marks:
         report["timing"] = measure(report, *data["marks"])
         if not opts.raw:
@@ -132,6 +140,10 @@ def verify_main(argv):
     parser.add_argument("--record", type=Path, help="report or compact check (default .json beside the movie)")
     parser.add_argument("-o", "--output", type=Path, help="write a new compact check after successful verification")
     parser.add_argument("--review", type=Path, help="recreate an offline visual comparison")
+    parser.add_argument("--audit-clock", type=int, default=0, metavar="N",
+                        help="check all ordered placements within N rows under recorded image limits (1..16)")
+    parser.add_argument("--time", type=int, nargs=2, metavar=("FIRST", "LAST"),
+                        help="replace any marks with two source picture numbers")
     parser.add_argument("--builder", action="store_true", help="replay on the builder, measure video here")
     parser.add_argument("--send-rom", action="store_true", help="use a local ROM with the builder")
     parser.add_argument("--send-movie", dest="send_candidate", action="store_true", help="use a local RNM with the builder")
@@ -144,7 +156,17 @@ def verify_main(argv):
     cli.check_paths(parser, options, [options.output] if options.output else [])
     data = read(options.record or Path(options.candidate).with_suffix(".json"))
     opts = parameters(parser, options, data)
+    opts.progress = options.progress
+    data.pop("clock_audit", None)
+    opts.audit_clock = options.audit_clock
+    cli.check_clock(parser, opts)
+    if options.time:
+        data["marks"] = options.time
+        validate(data)
     report, gallery = check(options, data, opts)
+    if "clock_audit" in report:
+        data["clock_audit"] = report["clock_audit"]
+        print(describe_clock(report["clock_audit"]))
     if options.review:
         with options.review.open("x", encoding="utf-8") as out:
             out.write(page(report, gallery))

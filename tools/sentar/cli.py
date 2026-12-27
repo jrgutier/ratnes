@@ -141,6 +141,8 @@ def arguments():
                         help="seek one reset in N pictures of a --display movie-row counter")
     timing.add_argument("--map", dest="mapping", action="append", metavar="REPORT.json",
                         help="reuse picture positions from this video, repeat for successive extractions")
+    search.add_argument("--preroll", type=int, default=0, metavar="N",
+                        help="also check N preceding one-to-one pictures with --map and --candidate")
     timing.add_argument("--lead", type=int, default=0, help="unobserved input rows before the first picture")
     displays = search.add_mutually_exclusive_group()
     displays.add_argument("--display", metavar="PROFILE.json",
@@ -160,20 +162,26 @@ def arguments():
                         help="compare color, nearby edges or brightness (luma)")
     search.add_argument("--lookahead", type=int, default=2, help="future held-input frames for ranking")
     search.add_argument("--jitter", type=int, default=0, help="allow up to N frames of accumulated drift")
+    audit_options(search)
+    bounded_options(search)
+    return parser
+
+
+def audit_options(search):
     search.add_argument("--refine", type=int, default=0, metavar="N",
                         help="try up to N single-input corrections with full suffix replay, then audit")
     search.add_argument("--audit", action="store_true",
                         help="check which individual input changes preserve sampled replay pictures")
     search.add_argument("--audit-edges", type=int, default=0, metavar="N",
                         help="shift each press and release up to N rows and test the replay")
+    search.add_argument("--audit-clock", type=int, default=0, metavar="N",
+                        help="find ordered placements within N movie rows under hard image limits (1..16)")
     search.add_argument("--audit-opposites", action="store_true",
                         help="try removing opposing directions jointly and write .reduced.rnm on improvement")
     search.add_argument("--trim-holds", type=int, default=0, metavar="N",
                         help="try releasing constant inputs lasting at least N rows without changing any raw picture")
     search.add_argument("--rest-pads", type=pads, default=".", metavar="PADS",
                         help="preferred player one inputs for --trim-holds, in order (default neutral)")
-    bounded_options(search)
-    return parser
 
 
 def bounded_options(search):
@@ -273,9 +281,9 @@ def validate(parser, opts):
     check_opening(parser, opts)
     if opts.send_candidate and not (opts.builder and opts.candidate):
         parser.error("--send-candidate requires --builder and a candidate file")
-    if opts.candidate and (opts.exhaustive is not None or opts.backtrack is not None or opts.track is not None or
-                           opts.jitter or opts.find_start):
-        parser.error("--candidate checks one movie at a fixed start and timing, optionally with --refine or --audit")
+    if opts.candidate and (opts.exhaustive is not None or opts.backtrack is not None or opts.rescue or
+                           opts.jitter or opts.find_start or opts.keep_prefix):
+        parser.error("--candidate checks one movie at a fixed start and timing, optionally with a --track limit")
     for name in ("start", "find_start", "lead", "lookahead", "jitter", "refine", "audit_edges"):
         if (getattr(opts, name) or 0) < 0:
             parser.error(f"--{name.replace('_', '-')} must be nonnegative")
@@ -316,7 +324,16 @@ def validate(parser, opts):
     check_paths(parser, opts, paths)
 
 
+def check_clock(parser, opts):
+    if not 0 <= opts.audit_clock <= 16 or (opts.audit_clock and all(
+            limit is None for limit in (opts.track, opts.backtrack, opts.exhaustive))):
+        parser.error("--audit-clock needs 1..16 with --track, --backtrack or --exhaustive")
+
+
 def check_mode(parser, opts):
+    check_clock(parser, opts)
+    if opts.preroll < 0 or (opts.preroll and not (opts.mapping and opts.candidate)):
+        parser.error("--preroll needs a positive count with --map and --candidate")
     if opts.trim_holds < 0 or (opts.trim_holds and opts.track is None and not opts.candidate):
         parser.error("--trim-holds needs a positive duration with --track or --candidate")
     if opts.trim_holds and opts.refine:
@@ -482,6 +499,9 @@ def print_replay(options, report):
     if report["search"].get("clock_edits"):
         edits = report["search"]["clock_edits"]
         print(f"Adjusted the observation clock {len(edits)} times, final offset {edits[-1]['drift']:+d} rows.")
+    if "clock_audit" in report:
+        from .clock_audit import describe as describe_clock
+        print(describe_clock(report["clock_audit"]))
     if "same_raw" in report.get("mapping", {}):
         match = "matched" if report["mapping"]["same_raw"] else "differed from"
         print(f"The raw replay {match} the picture chain in the timing report.")
@@ -493,10 +513,21 @@ def print_replay(options, report):
     if "display_check" in report:
         check = report["display_check"]
         print(f"Matched the masked controller display on {check['equal']}/{check['readable']} readable pictures.")
+        if "counter" in check:
+            show_counter(check["counter"])
     if "edge_audit" in report:
         audit = report["edge_audit"]
         print(f"{audit['alternatives']}/{audit['tested']} tested button events can move within "
               f"±{audit['radius']} rows without changing sampled console pictures.")
+
+
+def show_counter(counter):
+    print(f"Display counter offset {counter['modal_offset']:+d} on "
+          f"{counter['aligned']}/{counter['readable']} readable pictures.")
+    audit = counter.get("audit")
+    if audit:
+        together = "All readings fit together." if audit["jointly_possible"] else "No alignment fits them all."
+        print(f"{audit['included']} readings fit individually in the clock audit. {together}")
 
 
 def report_scope(report):

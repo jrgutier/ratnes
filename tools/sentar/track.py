@@ -21,6 +21,7 @@ class Track(Backtrack):
         self.width = limit - int(self.cache_prefix)
         self.checkpoints = OrderedDict()
         self.pads = []
+        self.miss = None
         self.last_video = None
         self.drift_steps = 0
         self.slips = 0
@@ -371,7 +372,7 @@ class Track(Backtrack):
                     if a != b:
                         break
                     shared += 1
-            reached = self.evaluate(i, pads, target, shared, cache, verified)
+            reached = self.test_move(i, pads, target, shared, cache, verified)
             if self.failure:
                 return None
             if reached > best:
@@ -380,6 +381,25 @@ class Track(Backtrack):
                 if reached == target:
                     break
         return chosen
+
+    def test_move(self, i, pads, target, shared, cache, verified):
+        """Remember short failures only on the unchanged part of this repair's clock."""
+        if not self.cache_prefix or not self.options.rescue:
+            return self.evaluate(i, pads, target, shared, cache, verified)
+        # During follow(), the checkpoints are fixed until a repair is
+        # accepted. An alternative clock may have reassigned observations
+        # from 'verified' onwards. Do not use or remember those failures.
+        size = min(verified - i, target - i, len(pads), 8)
+        for k in range(1, size + 1):
+            if (i, tuple(pads[:k])) in self.dead:
+                self.stats["rejected_prefixes"] = self.stats.get("rejected_prefixes", 0) + 1
+                return i + k - 1
+        reached = self.evaluate(i, pads, target, shared, cache, verified)
+        if not self.failure and reached < i + size:
+            self.dead[i, tuple(pads[:reached - i + 1])] = True
+            if len(self.dead) > 4096:
+                self.dead.popitem(last=False)
+        return reached
 
     def held(self):
         pad = self.pads[-1] if self.pads else getattr(self.options, "initial_hold", self.options.previous_pad)
@@ -400,6 +420,7 @@ class Track(Backtrack):
         return 0 if 0 in self.allowed else self.options.pads[0]
 
     def accept(self, pad, video):
+        self.dead.clear()
         self.last_video = video
         i = len(self.pads)
         chain = extend(self.checkpoints[i][1], video)
@@ -469,6 +490,8 @@ class Track(Backtrack):
 
     def follow(self, i):
         """A resumed guess and the usual hold must start at the same checkpoint."""
+        self.dead.clear()
+        self.miss = None
         held = self.held()
         if i < len(self.seed) and self.seed[i] != held:
             video = self.try_step(i, self.seed[i])
@@ -484,6 +507,7 @@ class Track(Backtrack):
         if self.matcher.compare(i, video) is not None:
             self.accept(held, video)
             return True
+        self.miss = held, video
         if self.options.jitter:
             from .retime import adjust
             if adjust(self, i, held, video):

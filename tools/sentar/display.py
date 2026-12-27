@@ -256,6 +256,7 @@ def held_out(report, capture, config):
     tested = sum(parse_pad_str(k) for k in config["buttons"])
     pairs = []
     offsets = Counter()
+    readings = {}
     for i, picture in enumerate(report["pictures"]):
         pixels = capture.picture(i)
         frame = picture["movie_frame"]
@@ -264,6 +265,8 @@ def held_out(report, capture, config):
             if sample is None:
                 continue
             offsets[sample - frame] += 1
+            if "clock_audit" in report:
+                readings[picture["video_frame"]] = sample
         pad = buttons(pixels, config)
         if pad is None:
             continue
@@ -276,4 +279,7 @@ def held_out(report, capture, config):
     if offsets:
         offset, count = offsets.most_common(1)[0]
         result["counter"] = dict(modal_offset=offset, aligned=count, readable=sum(offsets.values()))
+        if readings:
+            from .clock_audit import check_counter
+            result["counter"]["audit"] = check_counter(report["clock_audit"], report["pictures"], readings, offset)
     return result

@@ -72,6 +72,11 @@ def measure(report, start, end):
         result.update(frame_range=[lo, hi], seconds_range=[float(lo / rate), float(hi / rate)])
     result["scope"] = ("Assumes the marked pictures are the first to show each event. "
                        "The range covers unsampled rows on this alignment only.")
+    if "clock_audit" in report:
+        from .clock_audit import timing
+        result["clock_audit"] = timing(report["clock_audit"], pictures, start - first, end - first)
+        result["scope"] = ("Assumes the marked pictures are the first to show each event. "
+                           "Clock alternatives keep this movie and the image limits fixed.")
     edits = report.get("search", {}).get("clock_edits")
     if edits:
         between = [e["shift"] for e in edits if start < e["video_frame"] <= end]
@@ -132,6 +137,18 @@ def describe(result):
         clock = result["clock_correction"]
         lines.append(f"{clock['events']} clock adjustments between marks. "
                      f"Net {clock['net']:+d} rows relative to the original {clock['nominal_frames']} intervals.")
+    if "clock_audit" in result:
+        audit = result["clock_audit"]
+        low, high = audit["mapped_range"]
+        span = str(low) if low == high else f"{low}–{high}"
+        lines.append(f"All ordered placements within ±{audit['radius']} rows give {span} frames "
+                     "between the sampled pictures on this movie.")
+        if audit["frame_range"]:
+            lower, upper = audit["frame_range"]
+            duration = str(lower) if lower == upper else f"{lower}–{upper}"
+            lines.append(f"Including gaps, the events are {duration} console frames apart on this test.")
+        else:
+            lines.append("Some placements lack a distinct predecessor for a mark. No joint onset bracket.")
     if result["frame_range"]:
         lo, hi = result["frame_range"]
         if lo != hi:

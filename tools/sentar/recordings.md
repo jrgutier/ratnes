@@ -248,6 +248,36 @@ reconstruct on this particular encode. Test other videos independently.
 The preset excludes opposing directions. It cannot settle whether the
 player ever pressed them.
 
+### Can another alignment change the time?
+
+We checked the same blind movie again with 12 preceding pictures so
+the first timed observation has a predecessor. Assume one picture per
+row for the 12 added pictures. Then [test all ordered placements](README.md#test-alternative-alignments)
+within two rows on **both** sides of the initial assignments. The image
+limits are identical. The counter is still hidden during comparison.
+
+```sh
+ex=tools/sentar/examples
+python3 tools/sentar "$combo" "$src/4 57.mp4" --preset smb-combo \
+    --map "$ex/kryisu-hidden.json" --candidate "$ex/kryisu-hidden.rnm" \
+    --preroll 12 --track 38 --audit-clock 2 --check-display "$profile" \
+    --time 664 18542 -o "$out/clock.rnm" --review "$out/clock.html"
+cmp "$ex/kryisu-hidden.rnm" "$out/clock.rnm"
+```
+
+Of **18,866** pictures, **4,139** could move on at least one complete
+alignment. Pictures 664 and 18,542 each had exactly one possible row.
+Their immediate predecessors also stayed fixed. Both elapsed-time bounds
+were 17,908 frames, even allowing gaps. This is a timing result for the
+chosen marks, movie, error limits and radius.
+
+The counter agreed directly on 18,707 pictures. A further 158 readings
+were individually possible on some alignment. At picture 1,256, while
+entering a pipe, the display read 1,195 and only movie row 1,196 fit.
+So **no single alignment** in this test simultaneously matches every
+counter reading. The counter provides an independent check of a blind
+search but can itself contain errors.
+
 ### How many inputs can change without changing a picture?
 
 Take the completed blind reconstruction and [challenge its long

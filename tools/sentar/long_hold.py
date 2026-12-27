@@ -285,3 +285,42 @@ def transient_release(track, end, latest):
                     if pad != base:
                         yield i, [pad] * duration + [base] * (end + 1 - i - duration)
         break
+
+
+def coast_into_turn(track, end):
+    """A short reversal can begin with a coast and end with a return to the original chord."""
+    path = [*track.pads, track.held()]
+    first = max(next(iter(track.checkpoints)), end - 48)
+    for axis in AXES:
+        for pivot in range(end - 3, first, -1):
+            original = path[pivot-1]
+            back = path[pivot]
+            direction = original & axis
+            if not direction or not back & axis or (original ^ back) != axis:
+                continue
+            rest = original & ~axis
+            if rest not in track.allowed:
+                continue
+            stop = pivot
+            while stop <= end and path[stop] == back:
+                stop += 1
+            if stop > end or stop - pivot < 3 or path[stop] & axis != direction:
+                continue
+            # A stray extra button at the end may have been an attempt to
+            # explain a delayed consequence of the turn. Try both endings.
+            tails = [path[stop:]]
+            if all(v & axis == direction for v in path[stop:]) and path[stop] != original:
+                tails.append([original] * (end + 1 - stop))
+            for delta in (0, 1, -1, 2, -2, 3, -3):
+                turn = pivot + delta
+                if turn > stop:
+                    continue
+                for coast in range(1, 9):
+                    start = turn - coast
+                    if start < first or path[start:pivot] != [original] * max(0, pivot - start):
+                        break
+                    if start > pivot:
+                        continue
+                    for tail in tails:
+                        yield start, [rest] * coast + [back] * (stop - turn) + tail
+            break

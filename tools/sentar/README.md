@@ -29,6 +29,7 @@ power-on state, palette, camera or a search that discarded the right branch.
 | A menu script and no gameplay inputs | Add `--fit-menu 24` to `--track` with `--boot` or `--prefix` | Estimate the initial hold, fit the menu timing and track the game |
 | Two videos with the same start or finish cue | `python3 tools/sentar splits ref.mp4 other.mp4 --mark 664,204,22,30,12 -o marks.json` | Matching transition and other plausible times, without a ROM |
 | Two visible events in a replay report | `python3 tools/sentar time recovered.json 664 18542` | Elapsed console frames, video time and the effect of gaps |
+| Uncertain frame alignment near a timing cue | [`--audit-clock 2`](#test-alternative-alignments) | Other possible movie rows for each picture and bounds for the two marks |
 | A readable controller display | Add `--display profile.json` | A movie based on the display with gaps identified |
 | A test of blind recovery | Add `--check-display profile.json` | Agreement and button timing against a display hidden during search |
 | Long stretches where a button seems stuck down | [`--trim-holds 96 --rest-pads .,RB`](#test-long-button-holds) | A second input history that produces exactly the same raw pictures |
@@ -378,6 +379,45 @@ is no such bracket. This range only accounts for missing observations.
 A wrong alignment, replay divergence or different timing rule can move
 either event. Inspect the images and check the category's rules.
 
+### Test alternative alignments
+
+The tracker returns one clock. A stationary frame can fit more than one
+row. With `--audit-clock N` (1–16), sentar checks every recorded picture
+against each movie row up to N positions earlier and later, including rows
+left unsampled by the search. It keeps only placements that can appear in a
+complete nondecreasing sequence. No source picture can be discarded. This
+audit allows repeats and gaps regardless of the original drift budget. It
+holds the movie, masks, registration and image limits fixed.
+
+```sh
+python3 tools/sentar game.nes video.mkv --track 20 --jitter 4 --audit-clock 2 \
+    --frames 600 --time 60 480 -o timed.rnm --review timed.html
+python3 tools/sentar verify game.nes video.mkv timed.rnm --audit-clock 4 \
+    --time 60 480 -o clock.json
+python3 tools/sentar time clock.json 101 340
+```
+
+The audit works with `--track`, `--backtrack` and `--exhaustive`. With
+`--candidate --track T`, the supplied movie must meet the hard limits.
+It is checked once on the supplied schedule and once more by replay.
+There is no attempt to repair failed rows. Use the same crop, masks and
+sampling as the extraction. To test the pictures just before a start,
+combine `--map`, `--candidate` and `--preroll N`. That adds N preceding
+video pictures and N preceding console rows to the comparison, paired
+one to one. It needs a map starting at its first sampled row.
+
+In the JSON, `clock_audit.alternatives` lists each movable picture and
+its possible movie rows. Any omitted picture is fixed in this test.
+Combining two individually valid choices can still be impossible.
+`timing.clock_audit.mapped_range` gives the shortest and longest intervals
+between the sampled marks over **complete** placements. The separate
+`frame_range` includes unsampled rows where each event might first
+have appeared. It is absent if any placement lacks a distinct preceding
+row at either mark. These ranges do not cover a different input history,
+a different definition of the event, or drift outside the tested radius.
+Rerun `verify --audit-clock` to recompute the test. A plain `verify` exports
+the basic verification record without any earlier audit results.
+
 ### Align the start
 
 The first selected picture is the **output of the first unknown input**. By default
@@ -639,6 +679,11 @@ timestamps and both sides of the transition before timing a run.
 ### Resume a partial search
 
 The simplest continuation uses a full tracking report from the same recording.
+When a hold fails and tracking stops, check `search.rejected`. The review
+shows the source, rejected hold and difference in a separate panel.
+These measurements use no local shift and describe one failed prediction.
+The verified movie ends before it. This prediction can be absent when the
+budget ran out before a picture was tested.
 
 ```sh
 python3 tools/sentar game.nes capture.mkv --extend partial.json --resume 64 \

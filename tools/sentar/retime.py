@@ -285,7 +285,7 @@ def earlier_holds(track, end, latest):
 
 def at_first_slip(track, start, end):
     """On the original clock, revisit a pair of changes near the first bad prediction."""
-    from .long_hold import after_tap, two_edges
+    from .long_hold import after_tap, coast_into_turn, two_edges
     from .rescue import turns
     if start > end:
         return
@@ -295,7 +295,7 @@ def at_first_slip(track, start, end):
     guide = copy(track)
     guide.pads = track.pads[:start]
     guide.checkpoints = OrderedDict((i, p) for i, p in track.checkpoints.items() if i <= start)
-    for generate in (turns, two_edges, after_tap):
+    for generate in (turns, coast_into_turn, two_edges, after_tap):
         for i, moves in generate(guide, start):
             yield i, moves + [moves[-1]] * (end - start)
 

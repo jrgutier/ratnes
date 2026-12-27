@@ -86,6 +86,22 @@ def select(report, options):
     return rows
 
 
+def prepend(options, rows, start):
+    """Extend a fixed clock backwards one-to-one, including the picture before a cue."""
+    count = options.preroll
+    if count > min(options.skip, start):
+        raise ValueError("not enough preceding pictures or movie rows for --preroll")
+    options.skip -= count
+    options.frames += count
+    if isinstance(rows, dict):
+        rows["changes"][0] = [options.skip, start - count]
+        rows["start_frame"] -= count
+        rows["picture_count"] += count
+    else:
+        rows[:0] = range(start - count, start)
+    return start - count
+
+
 def prepare(options):
     """Keep the full report local. Transfer just the row numbers and provenance."""
     report, fingerprints = compose(options)
@@ -103,6 +119,10 @@ def prepare(options):
         length = len(report["inputs"]) if isinstance(report.get("inputs"), list) else None
     first = options.skip == pictures[0]["video_frame"]
     start = report["start_frame"] if first else a
+    if getattr(options, "preroll", 0):
+        if not first or start != a:
+            raise ValueError("--preroll requires the beginning of a map with no unsampled lead")
+        start = a = prepend(options, rows, start)
     if options.start is None:
         if start and not (options.candidate or options.prefix or options.boot):
             raise ValueError(f"--map begins at movie row {start}. Supply an opening or explicit --start {start}")
@@ -116,6 +136,8 @@ def prepare(options):
     options.mapping = dict(report_sha256=fingerprints, table_sha256=hashlib.sha256(table).hexdigest(),
                            table_bytes=len(table), steps=b - start + 1,
                            region=report.get("region"), rom_sha256=report.get("rom_sha256"))
+    if getattr(options, "preroll", 0):
+        options.mapping["preroll"] = options.preroll
     if len(fingerprints) == 1 and first and options.frames == len(pictures) and length == options.mapping["steps"]:
         options.mapping["source_chain"] = report.get("replay_chain_sha256")
 

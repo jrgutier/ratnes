@@ -96,19 +96,33 @@ class Gallery:
         for _, index, video, shift in sorted(selected.values(), key=lambda p: p[1]):
             images = panels(matcher.view, capture.picture(index), matcher.renderer.rgb(video), shift)
             data.append((index, images))
+        if matcher.rejected:
+            index, video = matcher.rejected
+            data.append((None, panels(matcher.view, capture.picture(index), matcher.renderer.rgb(video), (0, 0))))
         return data
 
 
-def page(report, gallery):
+def illustrations(report, gallery):
     samples = []
+    rejected = None
     for index, images in gallery:
+        if index is None:
+            rejected = dict(report["search"]["rejected"], images=images)
+            continue
         picture = report["pictures"][index]
         row = report["inputs"][picture["movie_frame"] - report["start_frame"]]
         samples.append(dict(picture=picture, row=row, images=images))
+    return samples, rejected
+
+
+def page(report, gallery):
+    samples, rejected = illustrations(report, gallery)
     fields = ("summary", "picture_count", "mode", "region", "history_scope", "movie_sha256")
     model = {key: report[key] for key in fields}
     if "timing" in report:
         model["timing"] = report["timing"]
+    if "clock_audit" in report:
+        model["clock_audit"] = {k: v for k, v in report["clock_audit"].items() if k != "alternatives"}
     if "edge_audit" in report:
         model["edges"] = report["edge_audit"]
     if "direction_audit" in report:
@@ -137,8 +151,12 @@ def page(report, gallery):
     model["metric"] = report["settings"].get("metric", "rgb")
     if report["mode"] in ("backtrack", "track"):
         model["tile_limit"] = report["settings"][report["mode"]]
+    elif report["settings"].get("track") is not None:
+        model["tile_limit"] = report["settings"]["track"]
     if report["status"] == "partial":
         model["requested"] = report["requested_pictures"]
+        if rejected:
+            model["rejected"] = rejected
     if "constraints" in report:
         model.update(constraints=report["constraints"], tolerance=report["settings"]["exhaustive"],
                      outliers=report["settings"]["outliers"], pad_count=len(report["pads"]))
@@ -147,6 +165,6 @@ def page(report, gallery):
         observations[picture["movie_frame"] - report["start_frame"]].append(picture["video_frame"])
     model.update(samples=samples, first=report["pictures"][0]["video_frame"],
                  input_count=len(report["inputs"]), inputs=report["inputs"], observations=observations,
-                 extra_samples=len(gallery) > 16)
+                 extra_samples=len(samples) > 16)
     template = Path(__file__).with_name("review.html").read_text(encoding="utf-8")
     return template.replace("__MODEL__", json.dumps(model, allow_nan=False).replace("<", "\\u003c"))

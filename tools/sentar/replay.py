@@ -5,6 +5,7 @@ from copy import copy
 import hashlib
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import zipfile
 import zlib
@@ -23,7 +24,12 @@ from .vision import Matcher, Renderer
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def replay(command, options, movie, capture, matcher, winner, start, gallery):
+def progress(options, stage, done, total):
+    if options.progress and done % options.progress == 0:
+        print(f"sentar {stage} {done}/{total} rows", file=sys.stderr, flush=True)
+
+
+def replay(command, options, movie, capture, matcher, winner, start, gallery, clock=None):
     pictures = []
     chain = b""
     position = -1
@@ -40,6 +46,9 @@ def replay(command, options, movie, capture, matcher, winner, start, gallery):
                 video = frame[0]
                 chain = extend(chain, video)
                 position += 1
+                if clock:
+                    clock.consider(position + start, video)
+                progress(options, "replayed", position + 1, len(winner.pads))
             for index in matcher.groups[step]:
                 score, metrics = matcher.inspect(index, video)
                 loss = loss + score if options.exhaustive is None else max(loss, score)
@@ -100,7 +109,14 @@ def constraints(winner, start):
 def finish(report, command, options, movie, capture, matcher, winner, gallery):
     start = report["start_frame"]
     append_inputs(movie, report["start_offset"]["idle"], winner.pads)
-    pictures = replay(command, options, movie, capture, matcher, winner, start, gallery)
+    clock = None
+    if options.audit_clock:
+        from .clock_audit import Audit
+        rows = [start + position for group, position in zip(matcher.groups, winner.alignment) for _ in group]
+        clock = Audit(matcher, rows, options.audit_clock)
+    pictures = replay(command, options, movie, capture, matcher, winner, start, gallery, clock)
+    if clock:
+        report["clock_audit"] = clock.report(options.skip)
     inputs = [input_row(start + i, pad, winner.possible[i], options.players)
               for i, pad in enumerate(winner.pads)]
     for row, previous in zip(inputs, getattr(options, "seed", ())):
@@ -193,7 +209,7 @@ def candidate_alphabet(pads, options):
         options.players = 2 if any(pad >> 8 for pad in pads) else 1
 
 
-def check_candidate(pipe, matcher, pads):
+def check_candidate(pipe, matcher, pads, options):
     """Score the supplied rows once, with exactly the same replay checks as a search."""
     if len(pads) != len(matcher.groups):
         raise ValueError("candidate length disagrees with the picture timestamps")
@@ -201,10 +217,38 @@ def check_candidate(pipe, matcher, pads):
     loss = 0
     for i, pad in enumerate(pads):
         video = pipe.play(pad)
-        loss += matcher.compare(i, video)
+        score = matcher.compare(i, video)
+        if score is None:
+            raise ValueError(f"candidate violates the image limit at comparison step {i}")
+        loss += score
         chain = extend(chain, video)
+        progress(options, "checked", i + 1, len(pads))
     return Solution(pads, list(range(len(pads))), [{pad} for pad in pads],
                     1, pipe.save(), chain, loss, 0, "candidate", None)
+
+
+def rejection(search, start, options):
+    """Keep one failed prediction separate from the verified prefix and its scores."""
+    if not search.miss:
+        return
+    pad, video = search.miss
+    matcher = search.matcher
+    step = search.stats["stopped_at_step"]
+    for index in matcher.groups[step]:
+        if matcher.measure([index], video) is not None:
+            continue
+        prediction = matcher.renderer.rgb(video)
+        observation = matcher.observe(index)
+        stats = matcher.view.metrics(prediction, observation.rgb, (0, 0))
+        if matcher.view.lines:
+            from .vision import absolute
+            delta = absolute(matcher.view.project(prediction), observation.center)
+            stats["over_limit_lines"] = matcher.view.lines.rows(delta)
+        search.stats["rejected"] = dict(movie_frame=start + step, video_frame=options.skip + index,
+                                        pad=format_input(pad, options.players), **stats)
+        if options.review:
+            matcher.rejected = index, video
+        break
 
 
 def infer(pipe, matcher, options, report, choices):
@@ -215,6 +259,8 @@ def infer(pipe, matcher, options, report, choices):
     frontier = search.run()
     report["search"] = search.stats
     if search.failure:
+        if options.track is not None:
+            rejection(search, report["start_frame"], options)
         search.stats["movie_frame"] = report["start_frame"] + search.stats["stopped_at_step"]
         search.stats["reason"] = search.failure
         report["status"] = search.failure
@@ -344,7 +390,7 @@ def solve_rom(capture, options):
                 if winner is None:
                     return report, None, None
             else:
-                winner = check_candidate(pipe, matcher, candidate)
+                winner = check_candidate(pipe, matcher, candidate, options)
                 report["search"] = dict(trials=0, candidate_steps=len(candidate))
             alternative = audit_inputs(pipe, initial, matcher, winner, options, report)
         gallery = None

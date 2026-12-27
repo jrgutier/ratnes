@@ -30,7 +30,10 @@ nav{margin:20px 0 12px;border-top:1px solid var(--line);padding-top:17px}
 button:hover{border-color:var(--accent)}
 button:disabled{opacity:.4;cursor:default}
 #controls{display:flex;align-items:center;gap:10px}
-#panels{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+#panels,#rejected-panels{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+#rejected{border-left:4px solid var(--gold);padding:10px 14px;margin:16px 0;background:#f9ebde}
+#rejected summary{font-weight:650;cursor:pointer}
+#rejected p{margin:8px 0}
 figcaption{margin-bottom:6px}
 .screen{position:relative;background:#192022}
 img{display:block;width:100%;image-rendering:pixelated;aspect-ratio:256 / 240}
@@ -99,6 +102,11 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
     <div><dt>Rows with alternatives</dt><dd id="ambiguous"></dd></div>
   </dl>
   <p id="clock" hidden></p>
+  <details id="rejected" hidden>
+    <summary id="stop-location"></summary>
+    <p id="stop-reason"></p>
+    <div id="rejected-panels"></div>
+  </details>
   <section id="interval" hidden>
     <div class="row">
       <h2>Marked interval &nbsp;<code id="elapsed"></code></h2>
@@ -217,6 +225,25 @@ write("start", "Video frame " + data.first);
 write("end", "Video frame " + (data.first + data.picture_count - 1));
 write("hash", data.movie_sha256);
 const notes = [];
+if (data.rejected) {
+  const r = data.rejected;
+  const luma = r.worst_luma_mae !== undefined;
+  const xy = luma ? r.worst_luma_xy : r.worst_tile_xy;
+  el("rejected").hidden = false;
+  write("stop-location", "Inspect rejected prediction at picture " + r.video_frame + " · movie row " + r.movie_frame);
+  write("stop-reason", "Holding " + r.pad + " failed here. With no local shift, the worst " +
+    (luma ? "luma" : "RGB") + " tile has error " + fmt(luma ? r.worst_luma_mae : r.worst_tile_mae) +
+    " at (" + xy.join(", ") + "). This prediction is outside the saved movie and its measurements.");
+  ["Recording", "Rejected hold", "Difference"].forEach((label, i) => {
+    const figure = document.createElement("figure");
+    const caption = document.createElement("figcaption");
+    const image = document.createElement("img");
+    caption.textContent = image.alt = label;
+    image.src = r.images[i];
+    figure.append(caption, image);
+    el("rejected-panels").append(figure);
+  });
+}
 if (data.overlap) {
   const o = data.overlap;
   notes.push("Rechecked " + o.resumed + " inputs from the previous movie and revised " + o.revised +
@@ -239,6 +266,11 @@ if (data.mapping) {
 if (summary.worst_luma_mae !== undefined) {
   notes.push("Worst 8×8 luma error " + fmt(summary.worst_luma_mae) + " at picture " +
     summary.worst_luma_frame + ". The chart and outlined tiles show RGB differences.");
+}
+if (data.clock_audit) {
+  const c = data.clock_audit;
+  notes.push(c.ambiguous + " of " + c.pictures + " pictures fit more than one row within ±" +
+    c.radius + " rows on this movie. Each placement preserves the image limits and observation order.");
 }
 if (data.holds) {
   const h = data.holds;
@@ -292,8 +324,11 @@ if (data.check) {
   const h = data.check;
   const timing = h.counter ? " Counter offset " + h.counter.modal_offset + " on " +
     h.counter.aligned + " of " + h.counter.readable + " readable counter pictures." : "";
+  const audit = h.counter?.audit;
+  const coverage = audit ? " Within the audit radius, " + audit.included + " readings fit individually. " +
+    (audit.jointly_possible ? "All fit one ordered alignment." : "No single ordered alignment fits them all.") : "";
   write("agreement", "Player one matched all measured buttons on " + h.equal + " of " + h.readable +
-    " readable pictures." + timing);
+    " readable pictures." + timing + coverage);
   const events = e => [e.exact, e.displayed.length, e.inferred.length].join(" / ");
   for (const [key, v] of Object.entries(h.buttons)) {
     const tr = el("hits").insertRow();
@@ -459,7 +494,7 @@ function choose(i) {
   el("next").disabled = i + 1 === samples.length;
   [...el("timeline").children].forEach((b,k) => b.setAttribute("aria-pressed", String(k === i)));
   for (const b of el("marks").children) b.setAttribute("aria-pressed", String(Number(b.value) === i));
-  document.querySelectorAll("img").forEach((img,k) => { img.src = images[k]; });
+  document.querySelectorAll("#panels img").forEach((img,k) => { img.src = images[k]; });
   document.querySelectorAll(".tile").forEach(tile => {
     tile.hidden = !p.worst_tile_xy;
     if (p.worst_tile_xy) {
@@ -597,6 +632,14 @@ if (data.timing) {
   if (!t.frame_range) scope += " A missing prior observation or a repeated row prevents an event bracket.";
   else if (t.frame_range[0] !== t.frame_range[1]) {
     scope += " Unsampled rows allow " + t.frame_range.join("–") + " console frames on this alignment.";
+  }
+  if (t.clock_audit) {
+    const c = t.clock_audit;
+    const range = r => r[0] === r[1] ? String(r[0]) : r.join("–");
+    scope += " Checking all ordered placements within ±" + c.radius + " rows gives " +
+      range(c.mapped_range) + " frames between pictures on this movie.";
+    scope += c.frame_range ? " Including gaps, the events span " + range(c.frame_range) + " frames." :
+      " Some placements lack a distinct predecessor for an event.";
   }
   write("bracket", scope);
   for (const [mark, label] of [[t.start, "Start"], [t.end, "End"]]) {

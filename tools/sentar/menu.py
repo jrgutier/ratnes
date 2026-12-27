@@ -179,15 +179,14 @@ class Menu:
 def fit(machine, matcher, options, movie, start, candidate, capture):
     """The working copy is private to the invocation. Never rewrite the source movie."""
     pilot = None
-    if candidate is None:
+    if options.track is not None:
         scoring = copy(options)
         scoring.track = scoring.pixel_limit = None
         matcher = Matcher(capture, matcher.groups, matcher.renderer, scoring)
-        menu = Menu(machine, matcher, options)
+    menu = Menu(machine, matcher, options)
+    if candidate is None:
         candidate, pilot = menu.pilot(start, options)
         options.initial_hold = candidate[0]
-    else:
-        menu = Menu(machine, matcher, options)
     opening = split_candidate(movie, start)
     revised, result = menu.run(opening, candidate, options.anchor)
     if pilot is not None:

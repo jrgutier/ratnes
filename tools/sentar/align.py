@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from functools import lru_cache
 import sys
 
 from tools.video.presets import region_fps
@@ -103,7 +104,7 @@ class Index:
                 low = packed(grid, _LOW)
             self.frames.append(low)
             if progress and (i + 1) % progress == 0:
-                print(f"sentar indexed {i+1}/{len(reference.index)} TAS pictures", file=sys.stderr)
+                print(f"sentar indexed {i+1}/{len(reference.index)} reference pictures", file=sys.stderr)
 
     def vote(self, grid, step, votes):
         """Look up a few plausible rows without comparing every pair of pictures."""
@@ -192,3 +193,42 @@ def advance_path(previous, costs, advance):
     current[None] = 26.0 + (previous[None] - base if stay else CUT)
     links[None] = None if stay else best
     return current, links
+
+
+def steady_path(path, steps, length):
+    """Estimate one clock offset for a simultaneous or uninterrupted recording."""
+    votes = Counter(j - step for j, step in zip(path, steps) if j is not None)
+    if not votes:
+        return path, None
+    offset = modes(votes, 1)[0]
+    fixed = [t + offset if 0 <= t + offset < length else None for t in steps]
+    return fixed, dict(reference_offset=offset, within_one=sum(votes[k] for k in range(offset - 1, offset + 2)),
+                       aligned=sum(votes.values()))
+
+
+def refine_path(capture, reference, path, steps, view, shift, band=BAND):
+    """Resolve nearby rows after registration, using staggered RGB samples to avoid grid aliasing."""
+    @lru_cache(maxsize=12)
+    def rendered(j):
+        return packed(view.extract(reference.picture(j))[::11], _LOW)
+
+    result = [None] * len(path)
+    links, previous = [], {}
+    for i, position in enumerate(path):
+        if position is not None:
+            observed = view.extract(capture.picture(i), *shift)[::11]
+            high = packed(observed, _HIGH)
+            scores = {}
+            for j in range(max(0, position - band), min(len(reference.index), position + band + 1)):
+                scores[j] = 2 * loss(high, rendered(j), len(observed)) / len(observed)
+            baseline = min(scores.values())
+            costs = {j: score - baseline for j, score in scores.items()}
+            previous, link = advance_path(previous, costs, steps[i] - steps[i - 1] if i else 0)
+            links.append((i, link))
+        if previous and (position is None or i == len(path) - 1):
+            j = min(previous, key=previous.get)
+            for k, link in reversed(links):
+                result[k] = j
+                j = link[j]
+            links, previous = [], {}
+    return result

@@ -13,12 +13,14 @@ import unittest
 from test_sentar import RATNES, SENTAR, frames, sprite_rom
 from tools.sentar.capture import Capture, RGB_SIZE
 from tools.sentar.cli import arguments
-from tools.sentar.display import by_counter, bridge, counter, profile
+from tools.sentar.challenge import measure, windows
+from tools.sentar.display import by_counter, bridge, counter, exclusion, profile
 from tools.sentar.evidence import contradiction, interior
 from tools.sentar.emulator import append_inputs
 from tools.sentar.scan import scan
 from tools.sentar.scan_review import page
 from tools.sentar.sync import locate
+from tools.sentar.track import Track
 from tools.sentar.vision import View, absolute, count_outliers
 
 
@@ -46,6 +48,7 @@ def defaults():
     opts = arguments().parse_args(["game.nes", "video", "-o", "out.rnm", "--progress", "0"])
     opts.max_mae = 15
     opts.max_conflict = 32
+    opts.challenge = 12
     opts.min_motion_score = 0.65
     opts.min_run = 10
     opts.min_motion = 6
@@ -55,6 +58,61 @@ def defaults():
 
 
 class SentarVideoSync(unittest.TestCase):
+    def test_two_recordings_report_original_frames_and_times_without_a_rom(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ref, src = Path(folder, "ref.rgb"), Path(folder, "src.rgb")
+            ref.write_bytes(b"".join(screen(i) for i in range(90)))
+            src.write_bytes(b"".join(screen(i) for i in range(12, 72, 2)))
+            out, page_path = Path(folder, "out.json"), Path(folder, "out.html")
+            cmd = [sys.executable, "-B", str(SENTAR), "compare", str(ref), str(src),
+                   "--ref-raw", "--raw", "--ref-fps", "60", "--fps", "30",
+                   "--ref-skip", "3", "--skip", "2", "--min-run", "20",
+                   "--review", str(page_path), "-o", str(out)]
+            done = subprocess.run(cmd, timeout=30, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            result = json.loads(out.read_text())
+            self.assertEqual(result["mode"], "compare")
+            self.assertEqual(len(result["segments"]), 1)
+            span = result["segments"][0]
+            self.assertEqual((span["video_start"], span["video_end"]), (2, 29))
+            self.assertEqual((span["reference_start"], span["reference_end"]), (16, 70))
+            self.assertAlmostEqual(span["video_time_start"], 2 / 30)
+            self.assertAlmostEqual(span["reference_time_start"], 16 / 60)
+            self.assertNotIn("reference_pad", result["pictures"][0])
+            self.assertNotIn("sampled_opposing_rows", span)
+            self.assertIn("data:image/png", page_path.read_text())
+
+    def test_holdout_masks_translated_edges(self):
+        self.assertEqual(exclusion([0, 8, 7, 1], 2), [0, 6, 9, 5])
+        self.assertEqual(exclusion([255, 239, 1, 1], 4), [251, 235, 5, 5])
+
+    def test_challenge_counts_only_interior_blocks_and_visible_effects(self):
+        spans = [dict(movie_start=1, movie_end=23), dict(movie_start=36, movie_end=46)]
+        self.assertEqual(list(windows(spans, 12)), [[12], []])
+        a, b = sequence([screen(0)]), sequence([screen(1)])
+        view = View(defaults())
+        def check(observed, trial):
+            return measure([(0, 0, 0)], view, a, observed, trial, (0, 0))["gain"]
+        self.assertIsNone(check(a, a))
+        self.assertEqual(check(a, b), 1)
+        self.assertEqual(check(b, b), -1)
+
+    def test_track_proposals_do_not_edit_rows_before_retained_checkpoints(self):
+        opts = defaults()
+        opts.pads = [0, 1, 2]
+        opts.previous_pad = 2
+        track = Track(None, type("Screen", (), {"groups": [[]] * 8}), opts)
+        self.assertEqual(track.held(), 2)
+        track.pads = [0, 1, 1, 1, 2, 1]
+        track.checkpoints.update(dict.fromkeys(range(2, 7)))
+        self.assertIn((2, [2, 1, 1, 1, 1]), list(track.taps(6)))
+        self.assertIn((3, [0, 2, 0, 1]), list(track.pairs(6)))
+        for method in (track.proposals, track.taps, track.pivots, track.pairs):
+            for i, pads in method(6):
+                self.assertIn(i, track.checkpoints)
+                self.assertEqual(len(pads) + i, 7)
+                self.assertTrue(set(pads) <= set(opts.pads))
+
     def test_counter_dropouts_and_gaps(self):
         self.assertEqual(by_counter([7, 8, 8, 10, None, 12]), [[0], [1, 2], [], [3], [4], [5]])
         for values in ([5, 4], [8, None], [None, 4], [0, 79]):
@@ -269,6 +327,29 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(r["summary"]["exact_pictures"], 6)
         self.assertEqual(r["summary"]["repeated_pictures"], 1)
 
+    def test_masked_display_is_checked_after_search_only(self):
+        cfg = self.root / "held.json"
+        cfg.write_text(json.dumps(dict(buttons={"A": [12, 30, 1, 1]}, threshold=200)))
+        take = frames(self.game, [0, 1, 1, 0, 1, 0])
+        opts = ["--check-display", cfg, "--start", 7, "--pads", ".,A", "--exhaustive", 0]
+        def sample(name, levels):
+            marked = []
+            for frame, level in zip(take, levels):
+                rgb = bytearray(frame)
+                start = 3 * (30 * 256 + 12)
+                rgb[start:start + 3] = bytes([level * 255]) * 3
+                marked.append(rgb)
+            return self.invoke(name, marked, *opts)
+        good = sample("honest", [0, 1, 1, 0, 1, 0])
+        bad = sample("reversed", [1, 0, 0, 1, 0, 1])
+        self.assertEqual(good["movie_sha256"], bad["movie_sha256"])
+        self.assertEqual(good["summary"]["exact_pictures"], 6)
+        self.assertEqual(good["display_check"]["equal"], 6)
+        self.assertEqual(bad["display_check"]["equal"], 0)
+        button = good["display_check"]["buttons"]["A"]
+        self.assertEqual(button["press"], dict(displayed=[1, 4], inferred=[1, 4], exact=2))
+        self.assertEqual(button["release"]["exact"], 2)
+
     def test_scan_cli_and_recorded_tas_rows(self):
         keys = [0] * 7 + [1, 2, 0, 3] * 24
         take = frames(self.game, keys, start=0)
@@ -281,5 +362,9 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(result["segments"][0]["movie_start"], 12)
         self.assertEqual(result["segments"][0]["exact_pictures"], 45)
         self.assertEqual(result["pictures"][0]["reference_pad"], "......B.")
+        for mode in ("release", "hold"):
+            stats = result["segments"][0][mode]
+            self.assertEqual(stats, dict(tested=3, visible=3, favored=3, contradicted=0))
+        self.assertEqual(result["challenge"]["frames"], 72)
         self.assertNotIn("inputs", result)
         self.assertFalse((self.root / "scan.rnm").exists())

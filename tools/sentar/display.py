@@ -69,6 +69,14 @@ def profile(path):
     return data, data["ignore"] + regions
 
 
+def exclusion(box, margin):
+    """Keep overlays out of every tested translation, even against an image edge."""
+    x, y, w, h = box
+    left, top = max(0, x - margin), max(0, y - margin)
+    right, bottom = min(WIDTH, x + w + margin), min(HEIGHT, y + h + margin)
+    return [left, top, right - left, bottom - top]
+
+
 def luma(rgb, x, y):
     i = 3 * (WIDTH * y + x)
     return (rgb[i] + 2 * rgb[i + 1] + rgb[i + 2]) // 4
@@ -164,3 +172,49 @@ def schedule(capture, region, opts):
                 unreadable_video_frames=[i + opts.skip for i, p in enumerate(readings) if p is None],
                 gap_pads=[format_input(p, 1) for p in opts.gap_pads or ()])
     return groups, choices, sources, info
+
+
+def button_events(pairs, bit):
+    """Score edges at the same recorded picture, including false positives and misses."""
+    observed, inferred = {"press": [], "release": []}, {"press": [], "release": []}
+    for (prev, a0, b0), (frame, a, b) in zip(pairs, pairs[1:]):
+        if frame != prev + 1:
+            continue  # an edge inside a dropout has no observed timestamp
+        if (a0 ^ a) & bit:
+            observed["press" if a & bit else "release"].append(frame)
+        if (b0 ^ b) & bit:
+            inferred["press" if b & bit else "release"].append(frame)
+    result = {"equal": sum(not (a ^ b) & bit for _, a, b in pairs)}
+    for key in observed:
+        shared = set(observed[key]) & set(inferred[key])
+        result[key] = dict(displayed=observed[key], inferred=inferred[key], exact=len(shared))
+    return result
+
+
+def held_out(report, capture, config):
+    """Read the masked display only *after* the blind solution has been replayed."""
+    clock = config.get("counter")
+    tested = sum(parse_pad_str(k) for k in config["buttons"])
+    pairs = []
+    offsets = Counter()
+    for i, picture in enumerate(report["pictures"]):
+        pixels = capture.picture(i)
+        frame = picture["movie_frame"]
+        if clock:
+            sample = counter(pixels, clock)
+            if sample is None:
+                continue
+            offsets[sample - frame] += 1
+        pad = buttons(pixels, config)
+        if pad is None:
+            continue
+        row = report["inputs"][frame - report["start_frame"]]
+        inferred = parse_pad_str(row["pad"].split("/")[0])
+        pairs.append((picture["video_frame"], pad, inferred))
+    result = dict(profile=config, readable=len(pairs), unreadable=report["picture_count"] - len(pairs),
+                  equal=sum(not (a ^ b) & tested for _, a, b in pairs),
+                  buttons={k: button_events(pairs, parse_pad_str(k)) for k in config["buttons"]})
+    if offsets:
+        offset, count = offsets.most_common(1)[0]
+        result["counter"] = dict(modal_offset=offset, aligned=count, readable=sum(offsets.values()))
+    return result

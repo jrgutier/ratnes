@@ -12,7 +12,7 @@ import zlib
 from tools.video.pipe_client import default_ratnes_cmd
 from .backtrack import Backtrack
 from .capture import digest
-from .emulator import Machine, advance, append_inputs, format_input, record_prefix
+from .emulator import Machine, advance, append_inputs, format_input, previous_pad, record_prefix
 from .search import Search, Solution, extend, find_start, opposing
 from .refine import Sweep
 from .review import Gallery
@@ -223,6 +223,8 @@ def solve_rom(capture, options):
     with tempfile.TemporaryDirectory(prefix="sentar-") as folder:
         movie = Path(folder, "candidate.rnm")
         start, candidate = record_prefix(command, options, movie, capture)
+        if options.track is not None:
+            options.previous_pad = previous_pad(movie)
         if candidate is not None:
             candidate_alphabet(candidate, options)
         with Machine(command, options.rom, movie, folder) as pipe:

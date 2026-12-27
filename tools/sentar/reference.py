@@ -29,6 +29,10 @@ def render(options, reference, folder):
         unpack_rom(options.rom, rom)
     binary = shutil.which(command[0])
     metadata.update(rom_sha256=digest(rom), ratnes_sha256=digest(binary) if binary else None)
+    if getattr(options, "trials", None):
+        from .challenge import render_trials
+        metadata.update(render_trials(command, rom, options, reference, folder))
+        return metadata
     recorded = Path(folder, "reference.rnm")
     with PipeSession(command, str(rom), movie=options.candidate, console=Record(recorded)) as pipe:
         if not pipe.movie_total:
@@ -64,6 +68,9 @@ def remote_reference(options, reference, request):
                 ratnes=options.ratnes or "/work/build/ratnes-dev", attachments=stage_inputs(options, request))
     for key in info["attachments"]:
         info[key] = key + Path(info[key]).suffix.lower()
+    if getattr(options, "trials", None):
+        info["challenge_request"] = True
+        request.write(json.dumps(options.trials).encode("ascii"))
     request.seek(0)
     command = ["tools/builder.sh", "run", "env", "TMPDIR=/work", "python3", "-B",
                "-m", "tools.sentar.reference", json.dumps(info)]
@@ -79,7 +86,8 @@ def remote_reference(options, reference, request):
             raise
         if builder.wait():
             raise ValueError("reference playback failed on the builder")
-    if (len(reference.index) != metadata["frames"] or len(metadata["pads"]) != metadata["frames"]
+    if (len(reference.index) != metadata["frames"]
+            or ("pads" in metadata and len(metadata["pads"]) != metadata["frames"])
             or reference.signature.hexdigest() != metadata["reference_sha256"]):
         raise ValueError("reference transfer was incomplete or changed")
     for name, attachment in info["attachments"].items():
@@ -106,6 +114,8 @@ def main():
     options = Namespace(**json.loads(sys.argv[1]))
     with tempfile.TemporaryDirectory(dir="/tmp") as folder, tempfile.TemporaryFile() as frames:
         receive_inputs(options, sys.stdin.buffer, folder)
+        if getattr(options, "challenge_request", False):
+            options.trials = json.load(sys.stdin.buffer)
         info = render(options, Capture(frames), folder)
         sys.stdout.buffer.write(json.dumps(info, separators=(",", ":")).encode("ascii") + b"\n")
         frames.seek(0)

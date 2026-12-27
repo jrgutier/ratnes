@@ -20,20 +20,23 @@ def sample_rows(rows, spans):
             selected.add(max(moving, key=lambda r: r["motion_score"])["video_frame"])
             selected.add(max(moving, key=lambda r: r["mae"])["video_frame"])
     if not selected:
-        selected.update(r["video_frame"] for r in rows if r["movie_frame"] is not None)
+        selected.update(r["video_frame"] for r in rows if r.get("reference_frame", r.get("movie_frame")) is not None)
     return sorted(selected)[:28]
 
 
 def page(report, view, capture, reference):
     rows, spans = report["pictures"], report["segments"]
     start = rows[0]["video_frame"]
+    comparison = report["mode"] == "compare"
+    ref = report["reference"]
     samples = []
     for frame in sample_rows(rows, spans):
         row = rows[frame - start]
-        images = panels(view, capture.picture(frame - start), reference.picture(row["movie_frame"]),
-                        report["shift"])
+        j = row["reference_frame"] - ref["settings"]["skip"] if comparison else row["movie_frame"]
+        images = panels(view, capture.picture(frame - start), reference.picture(j), report["shift"])
         samples.append(dict(row=row, images=images))
-    model = dict(first=start, count=len(rows), segments=spans, samples=samples,
-                 reference=report["reference"]["tas_sha256"], settings=report["settings"])
+    model = dict(first=start, count=len(rows), compare=comparison, samples=samples,
+                 segments=[{k: v for k, v in s.items() if k != "blocks"} for s in spans],
+                 reference=ref["video_sha256" if comparison else "tas_sha256"], settings=report["settings"])
     template = Path(__file__).with_name("scan.html").read_text(encoding="utf-8")
     return template.replace("__MODEL__", json.dumps(model, allow_nan=False).replace("<", "\\u003c"))

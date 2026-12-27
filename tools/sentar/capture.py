@@ -43,7 +43,13 @@ class Capture:
     def __init__(self, file):
         self.file = file
         self.index = []
+        self.origin = None
         self.signature = hashlib.sha256()
+
+    def time(self, i):
+        if self.origin is not None:
+            return round(self.origin + self.index[i][0], 9)
+        return None
 
     def identify(self, seconds, rgb):
         # Stable across different compression levels and independent of the
@@ -208,13 +214,22 @@ def decode(capture, options):
     path = str(Path(options.video).resolve(strict=True))
     if not os.path.isfile(path):
         raise ValueError("video must be a regular file")
+    if options.fps:
+        capture.origin = options.skip / options.fps
     if options.raw:
         with open(path, "rb") as stream:
             read_frames(capture, stream, options, None)
         return
     if options.crop == "auto":
         options.crop = detect_crop(path, options.skip, options.frames, options.overscan)
-    pts = None if options.fps is not None else timestamps(path, options.skip, options.frames)
+    pts = None
+    if options.fps is None:
+        stamps = timestamps(path, options.skip, options.frames, relative=False)
+        if stamps:
+            capture.origin = stamps[0]
+            pts = [t - stamps[0] for t in stamps]
+        else:
+            pts = []
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-map", "0:v:0",
            "-vf", filters(options), "-fps_mode", "passthrough"]
     if options.frames:

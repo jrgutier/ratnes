@@ -72,36 +72,46 @@ def boot_sequence(text):
     return opening
 
 
-def recording_options(parser, review=True):
-    parser.add_argument("rom", help="ROM path or single-ROM ZIP (use --send-rom for a local file with --builder)")
+def recording_options(parser, review=True, comparison=False):
+    if comparison:
+        parser.add_argument("ref_video", help="reference recording")
+        parser.set_defaults(send_rom=False, builder=False)
+    else:
+        parser.add_argument("rom", help="ROM path or single-ROM ZIP (use --send-rom with --builder)")
+        parser.add_argument("--ratnes", help="path to the ratnes executable")
+        parser.add_argument("--builder", action="store_true", help="decode here and solve via tools/builder.sh")
+        parser.add_argument("--send-rom", action="store_true", help="transfer a local ROM to the builder sandbox")
     parser.add_argument("video", help="local recording")
     if review:
         parser.add_argument("--review", type=Path, metavar="FILE.html", help="write a visual comparison offline")
-    parser.add_argument("--ratnes", help="path to the ratnes executable")
-    parser.add_argument("--builder", action="store_true", help="decode here and solve via tools/builder.sh")
-    parser.add_argument("--send-rom", action="store_true", help="transfer a local ROM to the builder sandbox")
     parser.add_argument("--progress", type=int, default=100, metavar="N",
                         help="report every N steps (trials in backtracking), 0 to mute")
-    source = parser.add_argument_group("recording")
-    source.add_argument("--skip", type=int, default=0, help="discard this many video pictures first")
-    source.add_argument("--frames", type=int, help="take exactly this many pictures after --skip")
-    source.add_argument("--fps", type=rate, help="override timestamps with a rate or native (one per step)")
-    source.add_argument("--raw", action="store_true", help="packed 256x240 RGB24 file, default native rate")
-    box = source.add_mutually_exclusive_group()
-    box.add_argument("--crop", type=viewport, metavar="X,Y,W,H|auto",
-                     help="source viewport or auto to detect black bars")
-    box.add_argument("--corners", type=coordinates, metavar="X0,Y0,...,X3,Y3",
-                     help="screen corners in source pixels, TL TR BL BR")
-    source.add_argument("--overscan", type=int, default=0, help="NES rows absent at both top and bottom")
+    if comparison:
+        source_options(parser.add_argument_group("reference recording"), "--ref-")
+    source_options(parser.add_argument_group("recording"), "--")
+    source = parser.add_argument_group("shared viewport")
     source.add_argument("--ignore", type=coordinates, action="append", default=[], metavar="X,Y,W,H",
                         help="exclude a rectangle in NES coordinates, repeatable")
     source.add_argument("--shift", type=int, default=0, help="allow this many pixels of translation (0-4)")
 
 
+def source_options(source, prefix):
+    source.add_argument(prefix + "skip", type=int, default=0, help="discard this many video pictures first")
+    source.add_argument(prefix + "frames", type=int, help="take exactly this many pictures after skipping")
+    source.add_argument(prefix + "fps", type=rate, help="override timestamps with a rate or native (one per step)")
+    source.add_argument(prefix + "raw", action="store_true", help="packed 256x240 RGB24 file, default native rate")
+    box = source.add_mutually_exclusive_group()
+    box.add_argument(prefix + "crop", type=viewport, metavar="X,Y,W,H|auto",
+                     help="source viewport or auto to detect black bars")
+    box.add_argument(prefix + "corners", type=coordinates, metavar="X0,Y0,...,X3,Y3",
+                     help="screen corners in source pixels, TL TR BL BR")
+    source.add_argument(prefix + "overscan", type=int, default=0, help="NES rows absent at both top and bottom")
+
+
 def arguments():
     parser = argparse.ArgumentParser(prog="sentar", description=(
         "Infer controller inputs from video using ratnes. A replay cannot establish cheating."),
-        epilog="To look for sections of a known TAS, run sentar scan --help.",
+        epilog="Other commands: sync (opening), scan (known TAS) and compare (two recordings).",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     recording_options(parser)
     parser.add_argument("-o", "--output", required=True, type=Path, help="new .rnm file")
@@ -114,8 +124,11 @@ def arguments():
     timing.add_argument("--sync", type=int, metavar="N",
                         help="find the end of the opening in up to N pictures, then take --frames")
     timing.add_argument("--lead", type=int, default=0, help="unobserved input rows before the first picture")
-    search.add_argument("--display", metavar="PROFILE.json",
-                        help="take button readings from a visible input display and search gaps")
+    displays = search.add_mutually_exclusive_group()
+    displays.add_argument("--display", metavar="PROFILE.json",
+                          help="take button readings from a visible input display and search gaps")
+    displays.add_argument("--check-display", metavar="PROFILE.json",
+                          help="mask a display and score the result against it only after replay")
     search.add_argument("--gap-pads", type=pads, help="additional values to try in --display gaps")
     search.add_argument("--find-start", type=int, default=0, metavar="N", help="try 0..N additional idle frames")
     search.add_argument("--pads", type=pads, default="common",
@@ -306,6 +319,9 @@ def publish(options, report, text, gallery):
     print(f"{info['exact_pictures']}/{report['picture_count']} exact pictures, "
           f"mean RGB error {info['mean_mae']}, worst 8x8 error {info['worst_tile_mae']} "
           f"at video frame {info['worst_video_frame']}")
+    if "display_check" in report:
+        check = report["display_check"]
+        print(f"Matched the masked controller display on {check['equal']}/{check['readable']} readable pictures.")
     if report["status"] == "partial":
         print(f"Verified prefix only. Tracking stopped at movie frame {report['search']['movie_frame']} "
               f"({report['search']['reason']}). No cheating verdict.")
@@ -367,10 +383,16 @@ def extract_main(argv):
     parser = arguments()
     options = parser.parse_args(argv)
     validate(parser, options)
-    if options.display:
-        from .display import profile
-        options.display, excluded = profile(options.display)
-        options.ignore.extend(excluded)
+    check_display = options.check_display
+    del options.check_display
+    if options.display or check_display:
+        from .display import exclusion, profile
+        config, excluded = profile(options.display or check_display)
+        if options.display:
+            options.display = config
+        else:
+            check_display = config
+        options.ignore.extend(exclusion(box, options.shift) for box in excluded)
     options.video_sha256 = digest(options.video)
     with opening(options), tempfile.TemporaryFile() as scratch:
         sync = align_start(options)
@@ -381,6 +403,9 @@ def extract_main(argv):
             result = remote(capture, options, attachments)
         else:
             result = solve(capture, options)
+        if check_display and result[1] is not None:
+            from .display import held_out
+            result[0]["display_check"] = held_out(result[0], capture, check_display)
     report = result[0]
     if sync:
         for field in ("rom_sha256", "region", "ratnes_sha256", "known_frames", "prefix_sha256"):
@@ -399,6 +424,9 @@ def main(argv=None):
         if argv and argv[0] == "scan":
             from .scan import scan_main
             return scan_main(argv[1:])
+        if argv and argv[0] == "compare":
+            from .scan import scan_main
+            return scan_main(argv[1:], comparison=True)
         if argv and argv[0] == "sync":
             return sync_main(argv[1:])
         return extract_main(argv)

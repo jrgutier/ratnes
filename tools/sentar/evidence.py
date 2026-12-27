@@ -1,6 +1,7 @@
 """Full resolution checks on a proposed correspondence with a known movie."""
 from __future__ import annotations
 
+from collections import deque
 from hashlib import sha256
 import sys
 
@@ -88,35 +89,42 @@ def motion(previous, actual, observed):
 
 def inspect_path(capture, reference, view, path, steps, shift, info, options):
     rows = []
-    previous = None
+    window = getattr(options, "motion_window", 1)
+    previous = deque(maxlen=window)
     inside = interior(view)
-    players = 2 if any(p >> 8 for p in info["pads"]) else 1
+    players = 2 if any(p >> 8 for p in info.get("pads", ())) else 1
     for i, j in enumerate(path):
         seconds = capture.index[i][0]
-        row = dict(video_frame=i + options.skip, movie_frame=j, nominal_step=steps[i],
+        row = dict(video_frame=i + options.skip, video_time=capture.time(i),
+                   movie_frame=j, nominal_step=steps[i],
                    seconds=None if seconds < 0 else seconds, motion_score=None,
                    continuous=False, mae=None)
         rows.append(row)
         if j is None:
-            previous = None
+            previous.clear()
             continue
         rendered, recording = reference.picture(j), capture.picture(i)
         actual = view.extract(rendered)
         observed = view.extract(recording, *shift)
         delta = absolute(actual, observed)
         row.update(mae=round(sum(delta) / len(delta), 5), max_error=max(delta),
-                   reference_pad=format_input(info["pads"][j], players),
-                   reference_opposing=opposing(info["pads"][j]),
                    reference_picture=sha256(actual).hexdigest()[:24])
+        if "pads" in info:
+            row.update(reference_pad=format_input(info["pads"][j], players),
+                       reference_opposing=opposing(info["pads"][j]))
         peak, xy = 0, None
         if row["max_error"] >= 128 and row["mae"] <= options.max_mae:
             peak, xy = contradiction(rendered, recording, shift, inside)
         row.update(conflict_pixels=peak if row["mae"] <= options.max_mae else None, conflict_xy=xy)
-        if previous is not None:
+        if previous:
             advance = j - path[i - 1]
             if 0 <= advance and abs(advance - (steps[i] - steps[i - 1])) <= 2:
-                row.update(continuous=True, **motion(previous, actual, observed))
-        previous = actual, observed
+                row["continuous"] = True
+                if len(previous) == window:
+                    row.update(motion(previous[0], actual, observed))
+            else:
+                previous.clear()
+        previous.append((actual, observed))
         if options.progress and (i + 1) % options.progress == 0:
             print(f"sentar verified {i+1}/{len(path)} pictures", file=sys.stderr)
     return rows
@@ -139,7 +147,7 @@ def summarize(rows):
                 motion_score=round(score, 6) if scored else None,
                 unsampled_rows=sum(max(0, step - 1) for step in steps),
                 repeated_rows=steps.count(0),
-                sampled_opposing_rows=sorted({r["movie_frame"] for r in rows if r["reference_opposing"]}))
+                sampled_opposing_rows=sorted({r["movie_frame"] for r in rows if r.get("reference_opposing")}))
 
 
 def runs(rows, options):
@@ -158,12 +166,13 @@ def runs(rows, options):
 
 def motion_runs(rows, minimum, max_conflict):
     # Split around a sustained loss of motion agreement without requiring
-    # every video frame to move. Each local test uses up to eleven transitions.
+    # every video frame to move. Smooth over up to 31 informative transitions
+    # so one badly registered sprite cannot split a long, stable match.
     changes = [(i, row["motion_score"]) for i, row in enumerate(rows)
                if i and row["motion_score"] is not None]
     start = 0
     for k, (i, _) in enumerate(changes):
-        block = changes[max(0, k - 5):k + 6]
+        block = changes[max(0, k - 15):k + 16]
         conflict = sum(rows[j]["conflict_pixels"] for j, _ in block)
         if len(block) >= 6 and (sum(s for _, s in block) < minimum * len(block) or
                                 conflict > max_conflict * len(block)):
@@ -176,12 +185,14 @@ def motion_runs(rows, minimum, max_conflict):
 
 def segments(rows, options):
     result = []
+    window = getattr(options, "motion_window", 1)
     for run in runs(rows, options):
+        run = [dict(r, motion_score=None) for r in run[:window]] + run[window:]
         for section in motion_runs(run, options.min_motion_score, options.max_conflict):
             if len(section) < options.min_run:
                 continue
             # A transition across a cut or into this interval cannot contribute.
-            segment = summarize([dict(section[0], motion_score=None), *section[1:]])
+            segment = summarize([dict(r, motion_score=None) for r in section[:window]] + section[window:])
             if (segment["distinct_motion"] >= options.min_motion and
                     segment["mean_conflict"] <= options.max_conflict and
                     segment["motion_score"] >= options.min_motion_score):

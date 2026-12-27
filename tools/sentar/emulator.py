@@ -61,6 +61,17 @@ def split_candidate(path, count):
     return pads
 
 
+def previous_pad(path):
+    """Use the last ordinary row in a canonical prefix to seed the next hold."""
+    with path.open("rb") as movie:
+        movie.seek(max(0, path.stat().st_size - 128))
+        rows = movie.read().splitlines()
+    fields = rows[-1].split() if rows else []
+    if len(fields) == 4 and fields[:2] == [b"f", b"."]:
+        return parse_pad_str(fields[2].decode()) | (parse_pad_str(fields[3].decode()) << 8)
+    return 0
+
+
 def append_inputs(path, idle, pads):
     with path.open("a", encoding="utf-8", newline="\n") as movie:
         for _ in range(idle):

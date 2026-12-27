@@ -1,12 +1,14 @@
-"""Compare a recording to a pre-existing TAS, without inferring or exporting keys."""
+"""Align a recording to a pre-existing TAS or another video, without inferring keys."""
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from copy import copy
 import json
 from pathlib import Path
 import tempfile
 
-from .align import Index, nominal_steps
+from .align import BAND, Index, nominal_steps, refine_path, steady_path
 from .capture import Capture, decode, digest
 from .cli import check_paths, check_recording, recording_options
 from .evidence import inspect_path, registration, segments
@@ -14,15 +16,26 @@ from .reference import playback
 from .vision import View
 
 
-def arguments(argv):
+def arguments(argv, comparison=False):
+    source = "a reference recording" if comparison else "one known RNM or FM2 movie"
     parser = argparse.ArgumentParser(
-        prog="sentar scan", description="Search for aligned excerpts of one known RNM or FM2 movie.",
+        prog="sentar compare" if comparison else "sentar scan",
+        description=f"Search for aligned excerpts of {source}.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    recording_options(parser)
-    parser.add_argument("--tas", dest="candidate", required=True, help="reference input movie")
-    parser.add_argument("--send-tas", dest="send_candidate", action="store_true",
-                        help="send a local movie to the builder")
+    recording_options(parser, comparison=comparison)
+    if comparison:
+        parser.set_defaults(challenge=0, send_candidate=False)
+    else:
+        parser.add_argument("--tas", dest="candidate", required=True, help="reference input movie")
+        parser.add_argument("--send-tas", dest="send_candidate", action="store_true",
+                            help="send a local movie to the builder")
+        parser.add_argument("--challenge", type=int, default=12, metavar="N",
+                            help="test releasing and holding the reference inputs in N-row blocks, 0 disables")
     parser.add_argument("-o", "--output", required=True, type=Path, help="new JSON report")
+    parser.add_argument("--steady", type=int, metavar="N",
+                        help="assume one uninterrupted clock offset and allow ±N reference rows")
+    parser.add_argument("--motion-window", type=int, default=1, metavar="N",
+                        help="measure movement over N pictures to accommodate repeated frames")
     parser.add_argument("--min-run", type=int, default=90, help="minimum consecutive video pictures")
     parser.add_argument("--min-motion", type=int, default=20, help="minimum distinct changing reference pictures")
     parser.add_argument("--min-motion-score", type=float, default=0.60,
@@ -33,6 +46,13 @@ def arguments(argv):
     parser.set_defaults(exhaustive=None, backtrack=None, outliers=0, send_prefix=False, progress=1000)
     opts = parser.parse_args(argv)
     check_recording(parser, opts)
+    if comparison:
+        ref = copy(opts)
+        for key, value in vars(opts).items():
+            if key.startswith("ref_"):
+                setattr(ref, key[4:], value)
+        check_recording(parser, ref)
+        opts.ref = ref
     if opts.send_candidate and not opts.builder:
         parser.error("--send-tas requires --builder")
     if not 0 <= opts.max_mae <= 255 or not 0 < opts.min_motion_score <= 1:
@@ -41,40 +61,110 @@ def arguments(argv):
         parser.error("require at least two pictures and one distinct change")
     if not 0 <= opts.max_conflict <= 64:
         parser.error("use --max-conflict in 0..64")
+    if opts.challenge < 0:
+        parser.error("use nonnegative --challenge")
+    if opts.steady is not None and not 0 <= opts.steady <= 12:
+        parser.error("use --steady in 0..12")
+    if not 1 <= opts.motion_window <= 60:
+        parser.error("use --motion-window in 1..60")
     if opts.output.suffix != ".json":
         parser.error("--output must end in .json")
     check_paths(parser, opts, [opts.output])
     return opts
 
 
+def comparison_steps(capture, reference):
+    """Estimate reference rows per second. Permit local deviations in the alignment."""
+    if (capture.index[0][0] < 0) != (reference.index[0][0] < 0):
+        raise ValueError("specify rates for both recordings or use --fps native --ref-fps native")
+    if reference.index[0][0] < 0:
+        return list(range(len(capture.index))), None
+    if (reference.index[-1][0] <= 0 or
+            any(a[0] > b[0] for a, b in zip(reference.index, reference.index[1:]))):
+        raise ValueError("reference needs increasing timestamps, specify --ref-fps")
+    rate = (len(reference.index) - 1) / reference.index[-1][0]
+    return [round(rate * t) for t, _, _ in capture.index], rate
+
+
+@contextmanager
+def recording(options):
+    with tempfile.TemporaryFile() as scratch:
+        reference = Capture(scratch)
+        info = dict(video_sha256=digest(options.video))
+        decode(reference, options)
+        info.update(frames=len(reference.index), capture_sha256=reference.signature.hexdigest(),
+                    settings={k: getattr(options, k) for k in
+                              ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan")})
+        yield info, reference
+
+
+def label_comparison(result, reference):
+    """Translate internal reference indices back to absolute source video frames."""
+    start = result["reference"]["settings"]["skip"]
+    result.update(mode="compare", scope="Visual alignment of two recordings. No controller data.")
+    for row in result["pictures"]:
+        j = row.pop("movie_frame")
+        row["reference_frame"] = j + start if j is not None else None
+        row["reference_time"] = reference.time(j) if j is not None else None
+    for span in result["segments"]:
+        del span["sampled_opposing_rows"]
+        for side in ("start", "end"):
+            j = span.pop("movie_" + side)
+            span["reference_" + side] = j + start
+            span["reference_time_" + side] = reference.time(j)
+
+
 def scan(capture, reference, info, view, options):
-    steps = nominal_steps(capture, info["region"])
+    if "pads" in info:
+        steps = nominal_steps(capture, info["region"])
+    else:
+        steps, info["average_fps"] = comparison_steps(capture, reference)
     if any(b < a for a, b in zip(steps, steps[1:])):
         raise ValueError("backwards timestamps, specify --fps")
     path = Index(reference, view, options.progress).path(capture, steps, options.progress)
+    clock, band = None, BAND
+    if getattr(options, "steady", None) is not None:
+        path, clock = steady_path(path, steps, len(reference.index))
+        band = options.steady
     shift = registration(capture, reference, path, view)
+    if band:
+        path = refine_path(capture, reference, path, steps, view, shift, band)
     rows = inspect_path(capture, reference, view, path, steps, shift, info, options)
     spans = segments(rows, options)
     settings = {k: getattr(options, k) for k in
                 ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan",
-                 "ignore", "shift", "min_run", "min_motion", "min_motion_score", "max_mae", "max_conflict")}
-    return dict(tool="sentar", version=1, mode="scan", status="review" if spans else "no_segment",
-                video_sha256=options.video_sha256, capture_sha256=capture.signature.hexdigest(),
-                reference={k: v for k, v in info.items() if k != "pads"}, settings=settings,
-                shift=list(shift), compared_pixels=view.pixels, picture_count=len(rows),
-                segments=spans, pictures=rows,
-                scope="Proposed visual alignment only. All pads are from the supplied reference.")
+                 "ignore", "shift", "min_run", "min_motion", "min_motion_score", "max_mae",
+                 "max_conflict", "challenge")}
+    settings.update(steady=getattr(options, "steady", None), motion_window=getattr(options, "motion_window", 1))
+    result = dict(tool="sentar", version=1, mode="scan", status="review" if spans else "no_segment",
+                  video_sha256=options.video_sha256, capture_sha256=capture.signature.hexdigest(),
+                  reference={k: v for k, v in info.items() if k != "pads"}, settings=settings,
+                  clock=clock, shift=list(shift), compared_pixels=view.pixels, picture_count=len(rows),
+                  segments=spans, pictures=rows,
+                  scope="Proposed visual alignment only. All pads are from the supplied reference.")
+    for span in spans:
+        for side in ("start", "end"):
+            span["video_time_" + side] = capture.time(span["video_" + side] - options.skip)
+    if "pads" not in info:
+        label_comparison(result, reference)
+    return result
 
 
-def scan_main(argv):
-    options = arguments(argv)
-    view = View(options)
+def scan_main(argv, comparison=False):
+    options = arguments(argv, comparison)
+    area = copy(options)
+    if comparison:
+        area.overscan = max(options.overscan, options.ref.overscan)
+    view = View(area)
     options.video_sha256 = digest(options.video)
     with tempfile.TemporaryFile() as scratch:
         capture = Capture(scratch)
         decode(capture, options)
-        with playback(options) as (info, reference):
+        with (recording(options.ref) if comparison else playback(options)) as (info, reference):
             result = scan(capture, reference, info, view, options)
+            if options.challenge and result["segments"]:
+                from .challenge import challenge
+                challenge(result, capture, reference, info, view, options)
             if options.review:
                 from .scan_review import page
                 markup = page(result, view, capture, reference)
@@ -84,10 +174,20 @@ def scan_main(argv):
     if options.review:
         with options.review.open("x", encoding="utf-8") as file:
             file.write(markup)
-    print(f"{len(result['segments'])} spans for review in {options.output}")
+    describe_scan(result, options.output)
+    return 0
+
+
+def describe_scan(result, output):
+    count = len(result["segments"])
+    compare = result["mode"] == "compare"
+    key, name = ("reference", "reference") if compare else ("movie", "TAS")
+    print(f"{count} {'span' if count == 1 else 'spans'} for review in {output}")
     for row in result["segments"][:16]:
-        print(f"Video {row['video_start']}–{row['video_end']} ↔ TAS {row['movie_start']}–{row['movie_end']}, "
+        print(f"Video {row['video_start']}–{row['video_end']} ↔ {name} {row[key+'_start']}–{row[key+'_end']}, "
               f"{row['distinct_motion']} changing pictures, motion overlap {row['motion_score']:.3f}, "
               f"mean error {row['mean_mae']:.3f}")
-    print("All inputs are from the supplied movie. No cheating verdict.")
-    return 0
+        if "hold" in row:
+            print(f"  Of {row['hold']['tested']} blocks, {row['hold']['favored']} favored the reference over "
+                  f"holding the prior buttons and {row['release']['favored']} over releasing all buttons.")
+    print(result["scope"] + " No cheating verdict.")

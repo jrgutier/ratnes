@@ -7,6 +7,7 @@ import argparse
 from bisect import bisect_right
 from collections import defaultdict
 import csv
+from functools import lru_cache
 import hashlib
 from pathlib import Path
 import struct
@@ -24,6 +25,7 @@ HEADER = struct.Struct("<5sIII")
 LABEL = struct.Struct("<Q")
 QUERY = struct.Struct("<QIH")
 CELL = struct.Struct("<HI")
+BLOCK_CELLS = 64
 HASH_SIZE = 32
 INPUTS = ("source", "queries", "destination", "receivers")
 
@@ -67,6 +69,38 @@ def take(data, position, size):
     return data[position:position + size]
 
 
+def _decode(data, kinds, counts):
+    """Check cell order and group the indices in order of first use."""
+    groups = {} if counts else defaultdict(list)
+    prev = -1
+    for c, index in CELL.iter_unpack(data):
+        if not prev < c <= 2050 or index >= kinds:
+            raise ValueError("invalid conflict")
+        if counts:
+            groups[index] = groups.get(index, 0) + 1
+        else:
+            groups[index].append(c)
+        prev = c
+    return prev, groups
+
+
+def _weights(data, kinds, decode):
+    """Reuse identical runs within a sweep, including a short final block."""
+    size = BLOCK_CELLS * CELL.size
+    groups = {}
+    prev = -1
+    for start in range(0, len(data), size):
+        # A Plan can be backed by a mutable buffer. Keep immutable cache keys
+        # and check the boundary against this row even on a cache hit.
+        block = bytes(data[start:start + size])
+        if CELL.unpack_from(block)[0] <= prev:
+            raise ValueError("invalid conflict")
+        prev, partial = decode(block, kinds, True)
+        for index, n in partial.items():
+            groups[index] = groups.get(index, 0) + n
+    return groups
+
+
 class Plan:
     def __init__(self, data):
         data = memoryview(data)
@@ -93,22 +127,23 @@ class Plan:
     def _queries(self, counts):
         position = 0
         seen = set()
+        decode = lru_cache(maxsize=512)(_decode) if counts and self.count > 1 else None
         for _ in range(self.count):
+            kinds = len(self.masks)
             key, pc, n = QUERY.unpack_from(self.body, position)
-            if key in seen or pc >= len(self.masks) or n > 2051:
+            if key in seen or pc >= kinds or n > 2051:
                 raise ValueError("invalid query")
             seen.add(key)
             position += QUERY.size
-            groups = {} if counts else defaultdict(list)
-            prev = -1
-            for c, index in CELL.iter_unpack(take(self.body, position, n * CELL.size)):
-                if not prev < c <= 2050 or index >= len(self.masks):
-                    raise ValueError("invalid conflict")
-                if counts:
-                    groups[index] = groups.get(index, 0) + 1
-                else:
-                    groups[index].append(c)
-                prev = c
+            data = take(self.body, position, n * CELL.size)
+            if decode is not None and n >= 2 * BLOCK_CELLS:
+                groups = _weights(data, kinds, decode)
+                # Unrelated rows rarely share work. Fall back to one pass.
+                info = decode.cache_info()
+                if info.misses >= 64 and info.hits * 4 < info.misses:
+                    decode = None
+            else:
+                _, groups = _decode(data, kinds, counts)
             position += n * CELL.size
             yield key, self.masks[pc], groups
         if position != len(self.body):

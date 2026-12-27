@@ -83,6 +83,44 @@ class MaskPlan(unittest.TestCase):
         self.assertEqual(b, masks.Result(4, 4, 2051, tuple(range(2051))))
         self.assertEqual(c, masks.Result(0, 0, None, ()))
 
+    def test_shared_blocks_preserve_order_multiplicity_and_independent_results(self):
+        n = plans.BLOCK_CELLS
+        prefix = [(c, 2 if c % 3 else 1) for c in range(n)]
+        suffix = [(c, 2) for c in range(n, 2 * n + 3)]
+        plan = plans.Plan(build([(0, 7, prefix + suffix), (1, 3, prefix + suffix),
+                                 (2, 7, prefix + [(n + 1, 4)]), (3, 7, [])]))
+        expected = [(k, pc, [(i, len(v)) for i, v in g.items()])
+                    for k, pc, g in plan.queries()]
+        for _ in range(2):
+            actual = []
+            for k, pc, weights in plan.weights():
+                actual.append((k, pc, list(weights.items())))
+                weights.clear()
+            self.assertEqual(actual, expected)
+
+    def test_repeated_block_still_checks_previous_cell_and_changed_bytes(self):
+        n = plans.BLOCK_CELLS
+        prefix = [(c, 1) for c in range(n)]
+        suffix = [(c, 2) for c in range(n, n * 2)]
+        bad = prefix[:-1] + [(n, 1)] + suffix
+        for cells in (bad, prefix + suffix):
+            data = build([(0, 7, prefix + suffix), (1, 7, cells)])
+            stream = plans.Plan(data).weights()
+            next(stream)
+            if cells != bad:
+                data[-4:] = struct.pack("<I", 999)
+            with self.assertRaisesRegex(ValueError, "invalid conflict"):
+                next(stream)
+
+    def test_unrelated_blocks_and_short_rows_match_cell_lists(self):
+        rng = random.Random(22)
+        rows = [(key, 7, [(c, rng.randrange(1, 8)) for c in range(size)])
+                for key, size in enumerate([0, 1, 63, 64, 65] + [2051] * 21)]
+        plan = plans.Plan(build(rows))
+        self.assertEqual(list(plan.weights()), [
+            (key, pc, {i: len(v) for i, v in g.items()})
+            for key, pc, g in plan.queries()])
+
     def test_equal_prices_file_order_and_exclusions(self):
         costs = b"label\tfee\tgroup\n12\t7\thold\n11\t7\tkeep\n13\t12\tkeep\n"
         _, limits = plans.prices(costs, [13, 12, 11], {"hold"}, [9, 7, 13, 7])

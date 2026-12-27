@@ -218,6 +218,70 @@ def delayed_change(track, step):
             return True
     return False
 
+
+def flat_run(track, step):
+    """Short runs of repeated pictures can immediately follow an equally large gap."""
+    groups = track.matcher.groups
+    if step <= track.options.lead or len(groups[step]) != 1:
+        return 0
+    similar = getattr(track.matcher, "similar", None)
+    if not similar:
+        return 0
+    index = groups[step][0]
+    if not groups[step - 1] or similar(groups[step - 1][-1], index):
+        return 0
+    last = step
+    while last + 1 < len(groups):
+        after = groups[last + 1]
+        if len(after) != 1 or not similar(index, after[0]):
+            break
+        last += 1
+        if last - step > min(3, track.options.jitter - track.drift_steps):
+            return 0
+    return last - step
+
+
+def changes_before_gap(track, step, length):
+    """Try two recent changes, including a one-row tap immediately before a hold."""
+    from itertools import islice
+    first = max(next(iter(track.checkpoints)), step - 6)
+    options = list(islice(track.choices(track.held()), 16))
+    for a in options:
+        for b in options:
+            if a == b:
+                continue
+            for i in range(step - 2, first - 1, -1):
+                yield i, [a] + [b] * (step + length - i)
+            for i in range(step - 1, first - 1, -1):
+                yield i, [a] * (step - i) + [b] * (length + 1)
+
+
+def stutter(track, step):
+    """Test a burst of drops and repeats as one move, keeping the clock beyond it."""
+    count = flat_run(track, step)
+    if not count:
+        return False
+    end = step + count
+    groups = track.matcher.groups
+    original = groups[step:end + 1]
+    indices = [g[0] for g in original]
+    groups[step:end + 1] = [[] for _ in range(count)] + [indices]
+    fix = None
+    try:
+        moves = changes_before_gap(track, step, count)
+        fix = track.repair(end, moves, verified=step)
+    finally:
+        if not fix:
+            groups[step:end + 1] = original
+    if not fix:
+        return False
+    for j, index in enumerate(indices):
+        record(track, index, end, -1 if j else count, len(indices))
+    track.stats["stutters"] = track.stats.get("stutters", 0) + 1
+    track.replace(*fix)
+    return True
+
+
 def undo_gap(track, end):
     """Retry a recent insertion as an input error, keeping every picture."""
     events = track.stats.get("clock_edits")

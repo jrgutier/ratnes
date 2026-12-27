@@ -418,6 +418,10 @@ class Matcher:
     def compare(self, step, video):
         return self.measure(self.groups[step], video)
 
+    def similar(self, first, other):
+        """A cue for a possible repeat. The replay still has to fit each observation."""
+        return self.view.tiles_fit(self.observe(first).center, self.observe(other).center)
+
     def measure(self, indices, video):
         """Key the score by observation indices. A clock repair can move them."""
         if not indices:

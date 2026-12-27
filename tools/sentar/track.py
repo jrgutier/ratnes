@@ -464,9 +464,11 @@ class Track(Backtrack):
         width = min(self.options.rescue, (self.options.max_states - self.retained() - 1) // 2)
         if width <= 0:
             return
-        from .rescue import axes, reopen
+        from .rescue import axes, coast, reopen
         self.stats["reopened"] = self.stats.get("reopened", 0) + 1
-        result = reopen(self, end, width)
+        result = coast(self, end, width) if self.options.jitter or self.seed else None
+        if not result and not self.failure:
+            result = reopen(self, end, width)
         if not result and not self.failure:
             result = axes(self, end, width)
         if result:
@@ -498,11 +500,32 @@ class Track(Backtrack):
                 self.proposals(i, True))
 
     def action_edits(self, i):
-        from .long_hold import interrupted_turn, pulse_lengths, retap, simplified
+        from .long_hold import interrupted_turn, pulse_lengths, retap, simplified, turn_on_press
         yield from pulse_lengths(self, i)
+        yield from turn_on_press(self, i)
         yield from retap(self, i)
         if interrupted_turn(self, i):
             yield from simplified(self, i)
+
+    def retry_clock(self, i, held):
+        from .retime import change_across_gap, retry_burst, stutter, undo_gap
+        if self.options.rescue:
+            release = self.repair(i, self.action_edits(i))
+            if release is not None:
+                self.replace(*release)
+                return True
+            if self.failure:
+                return False
+        if change_across_gap(self, i, held):
+            return True
+        if self.options.rescue:
+            from .late_clock import balance, revisit
+            for recover in (stutter, retry_burst, undo_gap, revisit, balance):
+                if self.failure:
+                    return False
+                if recover(self, i):
+                    return True
+        return False
 
     def follow(self, i):
         """A resumed guess and the usual hold must start at the same checkpoint."""
@@ -535,25 +558,8 @@ class Track(Backtrack):
             if quick is not None:
                 self.replace(*quick)
                 return True
-        if self.options.jitter and not self.failure:
-            from .retime import change_across_gap, retry_burst, undo_gap
-            if self.options.rescue:
-                release = self.repair(i, self.action_edits(i))
-                if release is not None:
-                    self.replace(*release)
-                    return True
-                if self.failure:
-                    return False
-            if change_across_gap(self, i, held):
-                return True
-            if self.options.rescue and not self.failure:
-                from .late_clock import balance, revisit
-                if retry_burst(self, i) or (not self.failure and undo_gap(self, i)):
-                    return True
-                if not self.failure and revisit(self, i):
-                    return True
-                if not self.failure and balance(self, i):
-                    return True
+        if self.options.jitter and not self.failure and self.retry_clock(i, held):
+            return True
         if not self.failure and history.retry(self, i):
             return True
         for proposals in methods:

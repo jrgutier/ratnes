@@ -34,10 +34,10 @@ from tools.sentar.emulator import append_inputs
 from tools.sentar.events import events, introduces_opposition
 from tools.sentar.holds import Holds
 from tools.sentar.opposition import Removal, variants
-from tools.sentar.rescue import axes, axis_choices, crossing, drift, reopen, turns
-from tools.sentar.retime import Edit, at_first_slip, delayed_change, retry_burst, undo_gap
+from tools.sentar.rescue import axes, axis_choices, coast, coast_choices, crossing, drift, reopen, turn_row, turns
+from tools.sentar.retime import Edit, at_first_slip, delayed_change, flat_run, retry_burst, stutter, undo_gap
 from tools.sentar.long_hold import (after_tap, combined, interrupted_turn, pauses, pulse_lengths, retap, simplified,
-                                    transient_release, turn_and_release, two_edges)
+                                    transient_release, turn_and_release, turn_on_press, two_edges)
 from tools.sentar.menu import Menu, audit as audit_menu, pulse
 from tools.sentar import menu_cues
 from tools.sentar.search import extend
@@ -1205,6 +1205,109 @@ class SentarVideoSync(unittest.TestCase):
         self.assertEqual(track.pads, [0, 0])
         self.assertEqual(track.matcher.groups, Match().groups)
         self.assertEqual((track.n, track.slips), (5, 0))
+
+    def test_jump_gap_and_two_repeats_replay_as_one_clock_change(self):
+        class Machine:
+            state = b""
+
+            def restore(self, state):
+                self.state = state
+
+            def save(self):
+                return self.state
+
+            def play(self, pad):
+                self.state += bytes([pad])
+                return self.state
+
+        class Match:
+            times = [0, 1, 2, 3, 4, 5, 8, 8, 8, 9]
+            groups = [[i] for i in range(10)]
+
+            def similar(self, a, b):
+                return self.times[a] == self.times[b]
+
+            def compare(self, step, video):
+                return self.measure(self.groups[step], video)
+
+            def measure(self, indices, video):
+                for i in indices:
+                    if self.times[i] != len(video) - 1 or (i >= 6 and video[4:9] != bytes([1, 2, 2, 2, 2])):
+                        return None
+                return 0
+
+        opts = defaults()
+        opts.pads, opts.previous_pad, opts.jitter, opts.rescue = [0, 1, 2], 0, 2, 4
+        track = Track(Machine(), Match(), opts)
+        self.assertEqual(flat_run(track, 6), 2)
+        self.assertEqual(flat_run(track, 7), 0)
+        original = track.matcher.groups.copy()
+        opts.jitter = 1
+        self.assertEqual(flat_run(track, 6), 0)
+        opts.max_trials, opts.jitter = 7, 2
+        track.checkpoints[0] = (b"", b"")
+        for _ in range(6):
+            track.accept(0, track.draw(0))
+        self.assertFalse(stutter(track, 6))
+        self.assertEqual((track.matcher.groups, track.drift_steps, track.slips), (original, 0, 0))
+        opts.max_trials = 20000
+        track = Track(Machine(), Match(), opts)
+        self.assertEqual(track.run()[0].state, bytes([0, 0, 0, 0, 1, 2, 2, 2, 2, 2]))
+        self.assertEqual((track.drift_steps, track.slips, track.stats["stutters"]), (0, 4, 1))
+        self.assertEqual(track.matcher.groups[6:], [[], [], [6, 7, 8], [9]])
+        self.assertEqual([(e["step"], e["shift"]) for e in track.stats["clock_edits"]], [(8, 2), (8, -1), (8, -1)])
+
+    def test_turn_on_press_preserves_the_other_player_and_only_uses_allowed_chords(self):
+        left, tap, right, jump = [128 | (v << 8) for v in (66, 67, 130, 131)]
+        path = [tap] * 6 + [left, tap, tap, left, left, left]
+        track = SimpleNamespace(pads=path, checkpoints={0: None}, allowed={left, tap, right, jump})
+        choices = list(turn_on_press(track, len(path)))
+        self.assertIn((5, [left, left, jump] + [right] * 5), choices)
+        for start, move in choices:
+            self.assertEqual(len(move) + start, len(path) + 1)
+            self.assertTrue(set(move).issubset(track.allowed))
+            self.assertTrue(all(v & 255 == 128 for v in move))
+        track.allowed.remove(right)
+        self.assertEqual(list(turn_on_press(track, len(path))), [])
+
+    def test_coast_moves_a_pause_before_a_turn_without_changing_facing_or_actions(self):
+        class Machine:
+            def restore(self, state):
+                self.state = state
+
+            def save(self):
+                return self.state
+
+            def play(self, pad):
+                self.state += bytes([pad & 255])
+                return self.state
+
+        class Match:
+            groups = [[i] for i in range(23)]
+
+            def compare(self, step, video):
+                if step >= 10 and video[6:10] != bytes([3, 3, 131, 3]):
+                    return None
+                if step >= 16 and video[10:14] != bytes([66, 3, 131, 131]):
+                    return None
+                return 0
+
+        guide = [131] * 9 + [3, 66, 3, 3] + [131] * 9
+        opts = defaults()
+        opts.lookahead, opts.previous_pad = 4, 0
+        opts.pads = [p | 256 for p in [131, 66, 3, 2]]
+        track = Track(Machine(), Match(), opts)
+        track.pads = [p | 256 for p in guide]
+        for i in range(len(guide) + 1):
+            track.checkpoints[i] = (bytes(guide[:i]), b"")
+        self.assertEqual(turn_row(track.pads, 0, 22, 192), 10)
+        self.assertEqual(coast_choices(track.pads, 10, 10, 192, track.allowed), [66 | 256])
+        self.assertIsNone(turn_row(track.pads, 0, 22, 192 << 8))
+        start, pads = coast(track, 22, 24)
+        self.assertEqual(start, 2)
+        self.assertEqual([p & ~192 for p in pads], [p & ~192 for p in track.pads[2:] + [track.held()]])
+        self.assertEqual([p & 255 for p in pads[4:12]], [3, 3, 131, 3, 66, 3, 131, 131])
+        self.assertTrue(set(pads).issubset(track.allowed))
 
     def test_reopen_one_axis_preserves_other_buttons_and_prioritizes_holds(self):
         allowed = {0, 2, 66, 130, 194, 192, 34}

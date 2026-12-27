@@ -286,6 +286,28 @@ def pulse_lengths(track, end, latest=None):
         break
 
 
+def turn_on_press(track, end):
+    """A tap can start a reversal while a sprite still faces the old direction."""
+    first = max(next(iter(track.checkpoints)), end - 14)
+    for i in range(end - 1, first, -1):
+        before, pressed = track.pads[i - 1:i + 1]
+        change = pressed ^ before
+        if change not in (1, 2, 256, 512) or not change & pressed:
+            continue
+        for axis in AXES:
+            if (axis > 255) != (change > 255) or before & axis in (0, axis):
+                continue
+            tap, coast = pressed ^ axis, before ^ axis
+            if tap not in track.allowed or coast not in track.allowed:
+                continue
+            for length in range(1, min(end - i, 4) + 1):
+                move = [tap] * length + [coast] * (end - i + 1 - length)
+                yield i, move
+                if i - 2 >= first and track.pads[i - 2] == pressed:
+                    yield i - 2, [before, before] + move
+        break
+
+
 def turn_and_release(track, end):
     """An old turn can first show up during the release of a much later tap."""
     from .rescue import nudge

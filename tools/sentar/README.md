@@ -698,7 +698,7 @@ every intervening observation and rebuilds dependent checkpoints and
 the replay hash after a change. It spends the same `--max-trials` budget
 as other repairs. Inspect `search.history_attempts` and
 `search.history_repairs` in the report when this search runs. The default
-outside the two presets is `--lookback 0`.
+outside the Mario presets is `--lookback 0`.
 
 Use `--rescue 8` to try several histories in the last 16 available rows
 when cheaper local repairs fail. This is an additional beam, ranked by
@@ -760,6 +760,15 @@ This helps when an input whose effect was initially invisible eventually
 changes a sprite's position. To reach those earlier inputs increase
 `--rewind` and the trial budget. `search.withdrawn_gaps` counts successful
 withdrawals. Only the final edits appear in the list below.
+
+When one to three missing rows coincide with a new input and an equal
+number of repeats, the distant clock can look correct. After simpler
+repairs fail, `--rescue` with `--jitter` tries moving such a group onto
+one row. It tests two nearby input changes in the previous six rows.
+Similarity between recorded pictures only suggests the edit. The replay
+must pass the image limits for **every** member of the group. See
+`search.stutters` for successes and `search.clock_edits` for the changes
+in offset.
 
 Another failure can show up much later. Two identical pictures might
 have been a repeat, or an unobserved row might belong between them. The
@@ -863,6 +872,10 @@ Only the chosen row is carried forward. Two guesses that converge on
 this forecast may respond differently to other future inputs.
 On a flexible clock, rescue also tries a pause between opposite directions
 and revisits old turns together with the release of a recent A or B press.
+It can try reversing direction on the same row as that press. During
+an isolated reversal the local beam can vary short pauses on approach
+and adjust their duration after the turn while preserving action buttons
+and the other controller. See `search.coasting_turns` for those recoveries.
 Those edits can be dozens of frames apart. If movement involved both axes,
 it can try them together around the release of a held button, preserving
 the other buttons and the other controller. This is useful when approaching

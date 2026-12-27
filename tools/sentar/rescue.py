@@ -116,6 +116,60 @@ def axes(track, end, width):
     return None
 
 
+def turn_row(path, first, end, axis):
+    """Find a one-step reversal with a short pause possible on either side."""
+    for i in range(end - 5, max(first + 3, end - 48), -1):
+        direction = path[i] & axis
+        if not direction or direction == axis:
+            continue
+        approach = direction ^ axis
+        before = next((p & axis for p in reversed(path[i - 4:i]) if p & axis), 0)
+        after = next((p & axis for p in path[i + 1:i + 5] if p & axis), 0)
+        if before == after == approach:
+            return i
+    return None
+
+
+def coast_choices(path, step, pivot, axis, allowed):
+    """Allow new pauses before the reversal and adjust existing pauses after it."""
+    pad = path[step]
+    direction = pad & axis
+    neighbors = [path[step - 1] & axis, path[step + 1] & axis]
+    if direction and (direction not in neighbors or (step >= pivot and all(neighbors))):
+        return [pad]
+    base = pad & ~axis
+    choices = [pad, base]
+    if not direction:
+        for j, sign in enumerate((-1, 1)):
+            heading = neighbors[j]
+            if heading and heading == path[step + 2 * sign] & axis:
+                choices.append(base | heading)
+    return [p for p in dict.fromkeys(choices) if p in allowed]
+
+
+def coast(track, end, width):
+    """Recover a brief change in speed without re-solving the jump or the facing."""
+    first = next(iter(track.checkpoints))
+    guide = track.pads + [track.held()] * 3
+    for axis in (HORIZONTAL, VERTICAL, HORIZONTAL << 8, VERTICAL << 8):
+        pivot = turn_row(guide, first, end, axis)
+        if pivot is None:
+            continue
+        start = max(2, first, pivot - 8)
+        frontier = [Branch(track.checkpoints[start][0], [], guide[start - 1])]
+        for i in range(start, end + 1):
+            pads = coast_choices(guide, i, pivot, axis, track.allowed)
+            frontier = advance(track, frontier, i, width, axis, guide, pads)
+            if not frontier:
+                break
+        if track.failure:
+            return None
+        if frontier:
+            track.stats["coasting_turns"] = track.stats.get("coasting_turns", 0) + 1
+            return start, frontier[0].pads
+    return None
+
+
 def crossing(track, first, end, width, port):
     """Revisit the approach to a change of axis, including the last action release."""
     guide = [*track.pads, track.held()]
@@ -190,11 +244,13 @@ def axis_choices(allowed, current, last, axis):
         opposing(choice), bin(last ^ choice).count("1"), bin(choice).count("1"), choice))
 
 
-def advance(track, frontier, step, width, axis, guide):
+def advance(track, frontier, step, width, axis, guide, controls=None):
     best = {}
     current = track.pads[step] if step < len(track.pads) else track.held()
     for parent in frontier:
-        pads = axis_choices(track.allowed, current, parent.last, axis) if axis else track.choices(parent.last)
+        pads = controls
+        if pads is None:
+            pads = axis_choices(track.allowed, current, parent.last, axis) if axis else track.choices(parent.last)
         for pad in pads:
             result = extend(track, parent, step, pad, guide)
             if track.failure:

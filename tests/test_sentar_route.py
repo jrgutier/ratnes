@@ -19,6 +19,7 @@ from tools.sentar import smb_jumps as jumps
 from tools.sentar import smb_movie as movie
 from tools.sentar import smb_opening as opening
 from tools.sentar import smb_pipes as pipes
+from tools.sentar import smb_retime as timing
 from tools.sentar import smb_route as route
 from tools.sentar import smb_warp as warp
 from tools.sentar.capture import Capture, RGB_SIZE
@@ -72,6 +73,21 @@ class Console:
 
     def peek(self, addr, n):
         return self.state[addr:addr + n]
+
+
+class Hop(Model):
+    def __init__(self, persistent=False):
+        self.persistent = persistent
+
+    def step(self, prev, pad):
+        c = bytearray(super().step(prev, pad))
+        if pad & 1:
+            c[0x1d], c[0x9f] = 1, 252
+        else:
+            c[0x1d], c[0x9f] = 0, 0
+        if self.persistent:
+            c[-1] = (2 * prev[-1] + (pad & 1)) & 255
+        return bytes(c)
 
 
 class TestRoute(unittest.TestCase):
@@ -149,6 +165,34 @@ class TestRoute(unittest.TestCase):
         self.assertEqual(beam.facing(c, o), 0)
         o[-1] = 20
         self.assertEqual(beam.facing(c, o), 0)
+
+    def test_retime_rejoins_whole_lifted_state(self):
+        pads = bytes([130, 130, 131, 130, 130, 130, 130])
+        targets = [[t, t, 40, 120 if t in (4, 5) else 160, -1, -1, -1, -1, 1000, 0]
+                   for t in range(1, 8)]
+        for persistent in (False, True):
+            model = Hop(persistent)
+            seed, _ = beam.start_game(model, 0)
+            changed, stats = timing.retime(model, seed, pads, {}, targets)
+            self.assertEqual(beam.advance(model, seed, pads), beam.advance(model, seed, changed))
+            if persistent:
+                # The extra byte is deliberately invisible to the detector.
+                self.assertEqual(changed, pads)
+                self.assertFalse(stats["edits"])
+            else:
+                self.assertEqual(changed, bytes([130, 130, 130, 131, 131, 130, 130]))
+                self.assertEqual(stats["loss"], 0)
+                self.assertEqual(len(stats["edits"]), 1)
+
+    def test_retime_preserves_other_buttons_and_neighbouring_presses(self):
+        keys = bytes([131, 130, 67, 2, 32, 129])
+        self.assertIsNone(timing.replace(keys, 3, 4, 2, 4))
+        self.assertIsNone(timing.replace(keys, 3, 4, 3, 6))
+        self.assertEqual(timing.replace(keys, 3, 4, 4, 5), (3, bytes([66, 3])))
+        spec = dict(name="jump", method="retime", observations="a")
+        for item in (dict(reach=9), dict(settle=0), dict(pads=[])):
+            with self.assertRaises(ValueError):
+                route.check(dict(plan(), stages=[stage(), dict(spec, **item)]))
 
     def test_fractional_states_in_swim_and_at_flag(self):
         c = bytearray(2070)

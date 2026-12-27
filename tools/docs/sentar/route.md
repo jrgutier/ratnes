@@ -231,6 +231,21 @@ search. A score in the table below is the displayed points value.
 | `short` | Search a short jump in `take` and a descending pipe entry. |
 | `phase` | Test title delays in `delays` using projectile `marks` of the form [tick, signed velocity, screen Y, world X]. Replay the generated prefix at the selected delay. |
 | `landing` | Begin just before a jump from rest. Search a second launch near tick `second` and require mode 5 at `contact` and `score` at `end`. Use `observations` to rank the surviving paths. |
+| `retime` | Reconsider each A press that caused a jump in the generated route. Use `observations`, optionally `reach` and `settle`. |
+
+The optional `retime` pass works well after registering a first replay
+against the recording. Each start and release can move by up to `reach`
+ticks (default 3, maximum 8). The pass keeps nearby presses separate
+and leaves every other button unchanged. New paths compete on pose,
+scroll, score and coins with a small penalty for changing timing. Each
+one must rejoin the original lifted state within `settle` ticks of the
+original launch (default 360, maximum 2000). Some improving candidates
+can be pruned for cost. `edits` in the stage report lists the old press
+and release, the replacement press and release, number of simulated
+ticks through rejoin, and the old and new costs in that window.
+Releases are exclusive. A complete lift rejoin can still leave a
+different APU or PPU state. Compare the new uninterrupted playback
+with the source before adopting it.
 
 Timing ranges are inclusive pairs. The stages implement particular route
 hypotheses for this cartridge. A failed search can mean the window or

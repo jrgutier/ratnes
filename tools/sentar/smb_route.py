@@ -11,6 +11,7 @@ from .smb_flags import flag
 from .smb_jumps import refine
 from .smb_opening import register
 from .smb_pipes import clip, pipe, short
+from .smb_retime import retime
 from .smb_scroll import camera
 from .smb_search import signed
 from .smb_warp import lower, upper
@@ -24,6 +25,7 @@ OPTIONAL = {
     "warp": "",
     "upper": "",
     "clip": "screen_x backwards",
+    "retime": "reach settle",
     "pipe": "",
     "short": "",
 }
@@ -35,6 +37,7 @@ NEEDED = {
     "warp": "take reverse land end crop observations",
     "upper": "reverse hidden world observations",
     "clip": "take reverse end scroll coins min_x",
+    "retime": "observations",
     "pipe": "end scroll destination",
     "short": "take",
 }
@@ -148,6 +151,9 @@ def check_job(job, observations):
             raise ValueError("backwards must be a boolean used with screen_x")
     if method == "pole" and not integer(job.get("reach", 3), 0, 10):
         raise ValueError("invalid staircase window")
+    if method == "retime":
+        if not integer(job.get("reach", 3), 1, 8) or not integer(job.get("settle", 360), 1, 2000):
+            raise ValueError("invalid jump timing or rejoin limit")
     if method == "phase":
         if not job["delays"] or not all(integer(x, 0, 10000) for x in job["delays"]):
             raise ValueError("missing or invalid title delays")
@@ -188,6 +194,8 @@ def stage(lift, initial, seed, prefix, job, targets):
         return flag(lift, initial, prefix, job, targets)
     if method == "landing":
         return refine(lift, seed, prefix, job, targets)
+    if method == "retime":
+        return retime(lift, initial, prefix, job, targets)
     if method == "pipe":
         return pipe(lift, initial, prefix, job)
     if method in ("warp", "upper"):

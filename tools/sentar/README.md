@@ -1,0 +1,154 @@
+# sentar
+
+**sentar** runs ratnes backwards in one limited sense. Give it a ROM and a recording.
+It tries different player-one inputs in the real emulator, writes a playable
+[`.rnm`](../../docs/movie-format.md) and checks that movie again from power-on.
+It writes a JSON report beside the movie, including where the pictures disagree
+and which other inputs the search found.
+
+A match establishes that a replay fits the measured pictures under the stated
+assumptions. A human, a script and an edited recording can produce the same pictures.
+A mismatch can come from timing, an unmodelled button combination, a different ROM,
+power-on state, palette, camera or a search that discarded the right branch.
+**Never use a match or a mismatch alone to accuse a player.**
+
+## Start with a short clip
+
+Run from the repository root with Python 3.9+, FFmpeg and ffprobe. No Python packages
+are needed. Use a local Linux ratnes executable via `--ratnes PATH`, `$RATNES` or
+the normal build directory. Use a checked executable for untrusted inputs.
+
+```sh
+python3 tools/sentar game.nes capture.mp4 --frames 120 -o guess.rnm
+python3 tools/video export game.nes -m guess.rnm -o replay.mp4
+```
+
+On a Mac with the project's [builder](../builder.sh), use a trusted ROM already on the
+builder. Build once, then decode locally and send the selected screen pictures in one
+builder session. The ROM and optional prefix paths refer to the builder, and the
+recording and output paths are local. The builder receives no audio. Use `TMPDIR`
+on a volume with room for the compressed frame cache.
+
+```sh
+tools/builder.sh dev
+python3 tools/sentar --builder /games/game.nes capture.mp4 --frames 120 -o guess.rnm
+```
+
+Both files must be new. `--report PATH` moves the JSON. All indices are zero-based.
+The movie includes the known opening. Inferred rows start at `start_frame` in the report.
+Run `python3 tools/sentar --help` for all arguments.
+
+### Align the start
+
+The first selected picture is the **output of the first unknown input**. By default
+that is movie row 0. For a clip taken in the middle of gameplay, supply the known
+opening. No input after the requested prefix is used.
+
+```sh
+python3 tools/sentar game.nes clip.mkv --prefix opening.fm2 --start 190 \
+    --frames 75 --pads .,A,B,BA,R,RB,RBA,L,LB,LBA --beam 8 --lookahead 2 -o segment.rnm
+```
+
+- `--skip N` discards N **video pictures** first. `--frames N` takes exactly N more.
+- `--start N` supplies N **console frames** of idle input. With `--prefix`, it instead
+  uses the first N frames of an RNM or FM2 movie. Omitting N uses the entire prefix.
+  ratnes checks the ROM binding and writes the power-on settings. Use frame movies
+  that [pipe can record](../../docs/pipe-protocol.md), without cycle events.
+- `--find-start N` tries 0 through N additional idle frames against up to eight
+  initial steps, assuming no input in the sample. It takes the earliest tied offset.
+  A frozen title screen can leave many offsets tied. An arbitrary mid-game state
+  cannot in general be recovered this way.
+- `--pads` is the alphabet of allowed controller bytes. Use `.` for idle and
+  combinations of `RLDUTSBA` for Right, Left, Down, Up, Start, Select, B, A.
+  The default tries 20 common choices. `--pads all` includes all 256 bytes,
+  even opposing directions. The second controller stays released in the inferred
+  segment. No resets, subframe inputs or game-specific RAM rules are inferred.
+
+### Handle a recording
+
+```sh
+python3 tools/sentar game.nes phone.mp4 --skip 15 --frames 90 \
+    --corners 145,67,1150,85,130,660,1152,670 --overscan 8 --shift 1 \
+    --ignore 0,0,256,24 --jitter 1 -o attempt.rnm
+```
+
+- Use `--crop X,Y,W,H` for borders, or `--corners` for the four fixed corners of
+  a TV, in source pixels ordered top left, top right, bottom left, bottom right.
+  FFmpeg rectifies and area-resamples the screen to 256×240.
+- `--overscan 8` maps a 224-line picture to rows 8–231. Repeat `--ignore X,Y,W,H`
+  for internal overlays in NES coordinates. `--shift N` allows up to N pixels of
+  per-picture translation and excludes that margin on each side. It can hide real
+  motion, so leave it off for stable recordings.
+- By default, presentation timestamps relative to the first selected picture are
+  rounded to the nearest console frame at the [region rate](../video/presets.py).
+  A 30 Hz video can leave every second input unseen. The search branches on those
+  steps too. Multiple observations of one step must all fit. Use `--fps native` for
+  one picture per step or `--fps 60000/1001` to replace incorrect timestamps.
+  `--raw` takes a headerless 256×240 RGB24 file at native rate unless overridden.
+- `--jitter N` lets the count of emulated frames deviate from the timestamp map
+  by at most N. At each observed step after the first, it can repeat the previous
+  picture or advance two frames holding the same input. Both cost a penalty.
+  This handles occasional duplicates or drops with misleading timestamps. It
+  does not model edits, rolling shutter, interlacing or blended frames.
+
+## What the search establishes
+
+**Beam search** is the default. Every branch uses [ratnes pipe](../../docs/pipe-protocol.md)
+to restore a complete state, apply a candidate pad and render the picture. The score is
+the sum over compared RGB channels of the absolute difference after discarding the low
+bit, capped at 56 per channel to limit outliers. A nonidentical picture costs at least
+one. A timing edit costs 1,680. For registration, a sparse sample picks the shift.
+When states coincide, equally good incoming histories share the same future.
+
+`--beam 8` keeps eight states per step. A held-input forecast of `--lookahead 1`
+step helps with delayed reactions. Forecast costs halve at each step and affect only
+pruning. Ties favour fewer timing edits, then fewer button changes and held buttons.
+Expect roughly pictures × beam × pad choices × (1 + lookahead) frame evaluations
+at native rate. A wider beam and a more focused pad list can help. The best result
+may still be a poor fit. Even one surviving history does not imply uniqueness.
+
+**Exhaustive mode** is for short, well-aligned clips.
+
+```sh
+python3 tools/sentar game.nes lossless.mkv --start 7 --frames 5 \
+    --pads .,A,B --fps native --exhaustive 0 -o exact.rnm
+```
+
+`--exhaustive T` retains every history satisfying a hard bound of T on **each**
+unmasked 8-bit RGB channel on every picture. Zero means exact normalized RGB.
+Every allowed shift is checked. Timing and start must be fixed. Equal complete
+savestates share all future trials, with a graph of incoming edges for counting and
+finding alternatives. A picture alone never identifies a state. This can grow
+exponentially. Exceeding `--max-states` stops the run as inconclusive. This is a
+finite search in Python, outside the formal proofs of the emulator.
+
+## Read the report
+
+- Exit 0 and `status: replayed` mean a new ratnes process replayed the movie and
+  matched the search's chain of raw frame hashes, final saved bytes and picture
+  score. This check is against the search. Inspect the actual recording errors.
+- Exit 1 and `no_match` mean exhaustion of the chosen model at
+  `search.stopped_at_step`. Exit 3 and `state_limit` mean an incomplete search.
+  Both produce a report without a movie. Exit 2 indicates a usage, decoding or
+  replay error.
+- `pictures` maps each video frame to a movie row, with the applied shift,
+  differing pixel count, mean absolute channel error (MAE), maximum channel error
+  and worst 8×8 tile MAE and origin. These use full precision. A small screen-wide
+  error can still hide a visibly misplaced sprite. Inspect the worst frames.
+- `inputs` lists the chosen pad and the possible pads at each inferred row.
+  These are marginal sets. Mixing choices from separate histories may fail.
+  `histories` counts matching input strings in exhaustive mode. In beam mode it
+  counts retained histories tied in loss, slip count and length, including distinct
+  alignments. Counts are decimal strings or hexadecimal for very large counts.
+- The report also records the search limits, input alphabet, screen geometry and
+  SHA-256 hashes of the video, ROM, prefix if any, executable and resulting movie.
+
+## Tests
+
+```sh
+tools/builder.sh run env RATNES=/work/build/ratnes-dev python3 -B -m unittest discover -v -s tests -p 'test_sentar.py'
+python3 -B -m unittest discover -v -s tests -p 'test_sentar.py' -k SentarVideo
+```
+
+The first command drives real ratnes with synthetic cartridges made by the test harness.
+The second includes FFmpeg coverage on machines where the builder lacks it.

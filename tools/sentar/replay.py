@@ -1,0 +1,114 @@
+"""Recheck the inferred movie from power-on and report which observations it explains."""
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+import shutil
+import tempfile
+
+from tools.video.movie_util import format_pad_str
+from tools.video.pipe_client import default_ratnes_cmd
+from .capture import digest
+from .emulator import Machine, advance, append_inputs, record_prefix
+from .search import Search, extend, find_start, support, witness
+from .vision import Matcher, Renderer
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def replay(command, options, movie, capture, matcher, winner, start, alignment):
+    pictures = []
+    chain = b""
+    position = -1
+    loss = 0
+    with Machine(command, options.rom, movie, movie.parent) as pipe:
+        if pipe.movie_total != start + winner.trace.end:
+            raise ValueError("recovered movie has the wrong length")
+        advance(pipe, start)
+        for step, target in enumerate(alignment):
+            while position < target:
+                frame = pipe.step_movie()
+                if frame is None:
+                    raise ValueError("movie ended during replay")
+                video = frame[0]
+                chain = extend(chain, video)
+                position += 1
+            for index in matcher.groups[step]:
+                score, metrics = matcher.inspect(index, video)
+                loss += score
+                seconds = capture.index[index][0]
+                pictures.append(dict(video_frame=index + options.skip, movie_frame=position + start,
+                                     seconds=None if seconds < 0 else seconds, **metrics))
+        if loss != winner.loss or chain != winner.chain or pipe.save() != winner.state:
+            raise ValueError("fresh movie replay disagrees with the search")
+    return pictures
+
+
+def summary(pictures, inputs):
+    peak = max(pictures, key=lambda p: p["worst_tile_mae"])
+    observed = len({p["movie_frame"] for p in pictures})
+    return dict(mean_mae=round(sum(p["mae"] for p in pictures) / len(pictures), 5),
+                exact_pictures=sum(p["max_error"] == 0 for p in pictures),
+                worst_tile_mae=peak["worst_tile_mae"], worst_video_frame=peak["video_frame"],
+                ambiguous_inputs=sum(len(row["possible"]) > 1 for row in inputs),
+                missing_pictures=len(inputs) - observed, repeated_pictures=len(pictures) - observed)
+
+
+def finish(report, command, options, movie, capture, matcher, frontier):
+    winner = frontier[0]
+    pads, alignment = witness(winner)
+    possible, ways = support(frontier, winner)
+    start = report["start_frame"]
+    append_inputs(movie, report["start_offset"]["idle"], pads)
+    pictures = replay(command, options, movie, capture, matcher, winner, start, alignment)
+    inputs = [dict(frame=start + i, pad=format_pad_str(pad),
+                   possible=[format_pad_str(p) for p in sorted(possible[i])])
+              for i, pad in enumerate(pads)]
+    report.update(status="replayed", movie_sha256=digest(movie),
+                  replay_chain_sha256=winner.chain.hex(), slips=winner.slips,
+                  histories=str(ways) if ways.bit_length() < 12000 else hex(ways),
+                  inputs=inputs, pictures=pictures, summary=summary(pictures, inputs))
+    return movie.read_text(encoding="utf-8")
+
+
+def describe(options, command, capture, region, matcher, start, offset):
+    binary = shutil.which(command[0])
+    return dict(tool="sentar", version=1, region=region, rom_sha256=digest(options.rom),
+                ratnes_sha256=digest(binary) if binary else None,
+                prefix_sha256=digest(options.prefix) if options.prefix else None,
+                video_sha256=options.video_sha256, picture_count=len(capture.index),
+                compared_pixels=matcher.view.pixels, known_frames=start, start_offset=offset,
+                start_frame=start + offset["idle"],
+                mode="beam" if options.exhaustive is None else "exhaustive",
+                pads=[format_pad_str(pad) for pad in options.pads],
+                settings={k: getattr(options, k) for k in
+                          ("skip", "frames", "fps", "raw", "crop", "corners", "overscan", "ignore",
+                           "shift", "find_start", "beam", "lookahead", "jitter", "exhaustive",
+                           "max_states")})
+
+
+def solve(capture, options):
+    command = [options.ratnes] if options.ratnes else default_ratnes_cmd(str(ROOT))
+    with tempfile.TemporaryDirectory(prefix="sentar-") as folder:
+        movie = Path(folder, "candidate.rnm")
+        start = record_prefix(command, options, movie)
+        with Machine(command, options.rom, movie, folder) as pipe:
+            if pipe.movie_total != start:
+                raise ValueError("ratnes did not record the requested prefix")
+            advance(pipe, start)
+            groups = capture.timeline(pipe.region)
+            matcher = Matcher(capture, groups, Renderer(pipe.lut), options)
+            offset = dict(idle=0, window=0, ties=1)
+            if options.find_start:
+                offset = find_start(pipe, matcher, options.find_start)
+            report = describe(options, command, capture, pipe.region, matcher, start, offset)
+            search = Search(pipe, matcher, options)
+            frontier = search.run()
+        report["search"] = search.stats
+        if not frontier:
+            report["status"] = search.failure
+            return report, None
+        text = finish(report, command, options, movie, capture, matcher, frontier)
+        if hashlib.sha256(text.encode()).hexdigest() != report["movie_sha256"]:
+            raise ValueError("movie changed during verification")
+        return report, text

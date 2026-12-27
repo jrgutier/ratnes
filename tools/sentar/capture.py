@@ -1,0 +1,164 @@
+"""Decode pictures without dropping or manufacturing frames, and index them for replay."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import struct
+import subprocess
+import zlib
+
+from tools.video.pipe_client import FRAME_HEIGHT as HEIGHT, FRAME_WIDTH as WIDTH
+from tools.video.presets import region_fps
+
+RGB_SIZE = WIDTH * HEIGHT * 3
+_PACKET = struct.Struct("<dI")  # relative seconds (negative for one sample per step), zlib byte count
+
+
+def digest(path):
+    result = hashlib.sha256()
+    with open(path, "rb") as source:
+        for chunk in iter(lambda: source.read(1 << 20), b""):
+            result.update(chunk)
+    return result.hexdigest()
+
+
+class Capture:
+    """Keep only an index and a few active pictures in memory, even for an entire run."""
+
+    def __init__(self, file):
+        self.file = file
+        self.index = []
+
+    def append(self, seconds, frame):
+        if len(frame) != RGB_SIZE:
+            raise ValueError("truncated RGB24 picture")
+        data = zlib.compress(frame, 1)
+        self.file.write(_PACKET.pack(seconds, len(data)))
+        self.index.append((seconds, self.file.tell(), len(data)))
+        self.file.write(data)
+
+    def receive(self, stream):
+        """The Mac has FFmpeg. The Linux builder only needs this stream."""
+        while True:
+            header = stream.read(_PACKET.size)
+            if not header:
+                break
+            if len(header) != _PACKET.size:
+                raise ValueError("truncated capture header")
+            seconds, size = _PACKET.unpack(header)
+            if not math.isfinite(seconds) or size > 2 * RGB_SIZE:
+                raise ValueError("invalid capture packet")
+            data = stream.read(size)
+            if len(data) != size:
+                raise ValueError("truncated capture packet")
+            self.index.append((seconds, self.file.tell(), size))
+            self.file.write(data)
+
+    def picture(self, index):
+        _, pos, size = self.index[index]
+        self.file.seek(pos)
+        data = self.file.read(size)
+        decoder = zlib.decompressobj()
+        rgb = decoder.decompress(data, RGB_SIZE + 1)
+        if not decoder.eof or decoder.unused_data or len(rgb) != RGB_SIZE:
+            raise ValueError("bad compressed RGB picture")
+        return rgb
+
+    def timeline(self, region):
+        """One group of observation indices per emulator frame. Empty groups are real gaps."""
+        if not self.index:
+            raise ValueError("no video frames in the selected range")
+        rate = float(region_fps(region))
+        groups = []
+        for number, (seconds, _, _) in enumerate(self.index):
+            at = number if seconds < 0 else int(seconds * rate + 0.5)
+            if at < len(groups) - 1 or at > len(groups) + 30:
+                raise ValueError("backwards or widely separated timestamps, specify --fps")
+            while len(groups) <= at:
+                groups.append([])
+            groups[at].append(number)
+        return groups
+
+
+def timestamps(path, skip, limit):
+    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0",
+           "-show_entries", "frame=best_effort_timestamp_time", "-of", "json"]
+    if limit:
+        # read_intervals counts packets, including those needed for decoder reordering.
+        cmd += ["-read_intervals", f"%+#{skip + limit + 64}"]
+    result = subprocess.run(cmd + [path], stdout=subprocess.PIPE, check=True)
+    rows = json.loads(result.stdout).get("frames", [])[skip:]
+    try:
+        pts = [float(row["best_effort_timestamp_time"]) for row in rows]
+    except (ValueError, KeyError) as exc:
+        raise ValueError("video lacks usable timestamps, specify --fps or --fps native") from exc
+    return [t - pts[0] for t in pts]
+
+
+def filters(options):
+    chain = []
+    if options.skip:
+        chain.append(f"trim=start_frame={options.skip}")
+    if options.crop:
+        x, y, w, h = options.crop
+        chain.append(f"crop={w}:{h}:{x}:{y}:exact=1")
+    if options.corners:
+        coords = ":".join(str(v) for v in options.corners)
+        chain.append(f"perspective={coords}:sense=source:interpolation=cubic")
+    height = HEIGHT - 2 * options.overscan
+    chain += [f"scale={WIDTH}:{height}:flags=area", "format=rgb24"]
+    if options.overscan:
+        chain.append(f"pad={WIDTH}:{HEIGHT}:0:{options.overscan}")
+    return ",".join(chain)
+
+
+def read_frames(capture, stream, options, pts):
+    if options.raw:
+        for _ in range(options.skip):
+            if len(stream.read(RGB_SIZE)) != RGB_SIZE:
+                raise ValueError("raw input ended before --skip")
+    while options.frames is None or len(capture.index) < options.frames:
+        data = stream.read(RGB_SIZE)
+        if not data:
+            break
+        number = len(capture.index)
+        if pts is not None:
+            if number >= len(pts):
+                raise ValueError("missing video timestamps, specify --fps")
+            seconds = pts[number]
+            if not math.isfinite(seconds) or seconds < 0:
+                raise ValueError("invalid video timestamps, specify --fps")
+        else:
+            seconds = number / options.fps if options.fps else -1.0
+        capture.append(seconds, data)
+    if options.frames is not None and len(capture.index) != options.frames:
+        raise ValueError(f"requested {options.frames} pictures, decoded {len(capture.index)}")
+    if not capture.index:
+        raise ValueError("no video frames in the selected range")
+
+
+def decode(capture, options):
+    path = str(Path(options.video).resolve(strict=True))
+    if not os.path.isfile(path):
+        raise ValueError("video must be a regular file")
+    if options.raw:
+        with open(path, "rb") as stream:
+            read_frames(capture, stream, options, None)
+        return
+    pts = None if options.fps is not None else timestamps(path, options.skip, options.frames)
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-map", "0:v:0",
+           "-vf", filters(options), "-fps_mode", "passthrough"]
+    if options.frames:
+        cmd += ["-frames:v", str(options.frames)]
+    cmd += ["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+        try:
+            read_frames(capture, proc.stdout, options, pts)
+        except BaseException:
+            proc.kill()
+            raise
+        if proc.wait():
+            raise ValueError("FFmpeg could not decode the recording")

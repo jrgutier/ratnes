@@ -1,0 +1,226 @@
+"""Recover held-out pad sequences from images, with no commercial ROMs or input movies."""
+from __future__ import annotations
+
+import io
+import json
+import os
+from pathlib import Path
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from harness import RATNES, ines
+from test_pipe import solid_color_rom, wait_vbl, write_ppu_byte
+from tools.sentar.capture import Capture, RGB_SIZE, decode
+from tools.sentar.cli import arguments, pads
+from tools.sentar.vision import View, Observation, Renderer, packed, _HIGH
+from tools.video.movie_util import format_pad_str
+from tools.video.pipe_client import PipeSession, pixels_to_rgb24
+
+SENTAR = ROOT / "tools" / "sentar"
+H = bytes.fromhex
+
+
+def sprite_rom(delayed=False):
+    """Eight independent moving sprites, plus a clock sprite to distinguish missing pictures."""
+    # https://www.nesdev.org/wiki/PPU_power_up_state
+    # https://www.nesdev.org/wiki/PPU_registers
+    reset = bytearray(H("78 D8 A2 FF 9A A9 00 85 00 85 01 85 02 2C 02 20"))
+    wait_vbl(reset)
+    wait_vbl(reset)
+    write_ppu_byte(reset, 0x3F00, 0x0F)
+    write_ppu_byte(reset, 0x3F11, 0x30)
+    reset += H("A2 00 A9 FF 9D 00 02 E8 D0 FA")  # hide every sprite
+    reset += H("2C 02 20 A9 80 8D 00 20")        # enable NMI
+    idle = len(reset)
+    reset += bytes((0x4C, idle, 0x80))
+
+    # https://www.nesdev.org/wiki/Controller_reading
+    # Each NMI reads all eight bits, LSB first, then optionally uses the preceding sample.
+    nmi = bytearray(H("A5 00 85 01 A2 01 8E 16 40 CA 8E 16 40 A2 08"))
+    nmi += H("AD 16 40 4A 66 00 CA D0 F7")
+    nmi += bytes((0xA5, int(delayed), 0x85, 0x03))
+    # https://www.nesdev.org/wiki/PPU_OAM
+    # Put each sprite at one of two heights. The ninth moves 4 pixels per NMI.
+    for i in range(9):
+        base = i * 4
+        nmi += H("46 03 A9 40 90 02 A9 60") if i < 8 else H("A9 A0")
+        nmi += bytes((0x8D, base, 2, 0xA9, 1, 0x8D, base + 1, 2, 0xA9, 0, 0x8D, base + 2, 2))
+        nmi += bytes((0xA9, 20 + i * 30)) if i < 8 else H("E6 02 A5 02 0A 0A")
+        nmi += bytes((0x8D, base + 3, 2))
+    nmi += H("A9 00 8D 03 20 A9 02 8D 14 40 A9 14 8D 01 20 40")
+    prg = bytearray(16384)
+    prg[:len(reset)] = reset
+    prg[0x100:0x100 + len(nmi)] = nmi
+    prg[-6:] = H("00 81 00 80 00 80")
+    return ines(prg, bytes(16) + b"\xff" * 8)
+
+
+def frames(rom, keys, start=7):
+    with PipeSession([RATNES], str(rom)) as pipe:
+        pipe.step_n(start)
+        return [pixels_to_rgb24(pipe.step(key)[0], pipe.lut) for key in keys]
+
+
+class SentarReplay(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.rom = self.folder / "game.nes"
+        self.rom.write_bytes(sprite_rom())
+
+    def run_clip(self, pictures, *args, code=0, start=7):
+        video = self.folder / "screen.rgb"
+        video.write_bytes(b"".join(pictures))
+        movie = self.folder / "out.rnm"
+        cmd = [sys.executable, "-B", str(SENTAR), str(self.rom), str(video), "--raw",
+               "--ratnes", RATNES, "--start", str(start), "-o", str(movie), *map(str, args)]
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+        self.assertEqual(done.returncode, code, done.stderr + done.stdout)
+        self.assertEqual(movie.exists(), code == 0)
+        return json.loads(movie.with_suffix(".json").read_text())
+
+    def test_all_bits_and_fresh_movie(self):
+        keys = [0xA5, 0x5A, 0xFF, 0]
+        pictures = frames(self.rom, keys)
+        self.assertEqual(len(set(pictures)), 4)
+        report = self.run_clip(pictures, "--pads", "all", "--exhaustive", 0)
+        self.assertEqual(report["histories"], "1")
+        self.assertEqual(report["summary"]["exact_pictures"], len(keys))
+        self.assertEqual([r["possible"] for r in report["inputs"]], [[format_pad_str(k)] for k in keys])
+        with PipeSession([RATNES], str(self.rom), movie=str(self.folder / "out.rnm")) as pipe:
+            self.assertEqual(pipe.skip_movie(7), 7)
+            for picture in pictures:
+                self.assertEqual(pixels_to_rgb24(pipe.step_movie()[0], pipe.lut), picture)
+            self.assertIsNone(pipe.step_movie())
+
+    def test_lookahead_and_invisible_tail(self):
+        self.rom.write_bytes(sprite_rom(delayed=True))
+        keys = [1, 2, 0, 1, 0, 1]
+        report = self.run_clip(frames(self.rom, keys), "--pads", ".,A,B", "--beam", 1, "--lookahead", 1)
+        self.assertEqual([p["pad"] for p in report["inputs"][:-1]], [format_pad_str(k) for k in keys[:-1]])
+        self.assertGreater(report["search"]["pruned"], 0)
+        self.assertEqual(report["summary"]["exact_pictures"], len(keys))
+
+    def test_exact_ambiguity_survives_state_merges(self):
+        self.rom.write_bytes(solid_color_rom(0x22))
+        report = self.run_clip(frames(self.rom, [0, 1, 0, 2]), "--pads", ".,A,B", "--exhaustive", 0)
+        self.assertEqual(report["histories"], "81")
+        self.assertEqual(report["summary"]["ambiguous_inputs"], 4)
+        self.assertEqual(report["search"]["peak_states"], 1)
+
+    def test_no_match_does_not_emit_a_movie(self):
+        report = self.run_clip(frames(self.rom, [0, 1]), "--pads", ".", "--exhaustive", 0, code=1)
+        self.assertEqual(report["status"], "no_match")
+        self.assertEqual(report["search"]["stopped_at_step"], 1)
+
+    def test_state_limit_is_inconclusive(self):
+        self.rom.write_bytes(sprite_rom(delayed=True))
+        report = self.run_clip(frames(self.rom, [0]), "--pads", ".,A", "--exhaustive", 0,
+                               "--max-states", 1, code=3)
+        self.assertEqual(report["status"], "state_limit")
+
+    def test_delayed_input_only_last_is_ambiguous(self):
+        self.rom.write_bytes(sprite_rom(delayed=True))
+        keys = [0, 1, 2, 0]
+        report = self.run_clip(frames(self.rom, keys), "--pads", ".,A,B", "--exhaustive", 0)
+        self.assertEqual(report["histories"], "3")
+        for row, key in zip(report["inputs"][:-1], keys):
+            self.assertEqual(row["possible"], [format_pad_str(key)])
+        self.assertEqual(report["inputs"][-1]["possible"], [format_pad_str(i) for i in range(3)])
+
+    def test_noise_occlusion_and_jitter(self):
+        keys = [0, 1, 1, 2, 2, 2, 0, 1]
+        clean = frames(self.rom, keys)
+        order = [0, 1, 1, 2, 3, 5, 6, 7]
+        noisy = []
+        rng = random.Random(51)
+        for index in order:
+            pic = bytearray(clean[index])
+            for _ in range(3000):
+                pic[rng.randrange(RGB_SIZE)] = rng.randrange(256)
+            pic[:3 * 256 * 16] = b"\x80" * (3 * 256 * 16)
+            noisy.append(pic)
+        report = self.run_clip(noisy, "--pads", ".,A,B", "--jitter", 1, "--ignore", "0,0,256,16")
+        self.assertEqual([r["movie_frame"] - 7 for r in report["pictures"]], order)
+        self.assertEqual([r["pad"] for r in report["inputs"]], [format_pad_str(k) for k in keys])
+        self.assertEqual(report["summary"]["missing_pictures"], 1)
+        self.assertEqual(report["summary"]["repeated_pictures"], 1)
+        self.assertLess(report["summary"]["mean_mae"], 3)
+
+    def test_bounded_color_error_and_translation(self):
+        keys = [1, 0, 3]
+        shifted = []
+        for picture in frames(self.rom, keys):
+            moved = bytes(3) + picture[:-3]
+            shifted.append(moved.translate(bytes(min(255, i + 4) for i in range(256))))
+        report = self.run_clip(shifted, "--pads", ".,A,AB", "--shift", 1, "--exhaustive", 4)
+        self.assertEqual(report["histories"], "1")
+        self.assertEqual([r["shift"] for r in report["pictures"]], [[1, 0]] * len(keys))
+        self.assertEqual([r["max_error"] for r in report["pictures"]], [4] * len(keys))
+
+    def test_search_for_idle_opening(self):
+        report = self.run_clip(frames(self.rom, [0] * 10), "--pads", ".", "--find-start", 10, start=0)
+        self.assertEqual(report["start_frame"], 7)
+        self.assertEqual(report["start_offset"]["ties"], 1)
+        self.assertEqual(report["summary"]["exact_pictures"], 10)
+
+    def test_low_rate_missing_input_is_unknown(self):
+        pictures = frames(self.rom, [1, 0, 1])[::2]
+        report = self.run_clip(pictures, "--fps", 30, "--pads", ".,A", "--exhaustive", 0)
+        self.assertEqual(report["histories"], "2")
+        self.assertEqual([r["movie_frame"] for r in report["pictures"]], [7, 9])
+        self.assertEqual(report["inputs"][1]["possible"], ["........", ".......A"])
+
+
+class SentarVideo(unittest.TestCase):
+    def options(self, *args):
+        return arguments().parse_args(["game.nes", "screen.mkv", "-o", "out.rnm", *args])
+
+    def test_channel_loss_and_emphasis(self):
+        lut = [bytes([i >> 8, i & 255, i % 79]) for i in range(512)]
+        renderer = Renderer(lut)
+        for pixel in (b"\xff\0", b"\x03\x01"):
+            frame = pixel * (256 * 240)
+            self.assertEqual(renderer.rgb(frame), pixels_to_rgb24(frame, lut))
+        actual = bytes(range(256)) * 720
+        reference = actual[::-1]
+        observation = Observation(View(self.options()), reference)
+        score, _ = observation.compare(actual, packed(actual, _HIGH), None)
+        self.assertEqual(score, sum(min(56, abs(a // 2 - b // 2)) for a, b in zip(actual, reference)))
+
+    def test_rate_and_truncation(self):
+        capture = Capture(io.BytesIO())
+        for seconds in (0.0, 0.005, 0.04, 0.05):
+            capture.append(seconds, bytes(RGB_SIZE))
+        self.assertEqual(capture.timeline("ntsc"), [[0, 1], [], [2], [3]])
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            capture.append(1.0, b"x")
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            Capture(io.BytesIO()).receive(io.BytesIO(capture.file.getvalue()[:-1]))
+        self.assertEqual(pads(".,A,RA,T,S,AB"), [0, 1, 129, 8, 4, 3])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
+    def test_lossless_recording_crop_timestamps_and_skip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "recording with spaces.mkv")
+            data = [bytes([i * 60, 50, 40]) * (256 * 240) for i in range(4)]
+            cmd = ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                   "-s", "256x240", "-framerate", "30", "-i", "pipe:0", "-vf",
+                   "scale=512:480:flags=neighbor,pad=600:500:44:10", "-c:v", "ffv1",
+                   "-pix_fmt", "bgr0", str(path)]
+            subprocess.run(cmd, input=b"".join(data), check=True)
+            options = self.options("--crop", "44,10,512,480", "--skip", "1", "--frames", "2")
+            options.video = path
+            capture = Capture(io.BytesIO())
+            decode(capture, options)
+            self.assertEqual(capture.timeline("ntsc"), [[0], [], [1]])
+            self.assertEqual([capture.picture(i) for i in range(2)], data[1:3])

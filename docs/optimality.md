@@ -910,6 +910,39 @@ For plans that exceed the distance budget, use the streaming command above.
 Changes to source or receiver states require a new plan and a fresh check
 of proposed links.
 
+### Keeping fractional position across handoffs
+
+A movement bound can lose credit each time a handoff rounds away a
+fraction of a pixel. The motion planner keeps one price for each possible
+fraction. For example, try seven steps with a credit of 640 per step and
+the following upper bounds on displacement, in units of 1/256 pixel.
+
+```sh
+python3 tools/liftcheck/motion.py --base 25088 --credit 640 --quantum 128 --require 26625 272 304 336 368 400 432 464
+```
+
+The last column gives the price left after subtracting the position term
+rounded down to half pixels. At step seven the minimum is 26752, enough
+to cover 26625 for every starting fraction. Keeping just the smallest
+residual at every handoff would give 26368. The optional `--require`
+also works backward and reports any shortfall by starting fraction.
+
+For a branching graph, pass caps `(node, fraction, upper)` and edges
+`(source, destination, advance, credit)` to `motion.ceilings`. For
+each node the price is monotone and satisfies `P(x + width) = P(x) + width`.
+An edge requires `P_dst(x + d) <= P_src(x) + credit` for every
+`d <= advance`. Monotonicity makes the largest displacement sufficient.
+Subtracting the position converts each edge to a difference constraint
+with weight `credit - advance`. If the starting caps can reach a cycle
+whose advance exceeds its credit, no finite prices work. Otherwise the
+solver returns the greatest allowed prices at all reachable nodes.
+`motion.requirements` takes lower bounds instead and returns the least
+upstream prices needed to meet them.
+
+These calculations depend on the supplied graph and movement bounds.
+The certificate must still cover every machine transition, including
+the ones that establish those bounds.
+
 ### Checking a few gate books before replaying the whole proof
 
 Use `tools/liftcheck/screen.py` to isolate a failure or divide a first pass

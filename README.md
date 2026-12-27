@@ -180,6 +180,17 @@ python3 tools/sentar 'Super Mario Bros. (World).nes' stream.webm --preset smb \
     --frames 600 -o run.rnm --review run.html
 ```
 
+On [Niftski’s 4:54.299](https://www.youtube.com/watch?v=gWerwfLe-MU&t=25s),
+the two-game stream preset found the game rectangle and timed the menu. We hid the
+top 64 rows of the screen. Starting with a menu script and **no gameplay
+inputs**, sentar recovered an [18,332-row RNM](tools/sentar/examples/niftski-run.rnm)
+that replays from power-on through the axe. The
+[video timestamps](tools/sentar/recordings.md#from-the-stream-to-the-axe)
+give **4:54.317** and the replay gives **4:54.299**. The chart counts each
+extra or missing picture along the way.
+
+![Replay alignment for Niftski’s stream. 171 unsampled steps and 143 repeated pictures leave a net difference of 28.](tools/sentar/examples/niftski-clock.svg)
+
 We hid the controller and frame counter in [Kryisu’s 4:57.976](https://archive.org/details/4-57_20261130).
 Starting with a menu script and the two-game cartridge, sentar found a
 [19,487-row movie](tools/sentar/examples/kryisu-hidden.rnm) that tracks the game
@@ -205,7 +216,7 @@ python3 tools/sentar inputs tools/sentar/examples/kryisu-reconstruction.rnm tool
 
 | Watch the recording | Try the reconstruction |
 | --- | --- |
-| [Niftski’s 4:54.299](https://www.youtube.com/watch?v=gWerwfLe-MU&t=25s) | [Opening movie](tools/sentar/examples/niftski-opening.rnm) · first inferred A press at video frame 1,616 |
+| [Niftski’s 4:54.299](https://www.youtube.com/watch?v=gWerwfLe-MU&t=25s) | [Full run](tools/sentar/examples/niftski-run.rnm) · [timing check](tools/sentar/examples/niftski-run.json) · first inferred A press at picture 1,616 |
 | [LeKukie’s 4:54.365](https://www.youtube.com/watch?v=c8mZMi1FyU0&t=22s) | [Opening movie](tools/sentar/examples/lekukie-opening.rnm) · first inferred A press at video frame 1,418 |
 | [Kosmic’s April Fools video](https://www.youtube.com/watch?v=hDitYMLZ1QU&t=11s) | [CRT camera](tools/sentar/examples/kosmic-crt.rnm) and [direct capture](tools/sentar/examples/kosmic-direct.rnm) · three A presses within one frame, assuming Right+B |
 | [Ghosts ’n Goblins jumps](https://www.youtube.com/watch?v=vaUaaefKrTY&t=326s) | [Slow-motion replay](tools/sentar/recordings.md#a-slow-motion-repeat) · 245 pictures matched an earlier passage at half speed |

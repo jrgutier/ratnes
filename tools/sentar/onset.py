@@ -61,9 +61,9 @@ def candidates(view, rows, before, after):
     return matched
 
 
-def signature(view, rgb):
+def signature(view, rgb, dx=0, dy=0):
     """Identify the replay patch without including the game's pixels in a record."""
-    return hashlib.sha256(view.extract(rgb)).hexdigest()
+    return hashlib.sha256(view.extract(rgb, dx, dy)).hexdigest()
 
 
 def transition(capture, reference, opts, data, point, box, gallery):

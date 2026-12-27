@@ -42,7 +42,9 @@ Our tests ran the development executable through the [builder](../builder.sh).
 The commands below assume a local Linux executable. For the builder, add
 `--builder` after `tools/sentar` or the subcommand, use the builder's ROM
 path and add `--send-tas` for a local reference or `--send-candidate` for a
-local input hypothesis. The `compare` command needs only the two videos.
+local input hypothesis. For `verify`, add `--send-movie` to send a local
+RNM. Long searches can exceed the default builder timeout. We set
+`RATNES_TIMEOUT=2300`. The `compare` command needs only the two videos.
 Use new output names on every run.
 
 ### Replay the examples without repeating the search
@@ -59,12 +61,13 @@ python3 tools/sentar verify "$combo" "$src/4 57.mp4" "$ex/kryisu-reconstruction.
 python3 tools/sentar verify "$combo" "$src/4 57.mp4" "$ex/kryisu-hidden.rnm" \
     --review "$out/hidden-check.html"
 python3 tools/sentar verify "$smb" "$src/gWerwfLe-MU.webm" "$ex/niftski-opening.rnm"
+python3 tools/sentar verify "$combo" "$src/gWerwfLe-MU.webm" "$ex/niftski-run.rnm"
 python3 tools/sentar verify "$smb" "$src/c8mZMi1FyU0.webm" "$ex/lekukie-opening.rnm"
 python3 tools/sentar verify "$smb" "$src/hDitYMLZ1QU.mkv" "$ex/kosmic-crt.rnm"
 python3 tools/sentar verify "$smb" "$src/hDitYMLZ1QU.mkv" "$ex/kosmic-direct.rnm"
 ```
 
-All six checks reproduced the recorded measurements. Source encodes are
+All seven checks reproduced the recorded measurements. Source encodes are
 identified by [file hashes](#source-fingerprints) below. A different
 transcode of the same run needs a fresh comparison.
 
@@ -524,7 +527,9 @@ search. Neither an elapsed time nor the posted result enters the fit.
 The file clock and the console clock answer different questions. The
 first divides time into video samples, some repeated or dropped. The
 second counts the steps of this particular replay. [The run listing](https://www.speedrun.com/smb1/runs/ylw8epxz)
-gives 4:54.299. Matching that time does not make the inferred inputs unique.
+gives 4:54.299. Download the [RNM](examples/niftski-run.rnm) and its
+[verification record](examples/niftski-run.json). Matching that time does
+not make the inferred inputs unique.
 
 For example, a separate development run started with the same 644 menu
 rows. We continued it in stages, revisiting the last part of each
@@ -533,6 +538,50 @@ on the same picture. **233 controller rows differed.** Five video
 pictures mapped to different replay rows. On the common video clock,
 17,428 of 17,660 complete pads agreed, including 251 shared A presses.
 That compares two estimates. Neither is a log from the player's pad.
+
+### Checking the clock with hidden pixels
+
+Try to reproduce that time without giving the checker either picture
+number. The reference is the [blind Kryisu reconstruction](examples/kryisu-hidden.json).
+It supplies two rectangles and the hashes of the rendered pixels just
+after each event. The checker ignores any saved marks in the target record.
+
+```sh
+ex=tools/sentar/examples
+python3 tools/sentar verify "$combo" "$src/gWerwfLe-MU.webm" "$ex/niftski-run.rnm" \
+    --cues-from "$ex/kryisu-hidden.json" --cue-shift 1 --audit-clock 2 \
+    --holdout 204,22,30,12 --holdout 24,24,48,8 --holdout 152,24,24,8 \
+    --review "$out/clock.html" -o "$out/clock.json"
+python3 tools/sentar time "$out/clock.json" --chart "$out/clock.svg"
+```
+
+We first tried the two rectangles at fixed positions. The start matched.
+The finish failed because the castle had scrolled one pixel further.
+Allowing a one-pixel offset found exactly one start and one finish.
+Both patches matched exactly between replays. Both changes also matched
+the adjacent video pictures under the recorded tolerances.
+
+![Where the clocks separate during the run](examples/niftski-clock.svg)
+
+The tracker ignored the top 64 lines throughout gameplay. We checked
+three areas there on **all 17,660 pictures**. The level number always
+fit. The timer and score both disagreed on the same 263 pictures,
+including the rapid countdown at the first flagpole. Moving those
+263 pictures by at most two rows resolves every disagreement while
+keeping the movie fixed and all playfield comparisons valid. The
+saved clock is still the original one. See `holdout.moves` for a second
+alignment. Even before checking the HUD, **4,989** pictures could each
+move on some valid alignment within ±2 rows. Every one of those
+ordered alignments still gives **17,687 frames** between the two marks.
+The first mark is the very first tracked picture. For the adjacent
+transition check, sentar decodes its predecessor separately.
+
+We also tried the coin counter at `96,24,24,8`. Stream alerts overlap
+this region. **2,159** pictures still failed with that box included.
+Using only its leftmost 16 pixels removed those failures, at the cost
+of losing part of the counter. We excluded the coin counter from the
+three-region result above. This illustrates why a disagreement needs
+inspection, especially around overlays.
 
 ### When an input matters 22 seconds later
 

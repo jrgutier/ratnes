@@ -47,6 +47,42 @@ power-on state, palette, camera or a search that discarded the right branch.
 [TAS comparisons](#look-for-a-known-tas) · [Two recordings](#compare-two-recordings) ·
 [Limits and reports](#read-the-report)
 
+### From a stream to a timed RNM
+
+Try the [untrimmed WebM of Niftski's 4:54.299](https://archive.org/details/youtube-gWerwfLe-MU)
+with your copy of the two-game cartridge. Run from the repository
+root with a [built copy of ratnes](#start-with-a-short-clip). The search
+can take many minutes. Use a scratch volume for the temporary frames.
+
+```sh
+combo='Super Mario Bros. + Duck Hunt (USA).nes'
+video=gWerwfLe-MU.webm
+ex=tools/sentar/examples
+python3 tools/sentar "$combo" "$video" --preset smb-combo-stream --frames 17660 \
+    -o inferred.rnm --review inferred.html
+python3 tools/sentar verify "$combo" "$video" inferred.rnm --audit-clock 2 \
+    --cues-from "$ex/kryisu-hidden.json" --cue-shift 1 \
+    --holdout 204,22,30,12 --holdout 24,24,48,8 --holdout 152,24,24,8 \
+    -o timed.json --review timed.html
+python3 tools/sentar time timed.json --chart clock.svg
+```
+
+The first command finds the game screen and fits a menu script. It
+uses the playfield alone to infer gameplay. The second replays the
+movie from power-on and looks for the start and finish using visual
+cues from a **different run**. Neither command needs the posted time or
+the picture numbers of the two events. The picture budget here was
+chosen to cover this run through its finish. A different recording
+may need a [longer search](#resume-a-partial-search).
+
+![Timeline of gaps and repeats in the 4:54.299 reconstruction](examples/niftski-clock.svg)
+
+To skip the search, substitute [the example movie](examples/niftski-run.rnm)
+at `"$ex/niftski-run.rnm"` for `inferred.rnm` in the second command.
+The [measurements](recordings.md#checking-the-clock-with-hidden-pixels)
+include a check against the score, level and timer that the search could
+never see. Inspect the pictures and timing uncertainties in `timed.html`.
+
 ### A complete public recording
 
 We reconstructed [Kryisu’s recorded 4:57.976](https://archive.org/details/4-57_20261130)
@@ -313,7 +349,10 @@ shows the selection screen, the title, the world number and gameplay.
 The first level can look identical after several different waits.
 
 Sentar measures the largest cut during up to 600 idle rows before
-Start and another in the first 32 rows afterwards. It searches for
+Start and another in the first 32 rows afterwards. For a script with
+Select presses during that wait, the observation window extends across
+the toggles up to 1,200 rows. The fitted Start can still move only in
+the final idle stretch after Select. Sentar searches for
 each pair of adjacent pictures near the expected time, relative to the
 final transition. It ignores weak, missing and closely tied matches.
 The interval from the first cut estimates the total wait. The interval
@@ -1037,6 +1076,14 @@ nearby adjacent video pictures using the [same checks](#independently-test-two-v
 The recording itself can differ in color or compression within the
 stored limits. The target replay must use compatible graphics and palette.
 The tool never takes a movie, command or file path from the reference.
+
+Add `--cue-shift 1` for a one-pixel scrolling difference between the two
+games. This searches up to one pixel on **each axis** in the target replay
+for each event. The same translated rectangle is then checked in the video.
+The patch still has to match exactly between replays. Adjacent positions
+showing the same event on the same picture and row count once. The nearest
+one wins. `location.shifts` records the offsets. The default is zero and
+the maximum is four. The recording's own registration stays fixed.
 
 One pair in order on both clocks gives new marks. If there is no such
 pair, or more than one, the replay check still runs. The command writes

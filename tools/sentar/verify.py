@@ -136,9 +136,11 @@ def check(options, data, opts):
             if data["capture_sha256"] and capture.signature.hexdigest() != data["capture_sha256"]:
                 raise ValueError("decoded RGB or timestamps differ, check the FFmpeg build and video settings")
             if options.cues_from:
-                from .cue_transfer import locate
+                from .cue_transfer import locate, translated
                 data["location"] = locate(capture, ref, opts, data)
                 data["marks"] = data["location"]["marks"]
+                if data["marks"]:
+                    opts.cues = [translated(box, s) for box, s in zip(opts.cues, data["location"]["shifts"])]
             report, gallery = remeasure(capture, ref, info, data, opts, options.review)
             if options.cues_from:
                 report["location"] = data["location"]
@@ -167,6 +169,11 @@ def checks(parser, options, data):
         if options.cues or options.time:
             parser.error("--cues-from replaces --time and --cues")
         opts.cues, opts.cue_hashes, opts.cue_source = template(options.cues_from)
+        opts.cue_shift = options.cue_shift or 0
+        if not 0 <= opts.cue_shift <= 4:
+            parser.error("--cue-shift must be 0..4 pixels")
+    elif options.cue_shift is not None:
+        parser.error("--cue-shift needs --cues-from")
     if opts.cues:
         from .onset import area
         if not options.cues_from and (not data["marks"] or not data["marks"][0]):
@@ -200,6 +207,8 @@ def arguments():
                         help="check the two marked transitions in explicit rectangles, even inside masks")
     parser.add_argument("--cues-from", type=Path, metavar="CHECK",
                         help="locate both events using replay patch digests from a previous --cues check")
+    parser.add_argument("--cue-shift", type=int, metavar="N",
+                        help="also look for each cue up to N pixels away in the new replay (0..4)")
     parser.add_argument("--cue-window", type=int, metavar="N",
                         help="search up to N rows either side of each mapped mark, default 8 (1..120)")
     parser.add_argument("--holdout", action="append", type=cli.coordinates, metavar="X,Y,W,H",

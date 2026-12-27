@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 
+from tools.video.movie_util import parse_pad_str
 from .menu import pulse
+
+SELECT = parse_pad_str("S")
 
 
 def peak(ref, measure, interval, channels):
@@ -46,9 +49,16 @@ def find(pads, radius, anchor, pattern, video, steps, skip):
     """Clock changes before the press move both cues. Changes after it vary only one wait."""
     low, press, _ = pulse(pads)
     row = pattern[3]
+    # Toggling the cursor can keep a title visible longer. Only the
+    # observation window crosses Select, the editable wait still ends there.
+    if low and pads[low - 1] == SELECT:
+        while low and pads[low - 1] in (0, SELECT):
+            low -= 1
+        before = range(max(1, low + 1, press - 1200), press)
+    else:
+        before = range(max(1, low + 1, press - 600), press)
     # A cut earlier than the pulse constrains total duration. A cut
     # immediately after it estimates the time from Start to gameplay.
-    before = range(max(1, low + 1, press - 600), press)
     after = range(press + 1, min(press + 33, row))
     pre = observe("before", before, radius * 2 + 4, anchor, pattern, video, steps, skip)
     post = observe("after", after, radius + 4, anchor, pattern, video, steps, skip)

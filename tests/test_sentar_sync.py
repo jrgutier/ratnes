@@ -86,6 +86,34 @@ def defaults():
 
 
 class SentarVideoSync(unittest.TestCase):
+    def test_shifted_cue_moves_the_target_box_without_moving_the_video(self):
+        opts = defaults()
+        opts.track, opts.skip, opts.cue_window = 0, 0, 2
+        opts.cue_shift = 1
+        self.assertEqual(set(cue_transfer.offsets([0, 0, 8, 8], opts)), {(0, 0), (1, 0), (0, 1), (1, 1)})
+        opts.cues = [[31, 20, 8, 8], [30, 20, 8, 8]]
+        original = opts.cues.copy()
+
+        def block(color):
+            frame = bytearray(RGB_SIZE)
+            for y in range(20, 28):
+                i = (y * 256 + 30) * 3
+                frame[i:i + 24] = bytes((color,)) * 24
+            return bytes(frame)
+
+        black, on, off = block(0), block(140), block(45)
+        view = onset.area(opts, opts.cues[1])
+        opts.cue_source = "example"
+        opts.cue_hashes = [onset.signature(view, patch) for patch in (on, off)]
+        frames = SimpleNamespace(picture=[black, on, off].__getitem__)
+        record = dict(offsets=None, start_frame=0, changes=[[0, 0]], movie_frames=3, picture_count=3)
+        result = cue_transfer.locate(frames, frames, opts, record)
+        self.assertEqual(result["marks"], [1, 2])
+        self.assertEqual(result["shifts"], [[-1, 0], [0, 0]])
+        self.assertEqual(opts.cues, original)
+        opts.cue_shift = 0
+        self.assertEqual(cue_transfer.locate(frames, frames, opts, record)["status"], "no_match")
+
     def test_unique_event_pair_must_be_in_order_on_both_clocks(self):
         rand = random.Random(80)
         for _ in range(100):
@@ -728,6 +756,11 @@ class SentarVideoSync(unittest.TestCase):
         footage = [0] * 21 + [50] * 20 + [0] * 16 + [60] * 4
         pattern = (ref.__getitem__, lambda a, b: abs(a - b), 1, 40, 60)
         cues = menu_cues.find(pads, 10, 57, pattern, footage.__getitem__, range(len(footage)), 400)
+        cursor = pads.copy()
+        cursor[12] = cursor[15] = menu_cues.SELECT
+        toggled = menu_cues.find(cursor, 10, 57, pattern, footage.__getitem__, range(len(footage)), 400)
+        self.assertEqual(cues, toggled)
+        self.assertEqual(menu_cues.pulse(cursor)[0], 16)
         self.assertEqual([c["video_frame"] for c in cues], [421, 441])
         self.assertEqual([c["delta"] for c in cues], [6, -2])
         trials = [dict(press=20, start_frame=44, loss=7), dict(press=28, start_frame=50, loss=7),

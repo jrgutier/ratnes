@@ -19,6 +19,7 @@ power-on state, palette, camera or a search that discarded the right branch.
 | A recording and matching ROM | `python3 tools/sentar game.nes capture.mp4 --frames 120 -o guess.rnm` | A beam-search hypothesis checked by fresh replay |
 | A clean, long emulator capture | Add `--track 0 --keep-prefix --fps native` | A movie matching the measured pixels up to the first unresolved mismatch |
 | A known opening somewhere in a stream | `python3 tools/sentar sync game.nes video.mp4 --prefix opening.rnm -o times.json` | Candidate video and movie rows and presentation times |
+| Two visible events in a replay report | `python3 tools/sentar time recovered.json 664 18542` | Elapsed console frames, video time and the effect of gaps |
 | A readable controller display | Add `--display profile.json` | A movie based on the display with gaps identified |
 | A test of blind recovery | Add `--check-display profile.json` | Agreement and button timing against a display hidden during search |
 | A possible source TAS | `python3 tools/sentar scan game.nes clip.mp4 --tas reference.fm2 -o scan.json --review scan.html` | Intervals to review against a supplied movie |
@@ -42,7 +43,7 @@ describes this particular video layout and counter font.
 ```sh
 python3 tools/sentar 'Super Mario Bros. + Duck Hunt (USA).nes' '4 57.mp4' \
   --skip 74 --start 11 --display tools/sentar/examples/kryisu.json \
-  --beam 2 --lookahead 8 -o recovered.rnm --review recovered.html
+  --beam 2 --lookahead 8 --time 664 18542 -o recovered.rnm --review recovered.html
 ```
 
 The standalone Super Mario Bros. ROM with a different title wait reached 8-2
@@ -162,6 +163,33 @@ A repeated restart or static menu can leave several times plausible.
 Automatic extraction stops before writing a movie in those cases. Narrow
 the interval with `--skip` or select a different anchor. Scores rank
 candidates and have no probabilistic interpretation.
+
+### Time two events
+
+Pick the first **source video picture number** that shows each event,
+counting from zero before any trimming. Use `--time FIRST LAST` with
+`--review` during extraction to include the two pictures and their
+immediate predecessors in the HTML. The same calculation is available
+afterwards with no ROM, emulator or video.
+
+```sh
+python3 tools/sentar time recovered.json 664 18542
+python3 tools/sentar time recovered.json 664 18542 --json
+```
+
+The [full recording](recordings.md#check-the-time-independently) yields
+17,908 console frames or **4:57.976**, against 17,878 intervals in the MP4.
+Sentar subtracts the two movie row numbers and divides by the region's
+[rational frame rate](../video/presets.py). The recording clock uses
+timestamps or the explicit frame rate and is absent with `--fps native`.
+
+For an event first seen at row 104 after row 101, the earliest possible
+onset is 102 and the latest is 104 on this alignment. The timing report
+uses both endpoints' windows to bracket the elapsed frames. If either
+mark lacks a prior observation or repeats the preceding movie row, there
+is no such bracket. This range only accounts for missing observations.
+A wrong alignment, replay divergence or different timing rule can move
+either event. Inspect the images and check the category's rules.
 
 ### Align the start
 
@@ -283,7 +311,7 @@ An optional `counter` gives the leftmost digit's `x` and `y`, its `width` and
 `height`, horizontal `step`, number of `digits`, brightness `threshold` and ten
 integer `templates` for digits 0 through 9. A dark pixel sets bit
 `row × width + column` within that digit. Bit zero is the top left. This
-recognizer requires exact glyph masks. It accepts up to nine digits, each
+recognizer requires exact glyph masks by default. It accepts up to nine digits, each
 at most 256 pixels. It assumes one count per input row and no wraparound.
 It can interpolate up to 30 consecutive unreadable counter pictures between
 known endpoints. The counter cannot run backwards or advance by more than
@@ -296,6 +324,28 @@ gameplay. When adjacent readings agree, a hidden tap can still be missed.
 Inspect `inputs[].source` and `tried`, plus the report's `display` counts.
 `--start` still sets the initial state. A displayed counter value does not
 reconstruct missing gameplay before the clip.
+
+For a **zero-based movie row counter** and an idle unseen opening, use
+`--counter-start N` instead of manually setting `--start`. This checks up
+to N pictures after `--skip` for a counter in 0–30, either at the beginning
+or immediately after a decrease. Four more readings must confirm the new
+sequence. Each increment must be 0–4 and the five readings must span at
+least two steps. Multiple starts or no start stop the search. Narrow the
+window or provide the opening manually. The report records the assumed
+idle prefix and the five readings. A one-based, unrelated or deliberately
+altered counter can give a plausible but wrong start.
+
+If recompression damages the digits, try `--fit-counter` with `--display`.
+This fits two brightness levels per picture, rejects contrast below 40
+levels and ranks the ten templates by how strongly the wrong pixels
+disagree with the fitted threshold. A digit with a cost of at least
+0.75 times the contrast is discarded. At most eight numbers survive.
+A separate search chooses a nondecreasing sequence of these readings.
+Deviating from the timestamp cadence costs 0.10 per row in normalized
+brightness units. This can correct a damaged glyph or smooth away a real
+timing irregularity. Check the original, nearest and selected readings in
+`display.counter_fit.edits` and compare with a strict run. Counter fitting
+never uses the game, a TAS or the button readings to choose the digits.
 
 To **evaluate blind inference**, use `--check-display profile.json` instead.
 The solver gets the exclusion rectangles and uses neither the buttons nor the

@@ -130,6 +130,52 @@ class Track(Backtrack):
                     break
                 yield i, [before] * duration + path[i + duration:]
 
+    def endings(self, start, base):
+        """A correction to an old event can still need a fresh button change."""
+        yield start, base
+        for duration in (2, 1, 3):
+            if duration >= len(base):
+                continue
+            for last in self.choices(base[-duration]):
+                if last != base[-duration]:
+                    yield start, base[:-duration] + [last] * duration
+
+    def filled(self, end):
+        """Remove a single interruption before a new input."""
+        path = [*self.pads, self.held()]
+        first = next(iter(self.checkpoints))
+        for i in range(end - 2, max(first - 1, 0, end - 12), -1):
+            if path[i - 1] == path[i + 1] and path[i] != path[i - 1]:
+                yield from self.endings(i, [path[i - 1], *path[i + 1:]])
+
+    def chords(self, end):
+        """An entire hold may have missed one button even after the direction changed."""
+        first = next(iter(self.checkpoints))
+        path = [*self.pads, self.held()]
+        stop = end
+        for start in range(end - 1, first - 1, -1):
+            if start != first and path[start] == path[start - 1]:
+                continue
+            length, stop = stop - start, start
+            if length < 8 or not path[start]:
+                continue
+            for index in range(16):
+                bit = 1 << index
+                held = path[start] ^ bit
+                if held not in self.allowed:
+                    continue
+                revised = [(p & ~bit) | (held & bit) for p in path[start:]]
+                if not all(p in self.allowed for p in revised):
+                    continue
+                # Close isolated one-row interruptions as a separate trial.
+                closed = revised.copy()
+                for k in range(1, len(closed) - 1):
+                    if revised[k - 1] == revised[k + 1]:
+                        closed[k] = revised[k - 1]
+                if revised != closed:
+                    yield from self.endings(start, closed)
+                yield from self.endings(start, revised)
+
     def releases(self, end):
         """Try a return to neutral after an old tap before enumerating distant starts."""
         if 0 not in self.allowed:
@@ -140,6 +186,20 @@ class Track(Backtrack):
                 if i + 1 < end:
                     yield i + 1, [0] * (end - i)
                 yield i, [0] * (end - i + 1)
+
+    def interruptions(self, end):
+        """Lift one button for a short interval before the most recent switch."""
+        first = next(iter(self.checkpoints))
+        path = [*self.pads, self.held()]
+        for duration in range(1, 7):
+            for i in range(end - duration - 2, max(first - 1, end - 14), -1):
+                pad = path[i]
+                if not pad or any(x != pad for x in path[i:i + duration + 1]):
+                    continue
+                for index in range(pad.bit_length() - 1, -1, -1):
+                    lifted = pad & ~(1 << index)
+                    if lifted != pad and lifted in self.allowed:
+                        yield from self.endings(i, [lifted] * duration + path[i + duration:])
 
     def rolls(self, end, distant=False):
         """Split a change into two taps. An older pair may be followed by a new change."""
@@ -163,12 +223,10 @@ class Track(Backtrack):
                         if start + 2 > end:
                             continue
                         base = [new, 0, old] + [0] * (end - start - 2)
-                        yield start, base
                         if distant:
-                            for duration in (1, 2, 3):
-                                for press in self.choices(0):
-                                    if press:
-                                        yield start, base[:-duration] + [press] * duration
+                            yield from self.endings(start, base)
+                        else:
+                            yield start, base
 
     def subsets(self, pad):
         """Visit small subchords first."""
@@ -332,6 +390,13 @@ class Track(Backtrack):
         state, chain = self.checkpoints[len(self.pads)]
         return [Node(state, trace, chain=chain)]
 
+    def methods(self, i):
+        """Prioritize local changes over increasingly expensive edits to older holds."""
+        return (self.proposals(i), self.rolls(i), self.pulses(i), self.slides(i), self.releases(i),
+                self.echoes(i), self.filled(i), self.chords(i), self.pivots(i), self.taps(i),
+                self.pairs(i), self.interruptions(i), self.pauses(i), self.rolls(i, True),
+                self.proposals(i, True))
+
     def run(self):
         self.checkpoints[0] = self.machine.save(), b""
         for i in range(self.n):
@@ -341,11 +406,10 @@ class Track(Backtrack):
                 self.accept(pad, video)
             else:
                 choice = None
-                for proposals in (self.proposals(i), self.rolls(i), self.pulses(i), self.slides(i), self.releases(i),
-                                  self.echoes(i), self.pivots(i), self.taps(i), self.pairs(i),
-                                  self.pauses(i), self.rolls(i, True), self.proposals(i, True)):
-                    if choice is None and not self.failure:
-                        choice = self.repair(i, proposals)
+                for proposals in self.methods(i):
+                    choice = self.repair(i, proposals)
+                    if choice is not None or self.failure:
+                        break
                 if choice is None:
                     self.stop(self.failure or "tracking_lost", i)
                     return self.frontier() if i and self.options.keep_prefix else []

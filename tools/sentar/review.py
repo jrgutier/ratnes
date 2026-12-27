@@ -42,11 +42,12 @@ def panels(view, captured, rendered, shift):
 
 
 class Gallery:
-    """Retain the worst local residual in each of up to sixteen consecutive intervals."""
+    """Retain local error peaks, plus marked events and their preceding pictures."""
 
-    def __init__(self, total):
+    def __init__(self, total, marks=()):
         self.total = total
         self.samples = [None] * min(total, 16)
+        self.marked = {j: None for i in marks for j in (i - 1, i) if 0 <= j < total}
 
     def consider(self, index, video, metrics):
         slot = index * len(self.samples) // self.total
@@ -54,10 +55,14 @@ class Gallery:
         current = self.samples[slot]
         if current is None or peak > current[0]:
             self.samples[slot] = peak, index, video, metrics["shift"]
+        if index in self.marked:
+            self.marked[index] = peak, index, video, metrics["shift"]
 
     def encode(self, matcher, capture):
         data = []
-        for _, index, video, shift in self.samples:
+        selected = {p[1]: p for p in self.samples}
+        selected.update(self.marked)
+        for _, index, video, shift in sorted(selected.values(), key=lambda p: p[1]):
             images = panels(matcher.view, capture.picture(index), matcher.renderer.rgb(video), shift)
             data.append((index, images))
         return data
@@ -71,6 +76,10 @@ def page(report, gallery):
         samples.append(dict(picture=picture, row=row, images=images))
     fields = ("summary", "picture_count", "mode", "region", "history_scope", "movie_sha256")
     model = {key: report[key] for key in fields}
+    if "timing" in report:
+        model["timing"] = report["timing"]
+    if "counter_start" in report:
+        model["counter_start"] = report["counter_start"]
     if "synchronization" in report:
         sync = report["synchronization"]
         model.update(anchor=sync["anchor_movie_frame"], start=sync["alternatives"][0])
@@ -78,6 +87,8 @@ def page(report, gallery):
         model["check"] = report["display_check"]
     if "display" in report:
         model["display"] = {key: report["display"][key] for key in ("observed", "gaps", "conflicts")}
+        if "counter_fit" in report["display"]:
+            model["display"]["changed"] = report["display"]["counter_fit"]["changed"]
     model["metric"] = report["settings"].get("metric", "rgb")
     if report["mode"] in ("backtrack", "track"):
         model["tile_limit"] = report["settings"][report["mode"]]

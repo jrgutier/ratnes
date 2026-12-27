@@ -111,11 +111,13 @@ def source_options(source, prefix):
 def arguments():
     parser = argparse.ArgumentParser(prog="sentar", description=(
         "Infer controller inputs from video using ratnes. A replay cannot establish cheating."),
-        epilog="Other commands: sync (opening), scan (known TAS) and compare (two recordings).",
+        epilog="Other commands: sync (opening), time (marked events), scan (known TAS), compare (two recordings).",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     recording_options(parser)
     parser.add_argument("-o", "--output", required=True, type=Path, help="new .rnm file")
     parser.add_argument("--report", type=Path, help="new JSON report (default beside movie)")
+    parser.add_argument("--time", type=int, nargs=2, metavar=("FIRST", "LAST"),
+                        help="measure two events at absolute video picture numbers and include them in --review")
     parser.add_argument("--send-candidate", action="store_true", help="transfer the local --candidate to the builder")
     search = parser.add_argument_group("input search")
     movie = opening_options(search)
@@ -123,6 +125,8 @@ def arguments():
     timing = search.add_mutually_exclusive_group()
     timing.add_argument("--sync", type=int, metavar="N",
                         help="find the end of the opening in up to N pictures, then take --frames")
+    timing.add_argument("--counter-start", type=int, metavar="N",
+                        help="seek one reset in N pictures of a --display movie-row counter")
     timing.add_argument("--lead", type=int, default=0, help="unobserved input rows before the first picture")
     displays = search.add_mutually_exclusive_group()
     displays.add_argument("--display", metavar="PROFILE.json",
@@ -130,6 +134,8 @@ def arguments():
     displays.add_argument("--check-display", metavar="PROFILE.json",
                           help="mask a display and score the result against it only after replay")
     search.add_argument("--gap-pads", type=pads, help="additional values to try in --display gaps")
+    search.add_argument("--fit-counter", action="store_true",
+                        help="estimate uncertain --display digits from brightness and temporal continuity")
     search.add_argument("--find-start", type=int, default=0, metavar="N", help="try 0..N additional idle frames")
     search.add_argument("--pads", type=pads, default="common",
                         help="player one combinations like .,R,RA,T or common, no-opposites, all")
@@ -245,8 +251,15 @@ def validate(parser, opts):
         parser.error("--fold-final requires --exhaustive")
     if opts.keep_prefix and opts.track is None:
         parser.error("--keep-prefix requires --track")
+    if opts.time and not opts.skip <= opts.time[0] < opts.time[1]:
+        parser.error("--time requires increasing source picture numbers after --skip")
     if opts.gap_pads and not opts.display:
         parser.error("--gap-pads requires --display")
+    if opts.fit_counter and not opts.display:
+        parser.error("--fit-counter requires --display")
+    if opts.counter_start is not None and (opts.counter_start < 5 or not opts.display or
+                                           opts.prefix or opts.boot or opts.start is not None):
+        parser.error("--counter-start needs at least five pictures, --display and no supplied opening")
     if opts.metric == "edges" and any(v is not None for v in (opts.track, opts.exhaustive, opts.backtrack)):
         parser.error("--metric edges ranks hypotheses. Hard limits use measured RGB errors.")
     if opts.display and (opts.candidate or opts.track is not None or opts.exhaustive is not None
@@ -329,6 +342,11 @@ def publish(options, report, text, gallery):
     print(f"{info['exact_pictures']}/{report['picture_count']} exact pictures, "
           f"mean RGB error {info['mean_mae']}, worst 8x8 error {info['worst_tile_mae']} "
           f"at video frame {info['worst_video_frame']}")
+    if "timing" in report:
+        from .timing import describe
+        print(describe(report["timing"]))
+    elif options.time:
+        print("Timing unavailable because a mark is outside the verified prefix.")
     if "display_check" in report:
         check = report["display_check"]
         print(f"Matched the masked controller display on {check['equal']}/{check['readable']} readable pictures.")
@@ -338,6 +356,10 @@ def publish(options, report, text, gallery):
         return 3
     if report["mode"] == "display":
         source = report["display"]
+        if "counter_fit" in source:
+            fit = source["counter_fit"]
+            print(f"Adaptive counter readings differed from strict masks on {fit['changed']} pictures, "
+                  f"{fit['unreadable']} unreadable. Inspect display.counter_fit.edits.")
         print(f"{source['observed']} rows from the display, {source['gaps']} gaps, "
               f"{source['conflicts']} conflicts. Display readings are unverified. No cheating verdict.")
         return 0
@@ -400,15 +422,26 @@ def extract_main(argv):
         config, excluded = profile(options.display or check_display)
         if options.display:
             options.display = config
+            if options.fit_counter and "counter" not in config:
+                raise ValueError("--fit-counter requires a counter in the display profile")
         else:
             check_display = config
         options.ignore.extend(exclusion(box, options.shift) for box in excluded)
     options.video_sha256 = digest(options.video)
+    counter_start = None
+    if options.counter_start is not None:
+        from .display import locate_counter
+        counter_start = locate_counter(options)
+        options.skip, options.start = counter_start["video_frame"], counter_start["movie_frame"]
+        print(f"Counter start at video {options.skip} ↔ movie {options.start}. "
+              f"Assuming {options.start} initial idle rows.", file=sys.stderr)
     with opening(options), tempfile.TemporaryFile() as scratch:
         sync = align_start(options)
         attachments = stage_inputs(options, scratch)
         capture = Capture(scratch)
         decode(capture, options)
+        if options.time and not options.skip <= options.time[0] < options.time[1] < options.skip + len(capture.index):
+            raise ValueError("--time marks must lie in the selected video range after synchronization")
         if options.builder:
             result = remote(capture, options, attachments)
         else:
@@ -417,6 +450,11 @@ def extract_main(argv):
             from .display import held_out
             result[0]["display_check"] = held_out(result[0], capture, check_display)
     report = result[0]
+    if counter_start:
+        report["counter_start"] = counter_start
+    if options.time and result[1] is not None and options.time[1] < options.skip + report["picture_count"]:
+        from .timing import measure
+        report["timing"] = measure(report, *options.time)
     if sync:
         for field in ("rom_sha256", "region", "ratnes_sha256", "known_frames", "prefix_sha256"):
             key = "candidate_sha256" if field == "prefix_sha256" and options.candidate else field
@@ -439,6 +477,9 @@ def main(argv=None):
             return scan_main(argv[1:], comparison=True)
         if argv and argv[0] == "sync":
             return sync_main(argv[1:])
+        if argv and argv[0] == "time":
+            from .timing import time_main
+            return time_main(argv[1:])
         return extract_main(argv)
     except subprocess.CalledProcessError as exc:
         print(f"sentar: {exc.cmd[0]} exited with status {exc.returncode}", file=sys.stderr)

@@ -50,7 +50,7 @@ and the [296 inferred gaps](examples/kryisu-gaps.csv).
 
 ```sh
 python3 tools/sentar "$combo" "$src/4 57.mp4" --skip 74 --start 11 \
-    --display "$profile" --beam 2 --lookahead 8 \
+    --display "$profile" --beam 2 --lookahead 8 --time 664 18542 \
     -o "$out/kryisu.rnm" --review "$out/kryisu.html"
 ```
 
@@ -74,6 +74,25 @@ where its values came from. On the standalone game, a differently timed
 opening followed by the displayed play reached World 8-2 before diverging.
 Matching a few levels alone is a poor test of the starting state.
 
+### Find the reset without specifying the initial frame
+
+The file includes a few seconds of another attempt. Replace the manual
+start with a search for a counter reset.
+
+```sh
+python3 tools/sentar "$combo" "$src/4 57.mp4" --counter-start 900 \
+    --display "$profile" --beam 2 --lookahead 8 --time 664 18542 \
+    -o "$out/reset.rnm" --review "$out/reset.html"
+cmp "$out/reset.rnm" "$out/kryisu.rnm"
+```
+
+The counter went from 9,009 to 1 at picture 64 (1.07168 seconds).
+Starting there gave 19,190 observed rows, 296 gaps and **one assumed
+idle row**. The RNM was identical. The extra pictures also exposed a
+disagreement at startup. Pictures 64–71 fit poorly, with a worst tile
+error of 169.67. Pictures 72–75 matched exactly. The cause of the early
+difference is unresolved.
+
 ### Check the time independently
 
 The video has a slightly different clock from the emulator. Use the
@@ -87,9 +106,18 @@ after the axe trigger when the sprites disappear.
 | First 400 | 664 | 602 |
 | End transition | 18,542 | 18,510 |
 
+The review includes both marked pictures and their predecessors. You can
+also time different marks using the existing report without running the
+emulator again.
+
+```sh
+python3 tools/sentar time "$out/kryisu.json" 664 18542
+```
+
 The difference is **17,908 console frames**, or 297.97593 seconds at
-60.0988139 Hz. That rounds to the posted 4:57.976. The 17,878-picture video
-difference is a different quantity. This agreement checks the time between
+60.0988139 Hz. That rounds to the posted 4:57.976. The MP4 advanced 17,878
+pictures in 297.966666 seconds. Both events had a preceding observation
+one movie row earlier. This agreement checks the time between
 two events. It does not resolve the exact input history.
 
 ## Blind test on the same recording
@@ -144,9 +172,11 @@ recover_opening gWerwfLe-MU 686,0,1234,1080 niftski
 recover_opening c8mZMi1FyU0 186,20,1024,896 lekukie
 ```
 
-Both files have 195 scripted rows and 130 inferred rows. Running from the
-untrimmed videos reproduced the same movie bytes we got with pre-cropped
-lossless intermediates. For Niftski, moving the first inferred A press
+Both files have 195 scripted rows and 130 inferred rows. We also ran the
+same two commands with `--crop sync` in place of the coordinates, skipping
+the final `--audit` pass. The detector found both rectangles exactly. Both
+RNMs were byte-identical to the manually cropped results and to runs on
+pre-cropped lossless intermediates. For Niftski, moving the first inferred A press
 one row earlier or later while leaving all other inputs fixed changed the
 worst 8×8 error from 62.55 to 112.56 or 118.00. The timing matters under
 that test. The single-row audit still found a visually silent alternative

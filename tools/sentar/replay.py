@@ -258,7 +258,10 @@ def solve_rom(capture, options):
             if options.refine or options.audit:
                 sweep = Sweep(pipe, initial, matcher, winner, options)
                 report["refinement"] = sweep.run(report["start_frame"])
-        gallery = Gallery(report["picture_count"]) if options.review else None
+        marks = [n - options.skip for n in (getattr(options, "time", None) or ())]
+        if marks and marks[-1] >= report["picture_count"]:
+            marks = []
+        gallery = Gallery(report["picture_count"], marks) if options.review else None
         text = finish(report, command, options, movie, capture, matcher, winner, gallery)
         if choices:
             report["display"] = display

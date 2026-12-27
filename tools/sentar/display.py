@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from collections import Counter
+from copy import copy
 import json
 from pathlib import Path
+import tempfile
 
 from tools.video.movie_util import PAD_ORDER, parse_pad_str
-from .capture import WIDTH, HEIGHT
+from .capture import WIDTH, HEIGHT, Capture, decode
+from .clockfit import candidates, fit_counter
 from .emulator import format_input
 
 
@@ -93,20 +96,68 @@ def buttons(rgb, config):
     return pad
 
 
+def glyphs(rgb, clock):
+    for digit in range(clock["digits"]):
+        left = clock["x"] + digit * clock["step"]
+        yield bytes(luma(rgb, left + x, clock["y"] + y)
+                    for y in range(clock["height"]) for x in range(clock["width"]))
+
+
 def counter(rgb, clock):
     """A fixed-width decimal counter. Bit zero is the top left of a glyph, dark is one."""
     value = 0
-    for digit in range(clock["digits"]):
-        left = clock["x"] + digit * clock["step"]
-        mask = 0
-        for y in range(clock["height"]):
-            for x in range(clock["width"]):
-                if luma(rgb, left + x, clock["y"] + y) < clock["threshold"]:
-                    mask |= 1 << (y * clock["width"] + x)
+    for glyph in glyphs(rgb, clock):
+        mask = sum(1 << i for i, v in enumerate(glyph) if v < clock["threshold"])
         if mask not in clock["templates"]:
             return None
         value = 10 * value + clock["templates"].index(mask)
     return value
+
+
+def resets(values):
+    """Require an initial low counter or a visible rewind, then four confirming pictures."""
+    for i, value in enumerate(values):
+        if value is None or value > 30 or i + 4 >= len(values):
+            continue
+        if i and (values[i - 1] is None or values[i - 1] <= value):
+            continue
+        run = values[i:i + 5]
+        if None in run or run[-1] - value < 2:
+            continue
+        if all(0 <= b - a <= 4 for a, b in zip(run, run[1:])):
+            yield i
+
+
+def locate_counter(options):
+    """The caller explicitly assumes a zero-based counter and an idle unseen prefix."""
+    clock = options.display.get("counter")
+    if not clock:
+        raise ValueError("--counter-start requires a counter in the display profile")
+    source = copy(options)
+    source.frames = options.counter_start
+    source.up_to = True
+    with tempfile.TemporaryFile() as scratch:
+        capture = Capture(scratch)
+        decode(capture, source)
+        options.crop = source.crop
+        values = []
+        for i in range(len(capture.index)):
+            picture = capture.picture(i)
+            if options.fit_counter:
+                choices = candidates(list(glyphs(picture, clock)), clock["templates"])
+                values.append(choices[0][1] if choices else None)
+            else:
+                values.append(counter(picture, clock))
+        matches = list(resets(values))
+        if not matches:
+            raise ValueError("no confirmed counter start, adjust --skip or supply --start manually")
+        if len(matches) > 1:
+            frames = ", ".join(str(j + options.skip) for j in matches[:8])
+            raise ValueError(f"multiple counter starts at video {frames}, narrow the window with --skip")
+        i = matches[0]
+        return dict(skip=options.skip, searched=len(values), video_frame=options.skip + i,
+                    movie_frame=values[i], previous=values[i - 1] if i else None,
+                    confirmed=values[i:i + 5], assumed_idle=values[i], seconds=capture.time(i))
 
 
 def by_counter(values):
@@ -155,12 +206,18 @@ def bridge(rows, extra):
 def schedule(capture, region, opts):
     config = opts.display
     clock = config.get("counter")
-    values, readings = [], []
+    values, readings, distributions = [], [], []
     for i in range(len(capture.index)):
         rgb = capture.picture(i)
-        number = counter(rgb, clock) if clock else i
-        values.append(number)
-        readings.append(buttons(rgb, config) if number is not None else None)
+        values.append(counter(rgb, clock) if clock else i)
+        readings.append(buttons(rgb, config))
+        if opts.fit_counter:
+            distributions.append(candidates(list(glyphs(rgb, clock)), clock["templates"]))
+    if distributions:
+        values, fit = fit_counter(distributions, capture.timing(region), values, opts.skip)
+    for i, value in enumerate(values):
+        if value is None:
+            readings[i] = None
     groups = by_counter(values) if clock else capture.timeline(region, getattr(opts, "phase", 0))
     groups = [[] for _ in range(opts.lead)] + groups
     observed = [Counter(readings[i] for i in group if readings[i] is not None) for group in groups]
@@ -171,6 +228,8 @@ def schedule(capture, region, opts):
                 clock_start=values[0] if clock else None, clock_end=values[-1] if clock else None,
                 unreadable_video_frames=[i + opts.skip for i, p in enumerate(readings) if p is None],
                 gap_pads=[format_input(p, 1) for p in opts.gap_pads or ()])
+    if distributions:
+        info["counter_fit"] = fit
     return groups, choices, sources, info
 
 

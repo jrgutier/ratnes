@@ -44,6 +44,11 @@ kbd.mixed{border-style:dashed}
 #effects{margin-top:16px;overflow:auto}
 #validation{border-top:1px solid var(--line);margin-top:20px;padding-top:16px;overflow:auto}
 #clock,#validation p{margin:6px 0 14px;color:var(--muted);font-size:14px}
+#interval{border:1px solid var(--line);border-left:4px solid var(--accent);padding:12px 16px;margin:16px 0}
+#interval code{font-weight:650;font-size:22px;color:var(--accent)}
+#interval p{font-size:14px;margin-top:6px;color:var(--muted)}
+#marks{display:flex;flex-wrap:wrap;gap:6px}
+#marks [aria-pressed=true]{border-color:var(--accent);color:var(--accent);font-weight:600}
 #next-gap{margin-top:10px}
 table{border-collapse:collapse;font-size:13px;white-space:nowrap;width:min(640px,100%)}
 th,td{text-align:center;padding:5px 8px;border-bottom:1px solid var(--line)}
@@ -90,6 +95,14 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
     <div><dt>Rows with alternatives</dt><dd id="ambiguous"></dd></div>
   </dl>
   <p id="clock" hidden></p>
+  <section id="interval" hidden>
+    <div class="row">
+      <h2>Marked interval &nbsp;<code id="elapsed"></code></h2>
+      <div id="marks" role="group" aria-label="Compare timing events"></div>
+    </div>
+    <p id="duration"></p>
+    <p id="bracket"></p>
+  </section>
   <div class="row"><h2>Local error over time</h2><span id="sampling"></span></div>
   <div id="timeline" role="group" aria-label="Select an interval"></div>
   <div class="row"><small id="start"></small><small id="end"></small></div>
@@ -172,11 +185,17 @@ write("exact", summary.exact_pictures + " / " + data.picture_count);
 write("ambiguous", unchecked ? "Unchecked" :
   summary.ambiguous_inputs + " / " + data.input_count);
 write("sampling", samples.length === data.picture_count ? "One bar per picture" :
+  data.timing ? "Local error peaks and marked pictures, in time order" :
   "Worst 8×8 error in each of " + samples.length + " intervals");
 write("start", "Video frame " + data.first);
 write("end", "Video frame " + (data.first + data.picture_count - 1));
 write("hash", data.movie_sha256);
 const notes = [];
+if (data.counter_start) {
+  const s = data.counter_start;
+  notes.push("Counter starts at video " + s.video_frame + " ↔ row " + s.movie_frame +
+    ". Assumed initial idle rows · " + s.assumed_idle + ".");
+}
 if (data.start) {
   const s = data.start;
   const stamp = s.seconds === null ? "" : " (" + s.seconds.toFixed(6) + " s)";
@@ -186,6 +205,7 @@ if (data.start) {
 if (data.display) {
   const d = data.display;
   notes.push(d.observed + " rows from the display, " + d.gaps + " gaps, " + d.conflicts + " conflicts.");
+  if (d.changed !== undefined) notes.push("Adaptive counter fit changed " + d.changed + " readings.");
 }
 if (notes.length) {
   el("clock").hidden = false;
@@ -326,6 +346,7 @@ function choose(i) {
   el("prev").disabled = i === 0;
   el("next").disabled = i + 1 === samples.length;
   [...el("timeline").children].forEach((b,k) => b.setAttribute("aria-pressed", String(k === i)));
+  for (const b of el("marks").children) b.setAttribute("aria-pressed", String(Number(b.value) === i));
   document.querySelectorAll("img").forEach((img,k) => { img.src = images[k]; });
   document.querySelectorAll(".tile").forEach(tile => {
     tile.hidden = !p.worst_tile_xy;
@@ -397,6 +418,32 @@ samples.forEach(({picture:p},i) => {
 el("prev").onclick = () => choose(current - 1);
 el("next").onclick = () => choose(current + 1);
 el("peak").onclick = () => choose(peak);
+if (data.timing) {
+  const t = data.timing;
+  el("interval").hidden = false;
+  write("elapsed", t.elapsed);
+  const video = t.video_seconds === null ? "" : " (" + t.video_seconds.toFixed(6) + " s)";
+  write("duration", "Movie rows " + t.start.movie_frame + " → " + t.end.movie_frame + " · " +
+    t.movie_frames + " console frames · " + t.video_frames + " video intervals" + video + ".");
+  let scope = "These marks assume the first visible picture of each event.";
+  if (!t.frame_range) scope += " A missing prior observation or a repeated row prevents an event bracket.";
+  else if (t.frame_range[0] !== t.frame_range[1]) {
+    scope += " Unsampled rows allow " + t.frame_range.join("–") + " console frames on this alignment.";
+  }
+  write("bracket", scope);
+  for (const [mark, label] of [[t.start, "Start"], [t.end, "End"]]) {
+    for (const delta of [-1, 0]) {
+      const frame = mark.video_frame + delta;
+      const index = samples.findIndex(s => s.picture.video_frame === frame);
+      if (index < 0) continue;
+      const button = document.createElement("button");
+      button.textContent = (delta ? "Before " + label.toLowerCase() : label) + " · " + frame;
+      button.value = index;
+      button.onclick = () => choose(index);
+      el("marks").append(button);
+    }
+  }
+}
 document.addEventListener("keydown", e => {
   if (["INPUT","SELECT"].includes(e.target.tagName)) return;
   if (e.key === "ArrowLeft") choose(current - 1);

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+from fractions import Fraction
 import json
 from pathlib import Path
 import random
@@ -16,13 +17,15 @@ from tools.sentar.align import steady_path
 from tools.sentar.calibrate import Registered, estimate, excluded, mapping
 from tools.sentar.capture import Capture, RGB_SIZE
 from tools.sentar.cli import arguments
+from tools.sentar.clockfit import candidates, fit_counter, smooth
 from tools.sentar.challenge import measure, replacements, windows
-from tools.sentar.display import by_counter, bridge, counter, exclusion, profile
+from tools.sentar.display import by_counter, bridge, counter, exclusion, profile, resets
 from tools.sentar.evidence import contradiction, interior
 from tools.sentar.emulator import append_inputs
 from tools.sentar.scan import scan, summarize
 from tools.sentar.scan_review import page
 from tools.sentar.sync import locate
+from tools.sentar.timing import describe, measure as interval, timestamp
 from tools.sentar.track import Track
 from tools.sentar.viewport import Transition, bounds, changes, discover, transform
 from tools.sentar.vision import Edges, View, absolute, count_outliers, population
@@ -63,6 +66,27 @@ def defaults():
 
 
 class SentarVideoSync(unittest.TestCase):
+    def test_timing_keeps_video_clock_separate_from_console_event_windows(self):
+        pictures = [dict(video_frame=90+i, movie_frame=row, seconds=i/30)
+                    for i, row in enumerate((8, 10, 10, 11, 14, 15))]
+        report = dict(tool="sentar", region="ntsc", status="replayed", pictures=pictures)
+        result = interval(report, 91, 94)
+        self.assertEqual(result["movie_frames"], 4)
+        self.assertEqual(result["frame_range"], [2, 5])
+        self.assertEqual(result["video_seconds"], 0.1)
+        self.assertEqual(result["start"]["row_window"], [9, 10])
+        self.assertEqual(result["end"]["row_window"], [12, 14])
+        self.assertIn("2–5", describe(result))
+        self.assertIsNone(interval(report, 90, 94)["frame_range"])
+        self.assertIn("same movie row", describe(interval(report, 92, 95)))
+        self.assertEqual(timestamp(Fraction(599997, 10000)), "1:00.000")
+        for a, b in [(89, 93), (95, 95), (91, 96)]:
+            with self.assertRaises(ValueError):
+                interval(report, a, b)
+        report["status"] = "no_match"
+        with self.assertRaisesRegex(ValueError, "verified replay"):
+            interval(report, 91, 94)
+
     def test_screen_detection_requires_a_large_transition_and_handles_borders(self):
         a, b = bytes(RGB_SIZE), bytearray(RGB_SIZE)
         for y in range(8, 232):
@@ -218,7 +242,41 @@ class SentarVideoSync(unittest.TestCase):
         self.assertIn((1, [4, 0, 1] + [0] * 10 + [3, 3]), old)
         self.assertTrue(all(i + len(pads) == 16 for i, pads in old))
 
+    def test_change_a_held_button_without_losing_later_changes(self):
+        opts = defaults()
+        opts.pads = list(range(8))
+        track = Track(None, type("Screen", (), {"groups": [[]] * 16}), opts)
+        track.pads = [0, 0] + [1] * 9 + [5, 0, 5, 1]
+        track.checkpoints.update(dict.fromkeys(range(2, 16)))
+        variants = list(track.chords(15))
+        self.assertIn((2, [3] * 9 + [7, 2, 7, 3, 3]), variants)
+        self.assertIn((2, [3] * 9 + [7, 7, 7, 3, 6]), variants)
+        self.assertTrue(all(i >= 2 and i + len(pads) == 16 for i, pads in variants))
+        self.assertIn((12, [5, 5, 6, 6]), list(track.filled(15)))
+        self.assertIn((7, [0, 0, 1, 1, 5, 0, 5, 3, 3]), list(track.interruptions(15)))
+
+    def test_rolling_proposals_respect_history_bounds_and_allowed_inputs(self):
+        opts = defaults()
+        opts.previous_pad = 0
+        opts.pads = [0, 1, 2, 3, 0x80, 0x82, 0xc2, 0x201]
+        rng = random.Random(1387)
+        track = Track(None, type("Screen", (), {"groups": [[]] * 40}), opts)
+        for size, first in ((0, 0), (1, 0), (6, 2), (18, 4), (22, 18), (32, 0), (39, 39)):
+            track.pads = [rng.choice(opts.pads) for _ in range(size)]
+            track.checkpoints.clear()
+            track.checkpoints.update(dict.fromkeys(range(first, size + 1)))
+            for proposals in track.methods(size):
+                for start, trial in proposals:
+                    self.assertIn(start, track.checkpoints)
+                    self.assertEqual(len(trial) + start, size + 1)
+                    self.assertTrue(set(trial) <= track.allowed)
+
     def test_counter_dropouts_and_gaps(self):
+        self.assertEqual(list(resets([80, 81, 1, 2, 2, 4, 5, 0, 2, 4, 6, 8])), [2, 7])
+        self.assertEqual(list(resets([0, 0, 2, 2, 4])), [0])
+        for values in ([1, 1, 1, 1, 1], [8, 9, None, 11, 12], [31, 32, 33, 34, 35],
+                       [0, 1, 2, 3], [51, 0, 1, 6, 7, 8]):
+            self.assertEqual(list(resets(values)), [])
         self.assertEqual(by_counter([7, 8, 8, 10, None, 12]), [[0], [1, 2], [], [3], [4], [5]])
         for values in ([5, 4], [8, None], [None, 4], [0, 79]):
             with self.assertRaises(ValueError):
@@ -234,6 +292,22 @@ class SentarVideoSync(unittest.TestCase):
                     k = 3 * ((225 + i // 4) * 256 + 16 + n * 5 + i % 4)
                     pic[k:k+3] = bytes(3)
         self.assertEqual(counter(pic, clock), 1894)
+
+    def test_counter_fit_is_local_to_the_measured_digits_and_preserves_strong_repeats(self):
+        templates = list(range(10))
+        bright = bytes([100, 202, 103, 211])
+        self.assertEqual(candidates([bright, bright], templates)[0], (0, 55))
+        self.assertEqual(candidates([bytes([80, 82, 78, 85])], templates), [])
+        choices = [[(0, 1)], [(0, 1), (0.03, 2)], [(0, 3)], [(0, 3), (0.6, 4)], [(0, 5)]]
+        values, fit = fit_counter(choices, [0, 1, 2, 3, 4], [1, 1, 3, 3, None], 55)
+        self.assertEqual(values, [1, 2, 3, 3, 5])
+        self.assertEqual(fit["changed"], 2)
+        self.assertEqual(fit["temporal"], 1)
+        self.assertEqual(fit["edits"][0], dict(video_frame=56, nearest=1, selected=2, strict=1))
+        self.assertEqual(smooth([[(0, 8)], [], [(0, 10)]], [0, 1, 2]), [8, None, 10])
+        self.assertEqual(smooth([[(0, 3)], [(0, 4), (0.03, 5)]], [0, 2]), [3, 5])
+        with self.assertRaisesRegex(ValueError, "no continuous counter path"):
+            smooth([[(0, 140)], [(0, 2)]], [0, 1])
 
     def test_local_disagreement_excludes_masks_and_allows_small_shift(self):
         shown = defaults()
@@ -415,6 +489,20 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(edges["summary"]["exact_pictures"], 5)
         self.assertEqual(edges["movie_sha256"], result["movie_sha256"])
 
+    def test_timed_review_includes_both_markers_and_their_predecessors(self):
+        take = [bytes(RGB_SIZE)] * 2 + frames(self.game, [0, 1, 0, 2] * 12)
+        html = self.root / "interval.html"
+        result = self.invoke("marked", take, "--start", 7, "--skip", 2, "--time", 7, 43,
+                             "--pads", ".,A,B", "--review", html)
+        self.assertEqual(result["timing"]["frame_range"], [36, 36])
+        self.assertEqual(result["summary"]["exact_pictures"], 48)
+        self.assertIsNone(result["timing"]["video_seconds"])
+        page = html.read_text()
+        for frame in (6, 7, 42, 43):
+            self.assertIn(f'"video_frame": {frame},', page)
+        cmd = [sys.executable, "-B", str(SENTAR), "time", str(self.root / "marked.json"), "7", "43", "--json"]
+        self.assertEqual(json.loads(subprocess.check_output(cmd)), result["timing"])
+
     def test_unseen_first_row_and_terminal_projection(self):
         self.game.write_bytes(sprite_rom(delayed=True))
         pictures = frames(self.game, [1, 2, 0])[1:]
@@ -483,6 +571,35 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(r["inputs"][-1]["pad"], ".......A")
         self.assertEqual(r["summary"]["exact_pictures"], 6)
         self.assertEqual(r["summary"]["repeated_pictures"], 1)
+
+    def test_display_start_uses_a_confirmed_reset_and_retains_absolute_video_numbers(self):
+        cfg = self.root / "start.json"
+        clock = dict(x=20, y=0, width=4, height=1, digits=2, step=4, threshold=80,
+                     templates=list(range(10)))
+        cfg.write_text(json.dumps(dict(buttons={"A": [0, 0, 1, 1]}, threshold=200, counter=clock)))
+        keys = [0, 1, 0, 0, 1, 1]
+        images = [bytes(RGB_SIZE)] * 2 + frames(self.game, keys)
+        displayed = []
+        for i, (frame, row) in enumerate(zip(images, [45, 46, 7, 8, 9, 10, 11, 12])):
+            rgb = bytearray(frame)
+            if i >= 2:
+                rgb[:3] = bytes([keys[i - 2] * 255]) * 3
+            for digit, value in enumerate(divmod(row, 10)):
+                for x in range(4):
+                    k = (20 + digit * 4 + x) * 3
+                    rgb[k:k+3] = bytes([0 if (value >> x) & 1 else 255]) * 3
+            displayed.append(rgb)
+        result = self.invoke("reset", displayed, "--display", cfg, "--counter-start", 20,
+                             "--frames", 6, "--time", 3, 7)
+        self.assertEqual(result["counter_start"]["previous"], 46)
+        self.assertEqual(result["counter_start"]["assumed_idle"], 7)
+        self.assertEqual(result["start_frame"], 7)
+        self.assertEqual(result["pictures"][0]["video_frame"], 2)
+        self.assertEqual(result["summary"]["exact_pictures"], 6)
+        self.assertEqual(result["timing"]["movie_frames"], 4)
+        adaptive = self.invoke("fit", displayed, "--display", cfg, "--counter-start", 20, "--fit-counter")
+        self.assertEqual(adaptive["display"]["counter_fit"]["changed"], 0)
+        self.assertEqual(adaptive["movie_sha256"], result["movie_sha256"])
 
     def test_masked_display_is_checked_after_search_only(self):
         cfg = self.root / "held.json"

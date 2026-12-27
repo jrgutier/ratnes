@@ -22,8 +22,29 @@ COUNTS = struct.Struct("<8I")
 NONE = 0xffffffff
 
 
-def shape(width, kinds, cuts):
+def distance_bits(plan):
+    """A receiver can fail at most once per encoded conflict cell."""
+    # Read only the lengths. The normal query reader still validates every
+    # cell. Mutable buffers may change between sizing and propagation.
+    data = plan.body
+    if not isinstance(data.obj, bytes) or plan.count * maskplan.QUERY.size > len(data):
+        return BITS
+    offset, largest = 0, 0
+    for _ in range(plan.count):
+        if offset + maskplan.QUERY.size > len(data):
+            raise ValueError("truncated mask plan")
+        _, _, n = maskplan.QUERY.unpack_from(data, offset)
+        if n >= 1 << (BITS - 1):
+            return BITS
+        largest = max(largest, n)
+        offset += maskplan.QUERY.size + n * maskplan.CELL.size
+    return max(1, largest.bit_length())
+
+
+def shape(width, kinds, cuts, bits=BITS):
     """Cap each allocation and keep all OpenCL word offsets in 32 bits."""
+    if not 1 <= bits <= BITS:
+        raise ValueError("invalid GPU distance width")
     if min(width, kinds, cuts) <= 0:
         raise ValueError("expected nonempty receivers, masks and filters")
     blocks = (width + 32 * GROUP - 1) // (32 * GROUP)
@@ -31,7 +52,7 @@ def shape(width, kinds, cuts):
     if words * 4 * max(kinds, cuts) > LIMIT:
         raise ValueError("mask or fee table exceeds the GPU batch limit, use the CPU")
     # One term per bit of a weight, at most one term per original cell.
-    stride = max(4 * words * BITS, SCORE.size * blocks * cuts, 4 * 2051)
+    stride = max(4 * words * bits, SCORE.size * blocks * cuts, 4 * 2051)
     if stride > LIMIT:
         raise ValueError("one GPU query exceeds the batch limit, use the CPU")
     return words, min(1024, LIMIT // stride)
@@ -45,10 +66,12 @@ def integers(values):
     return struct.pack("<%dI" % len(values), *values)
 
 
-def packed(rows, masks, words):
+def packed(rows, masks, words, bits=BITS):
     """Charge the common terms once, without losing repeated equal masks."""
+    if bits < BITS and any(sum(weights.values()) >= 1 << bits for _, _, weights in rows):
+        raise ValueError("batch exceeds GPU distance width")
     common, initial = maskplan.shared(rows, masks)
-    initial.extend([0] * (BITS - len(initial)))
+    initial.extend([0] * (bits - len(initial)))
     # Use direct indexing when the batch has at least as many shared terms
     # as there are masks. Keep sparse lookups for large or unrelated tables.
     dense = None
@@ -85,11 +108,11 @@ def upload(q, stack, data):
     return q.buffer(stack, len(data), data)
 
 
-def propagate(q, stack, plan, rows, words, masks):
+def propagate(q, stack, plan, rows, words, masks, bits):
     pcs = upload(q, stack, integers([pc for _, pc, _ in rows]))
-    costs = q.buffer(stack, len(rows) * words * BITS * 4)
+    costs = q.buffer(stack, len(rows) * words * bits * 4)
     with ExitStack() as temp:
-        parts = packed(rows, plan.masks, words)
+        parts = packed(rows, plan.masks, words, bits)
         offsets, terms, initial = [upload(q, temp, data) for data in parts]
         q.launch("propagate", len(rows) * words, GROUP, masks, offsets, terms, initial, costs)
     return pcs, costs
@@ -145,8 +168,8 @@ def unpack(data, rows, cuts, width):
         yield key, scores
 
 
-def setup(stack, plan, words, name):
-    flags = ("-cl-std=CL1.2 -DWORDS=%du -DBITS=%d" % (words, BITS)).encode()
+def setup(stack, plan, words, name, bits):
+    flags = ("-cl-std=CL1.2 -DWORDS=%du -DBITS=%d" % (words, bits)).encode()
     source = Path(__file__).with_name("maskrank.cl").read_bytes()
     q = maskcl.Queue(stack, name, source, flags)
     return q, upload(q, stack, bitsets(plan.masks, words))
@@ -159,18 +182,19 @@ def validate(width, active):
 
 def stream_batches(plan, active, name, summary):
     width, cuts = len(plan.receivers), len(active)
-    words, limit = shape(width, len(plan.masks), cuts)
+    bits = distance_bits(plan)
+    words, limit = shape(width, len(plan.masks), cuts, bits)
     validate(width, active)
     stream = queries(plan)
     with ExitStack() as stack:
-        q, masks = setup(stack, plan, words, name)
+        q, masks = setup(stack, plan, words, name, bits)
         filters = upload(q, stack, bitsets(active, words))
         while True:
             rows = list(islice(stream, limit))
             if not rows:
                 return
             with ExitStack() as batch:
-                pcs, costs = propagate(q, batch, plan, rows, words, masks)
+                pcs, costs = propagate(q, batch, plan, rows, words, masks, bits)
                 data = scan(q, len(rows), words, masks, pcs, costs, filters, cuts,
                             width if summary else None)
             yield rows, data
@@ -185,14 +209,14 @@ def totals(plan, active, name):
     return accumulate(stream_batches(plan, active, name, True), len(active))
 
 
-def save_batches(q, stack, plan, words, masks, limit):
+def save_batches(q, stack, plan, words, masks, limit, bits):
     stream = queries(plan)
     batches = []
     while True:
         rows = list(islice(stream, limit))
         if not rows:
             break
-        pcs, costs = propagate(q, stack, plan, rows, words, masks)
+        pcs, costs = propagate(q, stack, plan, rows, words, masks, bits)
         batches.append(([(key, pc, None) for key, pc, _ in rows], pcs, costs))
     if sum(len(keys) for keys, _, _ in batches) != plan.count:
         raise ValueError("unexpected resident GPU query count")
@@ -224,12 +248,13 @@ def _summary(active, results, cache, capacity):
 def resident(plan, name):
     """Retain fixed distances across price changes. Stream the individual reports."""
     width, kinds = len(plan.receivers), len(plan.masks)
-    words, limit = shape(width, kinds, 1)
-    if 4 * (kinds * words + plan.count * (1 + words * BITS)) > RESIDENT:
+    bits = distance_bits(plan)
+    words, limit = shape(width, kinds, 1, bits)
+    if 4 * (kinds * words + plan.count * (1 + words * bits)) > RESIDENT:
         raise ValueError("plan exceeds resident GPU storage, use streaming reprice.py")
     with ExitStack() as stack:
-        q, masks = setup(stack, plan, words, name)
-        batches = save_batches(q, stack, plan, words, masks, limit)
+        q, masks = setup(stack, plan, words, name, bits)
+        batches = save_batches(q, stack, plan, words, masks, limit, bits)
         cache = OrderedDict()
         # Allow twice the raw filter size plus space for the counters,
         # Python objects and ordered dictionary entry on the host.
@@ -239,7 +264,7 @@ def resident(plan, name):
             if q is None:
                 raise RuntimeError("GPU session is closed")
             cuts = len(active)
-            _, capacity = shape(width, kinds, cuts)
+            _, capacity = shape(width, kinds, cuts, bits)
             validate(width, active)
             with ExitStack() as edit:
                 filters = upload(q, edit, bitsets(active, words))
@@ -262,7 +287,7 @@ def resident(plan, name):
             if q is None:
                 raise RuntimeError("GPU session is closed")
             if summary:
-                shape(width, kinds, len(active))
+                shape(width, kinds, len(active), bits)
                 validate(width, active)
                 return _summary(active, results, cache, capacity)
             return details(active)

@@ -271,6 +271,62 @@ def vectors(width):
 
 
 class PackedScores(unittest.TestCase):
+    def test_distance_width_covers_each_power_of_two(self):
+        for n in [0, 1, 2, 3, 7, 8, 255, 256, 511, 512, 1023, 1024, 2047, 2048, 2051]:
+            conflicts = [(j, 1) for j in range(n)]
+            raw = maskplan.encode(bytes(128), [0], [(1, 1, []), (2, 1, conflicts)])
+            plan = maskplan.Plan(bytes(raw))
+            bits = maskgpu.distance_bits(plan)
+            self.assertEqual(bits, max(1, n.bit_length()))
+            rows = list(maskgpu.queries(plan))
+            _, _, shared = maskgpu.packed(rows[1:], plan.masks, 128, bits)
+            self.assertEqual(len(shared), bits * 512)
+            self.assertEqual(sum(shared[j * 512] << j for j in range(bits)), n)
+            if bits > 1:
+                with self.assertRaisesRegex(ValueError, "distance width"):
+                    maskgpu.packed(rows, plan.masks, 128, bits - 1)
+
+    def test_distance_sizing_keeps_validation(self):
+        view = memoryview(bytearray(tiny())).toreadonly()
+        self.assertEqual(maskgpu.distance_bits(maskplan.Plan(view)), maskgpu.BITS)
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            maskgpu.distance_bits(maskplan.Plan(bytes(tiny()[:-1])))
+        plan = maskplan.Plan(bytes(tiny()) + b"x")
+        self.assertEqual(maskgpu.distance_bits(plan), 2)
+        with self.assertRaisesRegex(ValueError, "trailing"):
+            list(maskgpu.queries(plan))
+        for bits in (0, maskgpu.BITS + 1):
+            with self.assertRaisesRegex(ValueError, "distance width"):
+                maskgpu.shape(1, 1, 1, bits)
+
+    def test_exact_resident_storage_limit(self):
+        plan = maskplan.Plan(bytes(tiny()))
+        words, _ = maskgpu.shape(4, len(plan.masks), 1)
+        size = 4 * (words * len(plan.masks) + plan.count * (1 + words * 2))
+        with mock.patch.object(maskgpu, "RESIDENT", size - 1):
+            with self.assertRaisesRegex(ValueError, "resident GPU"), maskgpu.resident(plan, "test"):
+                self.fail("one byte over capacity")
+        with mock.patch.object(maskgpu, "RESIDENT", size), \
+                mock.patch.object(maskgpu, "setup", return_value=(object(), None)) as setup, \
+                mock.patch.object(maskgpu, "save_batches", return_value=[]) as save, \
+                maskgpu.resident(plan, "test"):
+            self.assertEqual(setup.call_args[0][-1], 2)
+            self.assertEqual(save.call_args[0][-1], 2)
+
+    @unittest.skipUnless(os.environ.get("RATNES_MASK_GPU"), "requires an OpenCL GPU")
+    def test_narrow_resident_and_streamed_carries(self):
+        device = os.environ["RATNES_MASK_GPU"]
+        for n in (1, 7, 8, 511, 512, 951, 1024, 2048):
+            # Carry from shared conflicts into the last allocated bit.
+            rows = [(i, 7, [(j, 7) for j in range(i)]) for i in (n - 1, n)]
+            plan = maskplan.Plan(bytes(maskplan.encode(bytes(128), range(3), rows)))
+            self.assertEqual(maskgpu.distance_bits(plan), n.bit_length())
+            masks = [0, 1, 6, 7]
+            want = list(reprice.cpu(plan, masks))
+            self.assertEqual(list(maskgpu.gpu(plan, masks, device)), want)
+            with maskgpu.resident(plan, device) as run:
+                self.assertEqual(list(run(masks)), want)
+
     def test_device_keeps_the_encoded_pc_index(self):
         raw = maskplan.encode(bytes(128), [14, 32, 33],
                               [(4, 3, []), (5, 4, [(7, 3)]), (9, 3, [])])

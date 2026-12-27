@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .onset import area
+from .record import fingerprint, schedule, validate
 from .vision import View
 
 
@@ -126,7 +127,46 @@ def measure(views, field, observed, reference, point, choices):
     return result
 
 
-def check(capture, reference, matcher, opts, report, preview=False):
+def fit(data, pictures, domains, matcher, reference, opts):
+    """Construct a second check only if all regions fit simultaneously.
+
+    When several image shifts are valid, fresh verification chooses the
+    first passing shift. Exclude any alternative that would change it.
+    """
+    rows = [p["movie_frame"] for p in pictures]
+    valid = [{j: 0 for j, failed in choices.items() if not failed} for choices in domains]
+    if len(matcher.view.shifts) > 1:
+        for i, choices in enumerate(valid):
+            for row in list(choices):
+                if row != rows[i]:
+                    frame = matcher.view.project(reference.picture(row))
+                    _, shift = matcher.observe(i).compare(frame, None, None)
+                    if shift is None or list(shift) != pictures[i]["shift"]:
+                        del choices[row]
+    # Require an ordered solution before trying to save a candidate.
+    low = 0
+    for choices in valid:
+        low = min((row for row in choices if row >= low), default=None)
+        if low is None:
+            return None
+    path = minimize(rows, valid)
+    revised = pictures.copy()
+    for i, (old, new) in enumerate(zip(rows, path)):
+        if old != new:
+            _, metrics = matcher.inspect(i, reference.picture(new))
+            revised[i] = dict(pictures[i], movie_frame=new, **metrics)
+    evidence = dict(original_measurements_sha256=data["measurements_sha256"], original_changes=data["changes"],
+                    radius=opts.audit_clock, boxes=opts.holdout, moved=sum(x != y for x, y in zip(rows, path)),
+                    scope="Fit uses the masked regions. Test other evidence independently.")
+    # Old clock alternatives, cue searches and cue audits
+    # must never be interpreted as measurements on the new alignment.
+    result = dict(data, changes=schedule(revised), measurements_sha256=fingerprint(revised), clock_fit=evidence)
+    for key in ("location", "clock_audit", "cue_audit", "holdout"):
+        result.pop(key, None)
+    return validate(result)
+
+
+def check(capture, reference, matcher, opts, report, preview=False, fit_record=None):
     views = regions(opts)
     choices = dict(report.get("clock_audit", {}).get("alternatives", []))
     domains = []
@@ -147,4 +187,6 @@ def check(capture, reference, matcher, opts, report, preview=False):
                                        replay=png(view.extract(reference.picture(original)), *size))
     if preview:
         report["holdout_examples"] = examples
+    if fit_record is not None:
+        report["fitted"] = fit(fit_record, report["pictures"], domains, matcher, reference, opts)
     return summarize(opts.holdout, report["pictures"], domains, opts.audit_clock)

@@ -576,6 +576,18 @@ ordered alignments still gives **17,687 frames** between the two marks.
 The first mark is the very first tracked picture. For the adjacent
 transition check, sentar decodes its predecessor separately.
 
+We remeasured the proposed alignment against the cached replay.
+All **17,660** pictures now fit the three regions. The interval
+stayed at **4:54.299**. To save that fit, add `--fit-clock "$out/fitted.json"`
+to the verification command above. Then run a fresh check with the
+fit fixed in place.
+
+```sh
+python3 tools/sentar verify "$combo" "$src/gWerwfLe-MU.webm" "$ex/niftski-run.rnm" \
+    --record "$out/fitted.json" --holdout 204,22,30,12 --holdout 24,24,48,8 \
+    --holdout 152,24,24,8 --review "$out/fitted.html"
+```
+
 We also tried the coin counter at `96,24,24,8`. Stream alerts overlap
 this region. **2,159** pictures still failed with that box included.
 Using only its leftmost 16 pixels removed those failures, at the cost

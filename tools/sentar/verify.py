@@ -108,7 +108,8 @@ def remeasure(source, reference, info, data, opts, review):
         report["clock_audit"] = audit.report(opts.skip)
     if getattr(opts, "holdout", None):
         from .holdout import check as hidden
-        report["holdout"] = hidden(capture, reference, matcher, opts, report, review)
+        target = data if getattr(opts, "fit_clock", False) else None
+        report["holdout"] = hidden(capture, reference, matcher, opts, report, review, target)
     if marks:
         report["timing"] = measure(report, *data["marks"])
         if not opts.raw:
@@ -155,6 +156,9 @@ def checks(parser, options, data):
     data.pop("holdout", None)
     data.pop("location", None)
     opts.holdout = options.holdout
+    opts.fit_clock = options.fit_clock is not None
+    if opts.fit_clock and not (opts.holdout and options.audit_clock):
+        parser.error("--fit-clock needs --holdout and --audit-clock")
     if opts.holdout:
         from .holdout import regions
         regions(opts)
@@ -213,6 +217,8 @@ def arguments():
                         help="search up to N rows either side of each mapped mark, default 8 (1..120)")
     parser.add_argument("--holdout", action="append", type=cli.coordinates, metavar="X,Y,W,H",
                         help="check a masked region on every picture after replay, repeat for more areas")
+    parser.add_argument("--fit-clock", type=Path, metavar="FILE",
+                        help="save a separate check if every --holdout fits on one --audit-clock alignment")
     parser.add_argument("--builder", action="store_true", help="replay on the builder, measure video here")
     parser.add_argument("--send-rom", action="store_true", help="use a local ROM with the builder")
     parser.add_argument("--send-movie", dest="send_candidate", action="store_true", help="use a local RNM with the builder")
@@ -227,7 +233,7 @@ def verify_main(argv):
     options = parser.parse_args(argv)
     if options.progress < 0 or ((options.send_candidate or options.send_rom) and not options.builder):
         parser.error("use nonnegative --progress and only send files with --builder")
-    cli.check_paths(parser, options, [options.output] if options.output else [])
+    cli.check_paths(parser, options, [p for p in (options.output, options.fit_clock) if p])
     data = read(options.record or Path(options.candidate).with_suffix(".json"))
     opts = checks(parser, options, data)
     report, gallery = check(options, data, opts)
@@ -257,4 +263,16 @@ def verify_main(argv):
     if "timing" in report:
         print(describe(report["timing"]))
     print("This reproduces the recorded comparison. It cannot establish who supplied the inputs.")
+    if options.fit_clock:
+        fitted = report["fitted"]
+        if fitted is None:
+            print("No ordered alignment fits all hidden regions with unchanged image shifts. No fitted check saved.")
+            return 1
+        with options.fit_clock.open("x", encoding="utf-8") as out:
+            json.dump(fitted, out, indent=2, allow_nan=False)
+            out.write("\n")
+        count = fitted["clock_fit"]["moved"]
+        print(f"Separate fit in {options.fit_clock}. Moved {count} pictures using the hidden regions.")
+        if fitted["marks"]:
+            print(describe(measure(fitted, *fitted["marks"])))
     return 1 if options.cues_from and not data["marks"] else 0

@@ -749,6 +749,11 @@ rewind window. It moves the release up to four rows either way and tries
 holding, releasing or reversing at the new mismatch. The other buttons
 stay on their original rows. Every proposal must use allowed pads.
 
+After a reversal followed by an unchanged pad for at least 64 rows,
+the tracker also revisits the last 16 rows of the approach to the
+turn. It tests a one-row reversal or pause followed by a release just
+before turning. Both changes may be invisible until motion resumes.
+
 This keeps one extra checkpoint per 64 rows, subject to `--max-states`.
 The horizon is measured in **console rows** within this search, so a
 continuation may also need a longer `--resume`. The tracker plays through
@@ -1125,6 +1130,35 @@ The check leaves the RNM, saved alignment and timing marks intact.
 A failed region does not change the exit status of a successful replay.
 Inspect the images for overlays, mismatched palettes or capture artifacts
 before drawing conclusions. Supply the flags again to repeat the test.
+
+### Save a clock fitted to the hidden regions
+
+If the timer keeps changing while the playfield is stationary, the
+timer can tell repeated pictures apart. To use that evidence, ask
+for a second verification record. Check the resulting alignment in
+a new replay without allowing any further movement.
+
+```sh
+python3 tools/sentar verify game.nes stream.webm run.rnm \
+    --holdout 204,22,30,12 --holdout 24,24,48,8 --audit-clock 2 \
+    -o original-audit.json --fit-clock fitted.json
+python3 tools/sentar verify game.nes stream.webm run.rnm --record fitted.json \
+    --holdout 204,22,30,12 --holdout 24,24,48,8 --review fitted.html
+```
+
+The new file requires a simultaneous match on **every** picture,
+including the original playfield, with unchanged image shifts. If no
+such alignment exists, sentar exits 1 without creating `fitted.json`.
+The original audit and its review always describe the input clock.
+The fitted record preserves the movie and the two source picture
+numbers, if present. A moved mark can change the elapsed time. Use
+`time fitted.json` to read the new result and repeat any cue checks
+with `verify --record fitted.json`.
+
+`clock_fit` records the old measurement hash and picture schedule,
+the radius, rectangles and number of moves. The regions used for fitting
+are now part of the model. Use another part of the screen for an
+independent test.
 
 ### Compare two recovered movies
 

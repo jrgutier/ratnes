@@ -1,4 +1,4 @@
-"""Retry a short release far outside the dense checkpoint ring."""
+"""Retry short changes of direction far outside the dense checkpoint ring."""
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -61,6 +61,39 @@ def shifts(track, start, stop, direction, axis, first):
             yield i, revised
 
 
+def approaches(track, end):
+    """A tap before a reversal can change the landing after a long, quiet interval."""
+    path = track.pads
+    first = max(next(iter(track.history)), end - track.options.lookback)
+    turn = end - 1
+    while turn > first and path[turn - 1] == path[-1]:
+        turn -= 1
+    # Only reopen a sustained hold that began outside the dense window.
+    # Keep the tap and final release separate, with a row between them.
+    if turn >= next(iter(track.checkpoints)) or end - turn < 64 or turn - first < 3:
+        return
+    for axis in AXES:
+        direction = path[-1] & axis
+        if not direction or direction == axis or path[turn - 1] & axis != (direction ^ axis):
+            continue
+        for start in range(turn - 3, max(first, turn - 16) - 1, -1):
+            if any(pad & axis != (direction ^ axis) for pad in path[start:turn]):
+                break
+            for tap in (direction, 0):
+                edit = path[start:turn]
+                edit[0] = (edit[0] & ~axis) | tap
+                edit[-1] &= ~axis
+                if edit[0] in track.allowed and edit[-1] in track.allowed:
+                    yield start, edit, direction, axis
+
+
+def candidates(track, end):
+    for args in gaps(track, end):
+        for start, edit in shifts(track, *args):
+            yield start, edit, args[2], args[3]
+    yield from approaches(track, end)
+
+
 def finishes(track, direction, axis):
     """The first visible difference may itself involve a late turn or a release."""
     base = [track.pads[-1], track.held()]
@@ -116,16 +149,15 @@ def commit(track, step, start, edit, ending):
 def retry(track, end):
     if not track.history:
         return False
-    for args in gaps(track, end):
-        for start, edit in shifts(track, *args):
-            step = next(i for i in reversed(track.history) if i <= start)
-            track.stats["history_attempts"] = track.stats.get("history_attempts", 0) + 1
-            if replay(track, step, start, edit, end):
-                track.stats["peak_states"] = max(track.stats["peak_states"], track.retained() + 1)
-                ending = finish(track, end, args[2], args[3])
-                if ending:
-                    commit(track, step, start, edit, ending)
-                    return True
-            if track.failure:
-                return False
+    for start, edit, direction, axis in candidates(track, end):
+        step = next(i for i in reversed(track.history) if i <= start)
+        track.stats["history_attempts"] = track.stats.get("history_attempts", 0) + 1
+        if replay(track, step, start, edit, end):
+            track.stats["peak_states"] = max(track.stats["peak_states"], track.retained() + 1)
+            ending = finish(track, end, direction, axis)
+            if ending:
+                commit(track, step, start, edit, ending)
+                return True
+        if track.failure:
+            return False
     return False

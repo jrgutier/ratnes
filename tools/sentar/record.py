@@ -18,21 +18,26 @@ def fingerprint(pictures):
     return hashlib.sha256(data.encode("ascii")).hexdigest()
 
 
-def pack(report):
-    """Keep absolute row changes, not the candidate inputs or original search decisions."""
-    if report.get("status") not in ("partial", "replayed") or not report.get("pictures"):
-        raise ValueError("verification needs an extraction with a replayed movie")
-    values = {k: report[k] for k in BINDINGS}
-    settings = {k: report["settings"][k] for k in SETTINGS if k in report["settings"]}
-    first = report["pictures"][0]["video_frame"]
+def schedule(pictures):
+    first = pictures[0]["video_frame"]
     changes, last = [], None
-    for i, picture in enumerate(report["pictures"], first):
+    for i, picture in enumerate(pictures, first):
         if picture["video_frame"] != i:
             raise ValueError("missing video observation in extraction")
         row = picture["movie_frame"]
         if last is None or row != last + 1:
             changes.append([i, row])
         last = row
+    return changes
+
+
+def pack(report):
+    """Keep absolute row changes, not the candidate inputs or original search decisions."""
+    if report.get("status") not in ("partial", "replayed") or not report.get("pictures"):
+        raise ValueError("verification needs an extraction with a replayed movie")
+    values = {k: report[k] for k in BINDINGS}
+    settings = {k: report["settings"][k] for k in SETTINGS if k in report["settings"]}
+    changes = schedule(report["pictures"])
     if len(report["pictures"]) != report["picture_count"]:
         raise ValueError("inconsistent picture count in extraction")
     calibration = report.get("synchronization", {}).get("calibration", {})

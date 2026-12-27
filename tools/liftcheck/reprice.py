@@ -150,6 +150,31 @@ def score(rows, masks, original, cache=None):
         yield key, scores
 
 
+class _Minimum:
+    """Reuse a low-distance candidate set across filters for one query."""
+
+    def __init__(self, planes, pc, count):
+        self.planes = planes
+        self.near = 0
+        # Splitting short rows or a single search seldom repays the extra pass.
+        if count >= 3 and len(planes) >= 6 and pc.bit_length() >= 2048:
+            bits = (len(planes) + 1) // 2
+            high = 0
+            for mask in planes[bits:]:
+                high |= mask
+            self.near = _without(pc, high)
+            self.low = planes[:bits]
+
+    def find(self, eligible):
+        # If any receiver has all high bits zero, every minimum and every
+        # tie is in this subset. Otherwise use all the original bits.
+        if self.near:
+            hits = eligible & self.near
+            if hits:
+                return compatibility.minimum(self.low, hits)
+        return compatibility.minimum(self.planes, eligible)
+
+
 def rank_rows(rows, masks, original, cache):
     prefix = 0
     if cache is not None:
@@ -169,6 +194,7 @@ def rank_rows(rows, masks, original, cache):
         scores = [None] * len(masks)
         if cache is not None:
             winners[:prefix], scores[:prefix] = saved[j]
+        search = _Minimum(planes, pc, len(order))
         for i, parent in order:
             hits = 0 if parent is None else winners[parent] & eligible[i]
             if hits and hits == winners[parent]:
@@ -180,7 +206,7 @@ def rank_rows(rows, masks, original, cache):
             if hits:
                 distance = scores[parent][0]
             else:
-                distance, hits = compatibility.minimum(planes, eligible[i])
+                distance, hits = search.find(eligible[i])
             winners[i] = hits
             first = (hits & -hits).bit_length() - 1
             scores[i] = (distance, first, maskplan.count(hits), counts[i])
@@ -262,12 +288,13 @@ class GroupSummary:
         for j, (_, pc, planes) in enumerate(rows):
             hits = 0
             backup = None
+            search = _Minimum(planes, pc, len(order))
             for i in order:
                 eligible = pc & self.base[i]
                 if cache is None:
                     hits &= eligible
                     if not hits:
-                        distance, hits = compatibility.minimum(planes, eligible)
+                        distance, hits = search.find(eligible)
                     first = (hits & -hits).bit_length() - 1
                 else:
                     winners, scores = cache[1][j]
@@ -280,9 +307,9 @@ class GroupSummary:
                 adjust(self.totals[i], distance, 1)
                 if hits:
                     group = offers[labels[first]][1]
-                    backup = self.remove(i, planes, eligible, group, hits, distance, backup)
+                    backup = self.remove(i, search, eligible, group, hits, distance, backup)
 
-    def remove(self, i, planes, eligible, group, hits, distance, backup=None):
+    def remove(self, i, search, eligible, group, hits, distance, backup=None):
         # Only a group containing every tied winner can change the distance.
         if not group or hits & self.groups[group] != hits:
             return
@@ -294,7 +321,7 @@ class GroupSummary:
             survivors = tied & eligible
         if not survivors:
             remaining = _without(eligible, self.groups[group])
-            other, survivors = compatibility.minimum(planes, remaining)
+            other, survivors = search.find(remaining)
         delta = self.loss[i].setdefault(group, [0] * 5)
         adjust(delta, distance, -1)
         adjust(delta, UNAVAILABLE if other is None else other, 1)

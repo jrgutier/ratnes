@@ -27,6 +27,42 @@ CHANGES = HEADER + b"boost\tB\t5\ncheap\tA\t0\nwithout\tA\t-\ncombo\tB\t6\ncombo
 
 
 class Repricing(unittest.TestCase):
+    def test_wide_cutoffs_keep_low_ties_and_fall_back_to_full_distance(self):
+        # Seven planes put the split between 15 and 16. The low four bits
+        # alone would incorrectly rank 16 and 64 ahead of 15.
+        near = (1 << 1) | (1 << 2051)
+        far = (1 << 2048) | (1 << 2055)
+        last = 1 << 4096
+        pc = near | far | last
+        planes = [near] * 4 + [far, 0, last]
+        masks = [pc, far | last, last, 0]
+        minimum = reprice.compatibility.minimum
+        with mock.patch.object(reprice.compatibility, "minimum", wraps=minimum) as search:
+            rows = list(reprice.score([(7, pc, planes)], masks, ()))
+        self.assertEqual(rows, [(7, [(15, 1, 2, 5), (16, 2048, 2, 3),
+                                    (64, 4096, 1, 1), (None, -1, 0, 0)])])
+        self.assertEqual([len(call.args[0]) for call in search.call_args_list], [4, 7, 7, 7])
+
+    def test_wide_group_removal_recomputes_when_low_candidates_are_gone(self):
+        labels = list(range(2050))
+        offers = {k: (0, "") for k in labels}
+        offers.update({0: (1, "A"), 1: (2, "B"), 2048: (2, "B"), 2049: (3, "C")})
+        groups = reprice.group_masks(labels, offers)
+        a, b, c = 1, 2 | (1 << 2048), 1 << 2049
+        original = {1: a | b | c, 2: b | c, 3: c}
+        # Only A is below eight in the first row. In the second, B wins
+        # with both its receivers and the PC excludes A.
+        rows = [(7, a | b | c, [a, 0, 0, b, 0, c]), (9, b | c, [b, 0, 0, 0, 0, c])]
+        changes = {"base": {}, "dropA": {"A": None}, "dropB": {"B": None}}
+        masks, indices = reprice.edited(groups, changes, original)
+        expected = list(reprice.summarize(reprice.score(rows, masks, original.values()), indices))
+        for cache in (None, reprice.base_cache(rows, len(labels), original.values())):
+            summary = reprice.GroupSummary(rows, labels, offers, groups, original, cache)
+            result = list(summary.evaluate(rows, original, changes))
+            self.assertEqual(result, expected)
+            self.assertIn(("dropA", 1, 0, 1, 1, 0, 9), result)
+            self.assertIn(("dropB", 2, 0, 0, 2, 0, 64), result)
+
     def test_group_masks_keep_original_offsets(self):
         labels = list(range(4200, 0, -1))
         groups = ["left"] * 4097 + [""] + ["top", "right", "left"] * 34

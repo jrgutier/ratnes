@@ -194,6 +194,8 @@ def bounded_options(search):
     search.add_argument("--bad-lines", type=int, default=0, metavar="N",
                         help="let up to N scanlines per picture exceed --pixel-limit, still subject to the tile limit")
     search.add_argument("--rewind", type=int, default=16, metavar="N", help="recent inputs to try changing in --track")
+    search.add_argument("--lookback", type=int, default=0, metavar="N",
+                        help="retry older direction releases with sparse checkpoints in --track (0 disables)")
     search.add_argument("--rescue", type=int, default=0, metavar="N",
                         help="with --track, reopen recent rows with a beam of up to N states")
     search.add_argument("--rescue-window", type=int, metavar="N", default=16,
@@ -281,7 +283,7 @@ def validate(parser, opts):
     check_opening(parser, opts)
     if opts.send_candidate and not (opts.builder and opts.candidate):
         parser.error("--send-candidate requires --builder and a candidate file")
-    if opts.candidate and (opts.exhaustive is not None or opts.backtrack is not None or opts.rescue or
+    if opts.candidate and (opts.exhaustive is not None or opts.backtrack is not None or opts.rescue or opts.lookback or
                            opts.jitter or opts.find_start or opts.keep_prefix):
         parser.error("--candidate checks one movie at a fixed start and timing, optionally with a --track limit")
     for name in ("start", "find_start", "lead", "lookahead", "jitter", "refine", "audit_edges"):
@@ -300,6 +302,8 @@ def validate(parser, opts):
         parser.error("--keep-prefix requires --track")
     if opts.rescue < 0 or (opts.rescue and opts.track is None):
         parser.error("--rescue requires --track and a nonnegative beam width")
+    if opts.lookback < 0 or (opts.lookback and opts.track is None):
+        parser.error("--lookback requires --track and a nonnegative count")
     if opts.rescue_window < 1 or (opts.rescue_window != 16 and not opts.rescue):
         parser.error("--rescue-window needs --rescue and a positive row count")
     if opts.resume is not None and (opts.resume < 1 or opts.track is None or not opts.prefix or

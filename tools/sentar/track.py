@@ -5,6 +5,7 @@ from collections import OrderedDict
 import sys
 
 from .backtrack import Backtrack
+from . import history
 from .search import Node, Trace, extend, opposing
 
 
@@ -20,6 +21,7 @@ class Track(Backtrack):
         self.cache_prefix = limit >= 8
         self.width = limit - int(self.cache_prefix)
         self.checkpoints = OrderedDict()
+        self.history = OrderedDict()
         self.pads = []
         self.miss = None
         self.last_video = None
@@ -30,6 +32,9 @@ class Track(Backtrack):
         if len(self.seed) > self.n:
             raise ValueError("--resume exceeds the number of selected console steps")
         self.stats = dict(trials=0, corrections=0, proposals=0, reused_steps=0, peak_states=1, deepest=0)
+
+    def retained(self):
+        return len(self.checkpoints) + len(self.history)
 
     def choices(self, pad):
         # An apparently held chord can hide an earlier reversal. Prefer a
@@ -346,7 +351,7 @@ class Track(Backtrack):
                 return j
             if j + 1 == i + shared:
                 cache[:] = [i, pads[:shared], self.machine.save()]
-                self.stats["peak_states"] = max(self.stats["peak_states"], len(self.checkpoints) + 1)
+                self.stats["peak_states"] = max(self.stats["peak_states"], self.retained() + 1)
             j += 1
             if j < stop:
                 after = self.rejoin(i, pads, j, stop)
@@ -426,9 +431,9 @@ class Track(Backtrack):
         chain = extend(self.checkpoints[i][1], video)
         self.pads.append(pad)
         if len(self.checkpoints) == self.width:
-            self.checkpoints.popitem(last=False)
+            history.archive(self, *self.checkpoints.popitem(last=False))
         self.checkpoints[i + 1] = self.machine.save(), chain
-        self.stats["peak_states"] = max(self.stats["peak_states"], len(self.checkpoints))
+        self.stats["peak_states"] = max(self.stats["peak_states"], self.retained())
         self.stats["deepest"] = max(self.stats["deepest"], i + 1)
 
     def replace(self, start, choices):
@@ -456,7 +461,7 @@ class Track(Backtrack):
 
     def alternatives(self, end):
         """Use spare states for a local beam only when the user requested one."""
-        width = min(self.options.rescue, (self.options.max_states - len(self.checkpoints) - 1) // 2)
+        width = min(self.options.rescue, (self.options.max_states - self.retained() - 1) // 2)
         if width <= 0:
             return
         from .rescue import axes, reopen
@@ -547,6 +552,8 @@ class Track(Backtrack):
                     return True
                 if not self.failure and revisit(self, i):
                     return True
+        if not self.failure and history.retry(self, i):
+            return True
         for proposals in methods:
             if self.failure:
                 break

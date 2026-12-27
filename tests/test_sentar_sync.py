@@ -24,7 +24,7 @@ from tools.sentar.input_chart import chart
 from tools.sentar.calibrate import Registered, estimate, excluded, mapping
 from tools.sentar.capture import Capture, RGB_SIZE
 from tools.sentar.cli import arguments, validate
-from tools.sentar import clock_audit, late_clock
+from tools.sentar import clock_audit, history, late_clock
 from tools.sentar.clockfit import candidates, fit_counter, smooth
 from tools.sentar.continuation import controls, seam
 from tools.sentar.challenge import measure, replacements, windows
@@ -398,6 +398,79 @@ class SentarVideoSync(unittest.TestCase):
             if revised == [p | 512 for p in expected]:
                 found = True
         self.assertTrue(found)
+
+    def test_sparse_rewind_rechecks_intervening_pictures_and_rebuilds_the_chain(self):
+        class Machine:
+            state = (0, None, 0)
+
+            def restore(self, state):
+                self.state = state
+
+            def save(self):
+                return self.state
+
+            def play(self, pad):
+                i, release, last = self.state
+                if release is None and not pad & 128:
+                    release = i
+                self.state = i + 1, release, pad
+                if i == 201:
+                    return bytes([release or 0, last, pad])
+                # A shift of -1 passes the final picture but fails earlier.
+                return bytes([i, int(i == 157 and release == 70), pad & 3])
+
+        opts = defaults()
+        opts.previous_pad, opts.pads, opts.lookback = 130, [130, 131, 2, 3, 66], 160
+        opts.rewind, opts.max_states = 16, 20
+        opts.seed = [130 + (i % 3 == 1) - 128 * (71 <= i < 80) for i in range(200)] + [130]
+        pictures = [bytes([i, 0, pad & 3]) for i, pad in enumerate(opts.seed)]
+
+        def compare(i, raw):
+            if i == 201:
+                return 0 if raw[0] in (69, 70) and raw[1:] == b"BB" else None
+            return 0 if raw == pictures[i] else None
+
+        matcher = SimpleNamespace(groups=[[i] for i in range(202)], compare=compare)
+        track = Track(Machine(), matcher, opts)
+        self.assertTrue(track.run())
+        self.assertEqual(track.pads[69:80], [pad ^ (128 if i in (69, 70, 78, 79) else 0)
+                                            for i, pad in enumerate(opts.seed[69:80], 69)])
+        self.assertEqual(track.pads[-2:], [66, 66])
+        self.assertEqual(track.stats["history_repairs"], 1)
+        self.assertEqual(track.stats["history_attempts"], 3)
+        self.assertLessEqual(track.stats["peak_states"], opts.max_states)
+        chain = b""
+        machine = Machine()
+        for i, pad in enumerate(track.pads):
+            if i in track.history or i in track.checkpoints:
+                self.assertEqual(track.history.get(i, track.checkpoints.get(i)), (machine.save(), chain))
+            chain = extend(chain, machine.play(pad))
+        self.assertEqual(track.checkpoints[202], (machine.save(), chain))
+
+    def test_sparse_boundaries_budget_and_second_port(self):
+        opts = defaults()
+        opts.pads, opts.previous_pad = [0x2001, 0x2002, 1, 2], 0
+        opts.lookback, opts.rewind, opts.max_states, opts.max_trials = 600, 16, 19, 1
+        machine = SimpleNamespace(save=lambda: b"state", restore=lambda state: None, play=lambda pad: b"")
+        track = Track(machine, SimpleNamespace(groups=[[]] * 601, compare=lambda i, x: 0), opts)
+        track.checkpoints[0] = (b"state", b"")
+        for i in range(600):
+            track.accept((0 if 475 <= i < 479 else 0x2000) | (i % 2 + 1), b"")
+        self.assertEqual(list(track.history), [448, 512, 576])
+        self.assertEqual(track.retained(), opts.max_states - 1)
+        opts.lookback = 124
+        self.assertEqual(list(history.gaps(track, 600)), [])
+        opts.lookback = 126
+        gap, = history.gaps(track, 600)
+        self.assertEqual(gap[:4], (475, 479, 0x2000, 0x3000))
+        edits = list(history.shifts(track, *gap))
+        self.assertEqual([i for i, _ in edits], [474, 475, 475, 475, 475])
+        for i, pads in edits:
+            self.assertEqual([v & 255 for v in pads], [p & 255 for p in track.pads[i:i+len(pads)]])
+        before = track.pads[:], track.history.copy(), track.checkpoints.copy()
+        self.assertFalse(history.retry(track, 600))
+        self.assertEqual(track.failure, "trial_limit")
+        self.assertEqual((track.pads, track.history, track.checkpoints), before)
 
     def test_matching_images_do_not_license_skipping_different_states_or_clocks(self):
         class Machine:

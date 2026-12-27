@@ -58,7 +58,7 @@ def defaults(parser, opts, report, record):
         raise ValueError("missing track limit in previous report")
     if not opts.ignore:
         values["ignore"] = checked.ignore
-    for key in ("rewind", "max_trials", "max_states", "jitter", "rescue", "rescue_window", "lookahead"):
+    for key in ("rewind", "lookback", "max_trials", "max_states", "jitter", "rescue", "rescue_window", "lookahead"):
         if key in settings:
             if type(settings[key]) is not int or not 0 <= settings[key] < 2**32:
                 raise ValueError(f"invalid {key} in the previous report")

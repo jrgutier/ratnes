@@ -165,7 +165,8 @@ def describe(options, command, capture, region, matcher, start, offset):
                            "shift", "find_start", "lead", "beam", "metric", "lookahead", "jitter", "exhaustive",
                            "max_states", "outliers", "fold_final", "audit", "audit_edges", "refine", "backtrack",
                            "preset", "scale_filter", "audit_opposites", "pixel_limit", "bad_lines",
-                           "track", "rewind", "rescue", "rescue_window", "resume", "keep_prefix", "max_trials")})
+                           "track", "rewind", "lookback", "rescue", "rescue_window", "resume", "keep_prefix",
+                           "max_trials")})
 
 
 def unpack_rom(source, target):

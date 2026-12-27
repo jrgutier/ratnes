@@ -186,7 +186,7 @@ def advance(track, frontier, step, width, axis, guide):
             if result is None:
                 continue
             key, trial = result
-            peak = len(track.checkpoints) + len(frontier) + len(best) + 1
+            peak = track.retained() + len(frontier) + len(best) + 1
             track.stats["peak_states"] = max(track.stats["peak_states"], peak)
             if key not in best or trial.rank() < best[key].rank():
                 best[key] = trial

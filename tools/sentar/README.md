@@ -181,7 +181,7 @@ The fitted opening and every inferred input are hypotheses. Choose the matching
 
 Shared defaults are `--fps native --scale-filter neighbor --metric luma
 --track 38 --pixel-limit 48 --bad-lines 1 --jitter 40 --rewind 160
---lookahead 4 --rescue 24 --max-trials 390000 --keep-prefix --progress 250`.
+--lookback 3072 --lookahead 4 --rescue 24 --max-trials 390000 --keep-prefix --progress 250`.
 For native raw RGB input there is no crop, overscan or resampling.
 The assumptions about the pads **exclude opposing directions**. Finding
 a replay this way establishes nothing about whether those combinations
@@ -617,6 +617,23 @@ window of `--rewind` rows, bounded by `--max-states`. The current state and
 an optional shared trial checkpoint use space in that window. Lookahead
 helps rank repairs. Every accepted row still has to pass the same local
 8×8 bound as `--backtrack`. Only one path is retained.
+
+Use `--lookback 3072` to reconsider older releases of a direction. A short
+pause while running can change the outcome of a turn many seconds later.
+For each controller axis the tracker looks for a release of 1–16 rows
+followed by at least 32 rows in the same direction, beyond the ordinary
+rewind window. It moves the release up to four rows either way and tries
+holding, releasing or reversing at the new mismatch. The other buttons
+stay on their original rows. Every proposal must use allowed pads.
+
+This keeps one extra checkpoint per 64 rows, subject to `--max-states`.
+The horizon is measured in **console rows** within this search, so a
+continuation may also need a longer `--resume`. The tracker plays through
+every intervening observation and rebuilds dependent checkpoints and
+the replay hash after a change. It spends the same `--max-trials` budget
+as other repairs. Inspect `search.history_attempts` and
+`search.history_repairs` in the report when this search runs. The default
+outside the two presets is `--lookback 0`.
 
 Use `--rescue 8` to try several histories in the last 16 available rows
 when cheaper local repairs fail. This is an additional beam, ranked by

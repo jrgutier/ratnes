@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "smb",
+  "rom_sha256": "0b3d9e1f01ed1668205bab34d6c82b0e281456e137352e4f36a9b2cfa3b66dea",
+  "ram": [
+    {"address": "06fc", "keep": "00"},
+    {"address": "06fd", "keep": "00"},
+    {"address": "074a", "keep": "30"},
+    {"address": "074b", "keep": "30"}
+  ]
+}

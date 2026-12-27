@@ -236,6 +236,8 @@ def bounded_options(search):
                         help="count exhaustive final trials without retaining all final savestates")
     search.add_argument("--lift", action="store_true",
                         help="group equivalent controller actions using the Ratnes bus trace in exhaustive or backtracking search")
+    search.add_argument("--game-lift", metavar="PROFILE",
+                        help="also check RAM reuse in exhaustive search with smb, smb-combo or a cartridge-bound JSON profile")
     search.add_argument("--max-states", type=int, default=4096,
                         help="frontier, backtracking state limit or beam batch size")
 
@@ -324,8 +326,7 @@ def validate(parser, opts):
         parser.error("--outliers must be nonnegative and requires --exhaustive")
     if opts.fold_final and opts.exhaustive is None:
         parser.error("--fold-final requires --exhaustive")
-    if opts.lift and (opts.candidate or opts.display or (opts.exhaustive is None and opts.backtrack is None)):
-        parser.error("--lift requires --exhaustive or --backtrack on standard gamepads")
+    check_lift(parser, opts)
     if opts.keep_prefix and opts.track is None:
         parser.error("--keep-prefix requires --track")
     if opts.rescue < 0 or (opts.rescue and opts.track is None):
@@ -380,6 +381,15 @@ def check_timing(parser, opts):
         parser.error("--cue-shift needs --through")
     if opts.preroll < 0 or (opts.preroll and not (opts.mapping and opts.candidate)):
         parser.error("--preroll needs a positive count with --map and --candidate")
+
+
+def check_lift(parser, opts):
+    if opts.game_lift:
+        if opts.exhaustive is None:
+            parser.error("--game-lift requires --exhaustive")
+        opts.lift = True
+    if opts.lift and (opts.candidate or opts.display or (opts.exhaustive is None and opts.backtrack is None)):
+        parser.error("--lift requires --exhaustive or --backtrack on standard gamepads")
 
 
 def check_mode(parser, opts):
@@ -504,6 +514,10 @@ def publish(options, report, text, gallery):
         data = report["search"]["lift"]
         print(f"Lift checked {data['probes']} representatives. {report['search']['trials']} frame trials "
               f"covered {data['logical_trials']} actions. {sum(data['fallbacks'].values())} probes declined.")
+        if "game" in data:
+            game = data["game"]
+            print(f"Game lift {game['profile']['name']} shared {game['shared_actions']} actions across RAM variants. "
+                  f"{game['joins']}/{game['checks']} reuse checks passed.")
     if text is None:
         at = report["search"]["movie_frame"]
         if report["status"] in ("trial_limit", "state_limit", "tracking_lost"):
@@ -695,6 +709,9 @@ def prepare_recording(argv):
         from . import continuation
         options = continuation.parse(parser, argv, options)
     validate(parser, options)
+    if options.game_lift:
+        from .game_lift import profile
+        options.game_lift = profile(options.game_lift)
     if options.through:
         from .cue_transfer import area, template
         boxes, hashes, source = template(options.through)

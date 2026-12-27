@@ -3,4 +3,4 @@
 .PHONY: sentar-probe
 sentar-probe:
 	$(build) --crate-name sentar_probe --output "$(SENTAR_PROBE)" $(library) $(crates) \
-		sentar_probe=tools/sentar/probe.rt,core,std,cart,nes,exact,lift
+		sentar_probe=tools/sentar/probe.rt,core,std,cart,cpu,nes,quick,exact,lift

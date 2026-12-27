@@ -1,0 +1,166 @@
+//! Check a proposed game-specific RAM projection on one witnessed row.
+//! The ROM profile can only nominate differences. Every intervening
+//! read must be harmless. Carry any untouched differences forward.
+//! https://www.nesdev.org/wiki/CPU_memory_map
+//! https://www.nesdev.org/wiki/Open_bus_behavior
+//! https://www.nesdev.org/wiki/DMA
+//! https://www.nesdev.org/wiki/CPU_interrupts
+#![dialect(Rust)]
+
+use cpu::{Cpu, Lines};
+use lift::abs::AbsByte;
+use nes::Nes;
+use nes::dma::BusOwner;
+
+// See crates/nes/src/lib.rt, perform_bus_access, read_cpu, write,
+// cycle_lines, and the contract of Cpu::clock. On a granted RAM read
+// the input byte is the only variable reaching the CPU. Try every byte
+// in the abstract cell and every setting of the two interrupt lines.
+// Require even the hidden sequencer fields to agree immediately.
+fn insensitive(cpu: Cpu, value: u8, varying: u8) -> bool {
+    let cell = AbsByte { val: value & !varying, mask: !varying };
+    let mut pins = 0u8;
+    while pins < 4 {
+        let lines = Lines { irq: pins & 1 != 0, nmi: pins & 2 != 0, rdy: true, reset: false };
+        let mut expected = cpu;
+        expected.clock(value, lines);
+        let mut i: u16 = 0;
+        while i < 256 {
+            if cell.contains(i as u8) {
+                let mut alt = cpu;
+                alt.clock(i as u8, lines);
+                if alt != expected {
+                    return false;
+                }
+            }
+            i += 1;
+        }
+        pins += 1;
+    }
+    true
+}
+
+pub struct Guard {
+    varying: [u8; 2048],
+    cells: [usize; 32],
+    count: usize,
+    left: usize,
+    bus: bool,
+    check_cart: bool,
+    old_bus: u8,
+    reason: u8,
+    pub reads: usize,
+}
+
+impl Guard {
+    pub fn new() -> Guard {
+        Guard { varying: [0; 2048], cells: [0; 32], count: 0,
+                left: 0, bus: false, check_cart: false, old_bus: 0, reason: 0, reads: 0 }
+    }
+
+    pub fn add(&mut self, addr: usize, mask: u8) -> bool {
+        if addr >= 2048 || mask == 0 || self.varying[addr] != 0 || self.count >= 32 {
+            return false;
+        }
+        self.varying[addr] = mask;
+        self.cells[self.count] = addr;
+        self.count += 1;
+        self.left += 1;
+        true
+    }
+
+    fn varies(&self, addr: u16) -> bool {
+        addr < 0x2000 && self.varying[nes::ram_index(addr)] != 0
+    }
+
+    fn granted(&mut self, nes: &Nes, addr: u16, write: bool) {
+        if self.bus {
+            // A RAM transfer replaces both buses. A cartridge read can
+            // return open bus. Require evidence below that it did not.
+            // Refuse even a write to the PPU: the old value can matter.
+            self.bus = false;
+            if addr >= 0x4020 && !write {
+                self.check_cart = true;
+                self.old_bus = nes.bus;
+            } else if addr >= 0x2000 {
+                self.reason = 2;
+                return;
+            }
+        }
+        if !self.varies(addr) {
+            return;
+        }
+        let idx = nes::ram_index(addr);
+        if write {
+            self.varying[idx] = 0;
+            self.left -= 1;
+        } else {
+            self.reads += 1;
+            if !insensitive(nes.cpu, nes.ram[idx], self.varying[idx]) {
+                self.reason = 1;
+            }
+            self.bus = true;
+        }
+    }
+
+    pub fn before(&mut self, nes: &Nes) {
+        if self.reason != 0 || (self.left == 0 && !self.bus) {
+            return;
+        }
+        let pins = nes.cpu.pins();
+        let mut dma = nes.dma;
+        let owner = dma.step(pins.write, nes.apu.odd_cycle);
+        let conflict = match owner {
+            BusOwner::Cpu => {
+                self.granted(nes, pins.addr, pins.write);
+                return;
+            }
+            BusOwner::HaltRepeat => self.varies(pins.addr),
+            BusOwner::OamRead(addr) => self.varies(addr),
+            BusOwner::DmcRead(addr) => self.varies(addr),
+            BusOwner::OamWrite(_) => false,
+        };
+        if self.bus || conflict {
+            self.reason = 3;
+        }
+    }
+
+    pub fn after(&mut self, nes: &Nes) {
+        // read_external uses the previous bus iff cart.cpu_read yields
+        // None. If the byte did not change we cannot distinguish the two.
+        if self.check_cart {
+            if nes.bus == self.old_bus {
+                self.reason = 2;
+            }
+            self.check_cart = false;
+        }
+    }
+
+    pub fn status(&self) -> u8 {
+        if self.reason != 0 {
+            self.reason
+        } else if self.bus || self.check_cart {
+            2
+        } else {
+            0
+        }
+    }
+
+    /// We have either reached an identical machine or refused the RAM
+    /// shortcut. Only a complete controller trace may still eliminate pads.
+    pub fn resolved(&self) -> bool {
+        self.count != 0 && (self.reason != 0 || (self.left == 0 && !self.bus && !self.check_cart))
+    }
+
+    pub fn retained(&self) -> u32 {
+        let mut pending: u32 = 0;
+        let mut i = 0;
+        while i < self.count {
+            if self.varying[self.cells[i]] != 0 {
+                pending |= 1u32 << i;
+            }
+            i += 1;
+        }
+        pending
+    }
+}

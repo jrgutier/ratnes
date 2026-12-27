@@ -168,7 +168,10 @@ class Search:
         """Count a complete history. No successor will ever read its savestate."""
         prior = table.get(None)
         if prior is None or node.rank() < prior.rank():
-            node.state = self.machine.save()
+            # Lifted branches already provide the exact state, including
+            # any untouched RAM belonging to a different predecessor.
+            if not self.probe:
+                node.state = self.machine.save()
             table[None] = node
             if prior is None:
                 return
@@ -213,26 +216,24 @@ class Search:
         else:
             merge(table, node)
 
-    def lifted(self, table, parent, i):
-        from .lift import branches
-        for pads, video, state, score in branches(self, parent, i, self.options.pads):
+    def lifted(self, table, frontier, i):
+        from .lift import successors
+        for parent, pads, video, state, score in successors(self, frontier, i):
             self.accept(table, parent, pads, 1, video, extend(parent.chain, video), state, score)
             if len(table) > self.options.max_states:
                 self.stats["peak_states"] = len(table)
                 self.failure = "state_limit"
-                return False
-        return True
+                return []
+        return list(table.values())
 
     def expand(self, frontier, i):
         table = {}
         self.terminal = (self.exhaustive and self.options.fold_final and
                          i == len(self.matcher.groups) - 1)
+        if self.probe:
+            return self.lifted(table, frontier, i)
         batch = max(self.options.max_states, 2 * self.options.beam)
         for parent in frontier:
-            if self.probe:
-                if not self.lifted(table, parent, i):
-                    return []
-                continue
             drift = parent.trace.end - i
             slack = self.options.jitter if i > getattr(self.options, "lead", 0) and self.matcher.groups[i] else 0
             if slack and drift > -slack:

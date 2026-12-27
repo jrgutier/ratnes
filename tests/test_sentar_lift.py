@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -12,12 +13,40 @@ from types import SimpleNamespace
 import unittest
 
 from test_sentar import H, RATNES, SENTAR, frames, solid_color_rom, sprite_rom
-from tools.sentar import lift
+from tools.sentar import game_lift, lift
 from tools.sentar.emulator import Machine
 from tools.sentar.search import Directions, opposing
 
 
 class SentarVideoLift(unittest.TestCase):
+    def test_profiles_bind_a_single_cartridge_and_only_nominate_ram(self):
+        config = game_lift.profile("smb")
+        self.assertNotEqual(config["rom_sha256"], game_lift.profile("smb-combo")["rom_sha256"])
+        config.pop("sha256")
+        game_lift.validate(config)
+        for key, value in (("script", "unexpected"), ("version", True), ("name", "<script>"),
+                           ("rom_sha256", "*"), ("ram", []), ("ram", config["ram"] * 2),
+                           ("ram", [{"address": "0800", "keep": "11"}]),
+                           ("ram", [{"address": "0240", "keep": "ff"}])):
+            with self.assertRaises(ValueError):
+                game_lift.validate(dict(config, **{key: value}))
+
+    def test_projection_preserves_every_other_bit_and_rejects_foreign_versions(self):
+        data = bytearray(b"RNST\x15\x00CONS" + bytes(2200))
+        i = game_lift.RAM + 17
+        data[i] = 3
+        other = bytearray(data)
+        other[i] = 7
+        cells = [(17, 3)]
+        self.assertEqual(game_lift.key(data, cells), game_lift.key(other, cells))
+        other[i - 1] = 255
+        self.assertNotEqual(game_lift.key(data, cells), game_lift.key(other, cells))
+        with self.assertRaises(ValueError):
+            game_lift.key(b"RKEY" + bytes(data[4:]), cells)
+        self.assertEqual(game_lift.carry((17,), data, other, data)[i], 7)
+        with self.assertRaises(ValueError):
+            game_lift.carry((17,), data, other, other)
+
     def test_explicit_membership_handles_adaptive_polling(self):
         # One path only needs A, the other asks for two more buttons.
         parts = lift.Partition(list(range(16)))
@@ -39,7 +68,8 @@ class SentarVideoLift(unittest.TestCase):
         self.assertEqual(sum(not opposing(p) for p in pads), result.without)
 
     def test_reject_invalid_masks_and_truncated_observer(self):
-        for reply in (b"", b"ok 33 34 0 0 0 0\n", b"ok 0 1 1 0 1 1\n", b"ok 0 65536 0 0 0 0\n"):
+        for reply in (b"", b"ok 33 34 0 0 0 0 0 0 0\n", b"ok 0 1 1 0 1 1 0 0 0\n",
+                      b"ok 0 1 0 0 0 0 0 0 1\n", b"ok 0 65536 0 0 0 0 0 0 0\n"):
             probe = lift.Probe(SimpleNamespace(stdin=BytesIO(), stdout=BytesIO(reply)), "probe")
             with self.assertRaises(ValueError):
                 probe.check(b"from", 3, b"to", bytes(122880), False)
@@ -52,7 +82,7 @@ class SentarVideoLift(unittest.TestCase):
         self.assertEqual(probe.stats["fallbacks"], {"observer": 1})
 
     def test_backtracking_only_skips_after_resuming_parent(self):
-        probe = lift.Probe(SimpleNamespace(stdin=BytesIO(), stdout=BytesIO(b"ok 1 255 1 1 1 0\n")), "p")
+        probe = lift.Probe(SimpleNamespace(stdin=BytesIO(), stdout=BytesIO(b"ok 1 255 1 1 1 0 0 0 0\n")), "p")
         choices = lift.Alternatives(iter([0, 2, 3, 1]), probe)
         self.assertEqual(next(choices), 0)
         choices.observe(b"s", 0, b"t", bytes(122880), True, True)
@@ -77,6 +107,20 @@ def polling(kind):
     if kind == "unofficial":
         return rom.replace(latch + read, latch[:-3] + H("04 00 EA") + read)
     raise ValueError("unknown test fixture")
+
+
+def masked_history():
+    """Keep last Start for a delayed sprite and discard every other old button."""
+    # A read at the $0800 mirror of $0000. LDA #8, AND $0800,
+    # STA $01, LDA #0, STA $00 before collecting the next poll.
+    # https://www.nesdev.org/wiki/CPU_memory_map
+    # https://www.nesdev.org/wiki/Instruction_reference
+    image = bytearray(sprite_rom(delayed=True))
+    start = 16 + 0x100
+    assert image[start:start + 4] == H("A5 00 85 01")
+    image[start:start + 4] = H("A9 08 2D 00 08 85 01 A9 00 85 00")
+    del image[start + 0x300:start + 0x307]
+    return image
 
 
 class SentarLiftReplay(unittest.TestCase):
@@ -121,6 +165,58 @@ class SentarLiftReplay(unittest.TestCase):
         self.assertFalse(info["fallbacks"])
         self.assertLess(lifted["search"]["trials"], ordinary["search"]["trials"])
         return lifted
+
+    def profile(self, address, keep):
+        path = self.folder / "custom.json"
+        config = dict(version=1, name="demo", rom_sha256=sha256(self.rom.read_bytes()).hexdigest(),
+                      ram=[dict(address=address, keep=keep)])
+        path.write_text(json.dumps(config))
+        return path
+
+    def test_game_lift_checks_masked_reads_and_replays_the_best_path(self):
+        self.rom.write_bytes(masked_history())
+        pictures = frames(self.rom, [8, 0, 8, 8])
+        args = ("--pads", ".,A,T,TA,RL,RLT", "--exhaustive", 0, "--fold-final")
+        ref = self.run_search("full", pictures, *args)
+        report = self.run_search("project", pictures, *args, "--game-lift", self.profile("0000", "08"))
+        for key in ("inputs", "histories", "constraints", "movie_sha256", "replay_chain_sha256"):
+            self.assertEqual(ref[key], report[key], key)
+        game = report["search"]["lift"]["game"]
+        self.assertGreater(game["shared_actions"], 0)
+        self.assertGreater(game["varying_reads"], 0)
+        self.assertEqual(game["refusals"], {})
+        self.assertLess(report["search"]["trials"], ref["search"]["trials"])
+        self.assertEqual(ref["search"]["trials"], report["search"]["lift"]["logical_trials"])
+        # Wrong profile tries to hide Start itself. Unshared parents
+        # must still be searched when the representative fails.
+        broad = self.run_search("broad", pictures, *args, "--game-lift", self.profile("0000", "00"))
+        self.assertGreater(broad["search"]["lift"]["game"]["refusals"]["cpu"], 0)
+        for key in ("inputs", "histories", "constraints", "movie_sha256", "replay_chain_sha256"):
+            self.assertEqual(ref[key], broad[key], key)
+
+    def test_game_lift_carries_untouched_bytes_and_declines_oam_dma(self):
+        movie = self.run_search("initial", frames(self.rom, [0]), "--exhaustive", 0, "--pads", ".")
+        with Machine([RATNES], str(self.rom), self.folder / "initial.rnm", self.folder) as machine:
+            machine.skip_movie(7)
+            state = machine.save()
+            picture = machine.play(1)
+            after = machine.save()
+            with subprocess.Popen([str(self.program), str(self.rom)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE) as proc:
+                probe = lift.Probe(proc, "test", dict(rom_sha256=movie["rom_sha256"]))
+                spare = ((0x400, 0xff), (0x700, 0x7f))
+                mask = probe.check(state, 1, after, picture, True, spare)
+                self.assertTrue(mask.shared)
+                self.assertEqual(mask.retained, (0x400, 0x700))
+                # $0224 is copied by the OAM DMA, beyond the nine sprites
+                # written in this NMI. https://www.nesdev.org/wiki/DMA
+                dma = probe.check(state, 1, after, picture, True, [(0x224, 0xff)])
+                self.assertFalse(dma.shared)
+                self.assertEqual(probe.stats["game"]["refusals"], dict(dma=1))
+
+    def test_game_lift_rejects_a_foreign_rom_even_when_video_would_match(self):
+        result = self.run_search("badrom", frames(self.rom, [0]), "--exhaustive", 0, "--game-lift", "smb", code=2)
+        self.assertIn("cartridge SHA-256", result)
 
     def test_two_silent_ports_preserve_first_start_and_all_histories(self):
         self.rom.write_bytes(solid_color_rom(0x22))

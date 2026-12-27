@@ -27,6 +27,7 @@ pub struct Trace {
     pub reads: usize,
     pub latches: usize,
     pub direct: usize,
+    pub shortened: bool,
 }
 
 fn event(mut old: Ports, new: Ports, input: Input) -> Event {
@@ -42,20 +43,33 @@ fn event(mut old: Ports, new: Ports, input: Input) -> Event {
 
 impl Trace {
     pub fn new(nes: &Nes) -> Trace {
-        Trace { begin: nes.ports.shift, events: Vec::new(), reads: 0, latches: 0, direct: 0 }
+        Trace { begin: nes.ports.shift, events: Vec::new(), reads: 0, latches: 0, direct: 0, shortened: false }
     }
 
     /// Observe the bus *after* arbitration, including stalled reads and DMA.
     /// Compress steady OUT0 runs with neither /OE asserted. Keep the first
     /// cycle even when the strobe was already high on entry to this row.
-    pub fn collect(&mut self, nes: &mut Nes, input: Input, out: &mut Output) -> bool {
+    pub fn collect(
+        &mut self, nes: &mut Nes, input: Input, out: &mut Output, guard: &mut crate::ram_guard::Guard,
+    ) -> bool {
         let frame = nes.frames();
         let mut first = true;
         while nes.frames() == frame {
+            if guard.resolved() {
+                // quick::run_frame has the same exec_sem from this
+                // mid-row state. Leave *all* other current pads to the
+                // search, since the rest of the bus trace is unavailable.
+                self.shortened = true;
+                let mut fast = quick::Quick::new();
+                quick::run_frame(nes, &mut fast, input, out);
+                return true;
+            }
             let old = nes.ports;
+            guard.before(nes);
             if !nes::watch::cycle(nes, input, out) {
                 return false;
             }
+            guard.after(nes);
             let new = nes.ports;
             if old.oe > 2 || new.oe > 2 {
                 return false;
@@ -111,6 +125,9 @@ impl Trace {
     /// trace. Represent all byte values with AbsByte. Never rely on join's
     /// overapproximation alone: check membership in both sets exhaustively.
     pub fn masks(&self, port: u8, base: u8, end: u8) -> Option<(u8, u8)> {
+        if self.shortened {
+            return Some((255, 255));
+        }
         if self.classify(port, base, end) != 2 {
             return None;
         }

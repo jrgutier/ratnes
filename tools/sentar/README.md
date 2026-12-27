@@ -1597,6 +1597,81 @@ The new driver and search are tested runtime code. The existing proofs
 cover primitives and simulation lemmas. They establish no end-to-end
 proof of the reported history count or video match.
 
+### Add a game-specific lift
+
+Add `--game-lift smb` or `--game-lift smb-combo` to a fixed-clock
+`--exhaustive` search. It includes `--lift`. This is useful when
+a game reads a whole pad, saves it in RAM, then uses only some bits.
+Try the same short search with and without the option. Here `full.mkv`
+is the [lossless export](experiments.md#testing-a-specific-input-restriction)
+of the included movie. Use the standalone NTSC cartridge.
+
+```sh
+game='Super Mario Bros. (World).nes'
+python3 tools/sentar "$game" full.mkv --fps native --prefix runs/mario-3416.fm2 \
+    --start 188 --skip 188 --frames 2 --pads all --exhaustive 0 --fold-final \
+    --game-lift smb -o title.rnm
+```
+
+| Two rows, 256 choices per row | Ordinary frame trials | With game lift | Extra observer runs | Matching histories |
+| --- | ---: | ---: | ---: | ---: |
+| 188–189 | 65,792 | 1,280 | 1,025 | 65,536 |
+| 450–451 | 65,792 | 33,536 | 641 | 32,768 |
+
+Both methods returned the same RNM, raw replay hash, per-row alternatives,
+history count and direction constraints. On the first example, 256 first-row
+states formed four groups of 64. Each group needed a new check for **each**
+of the 256 possible continuations. Of those 1,024 checks, 448 had to carry
+earlier RAM values forward. The reduction in frame trials is larger than
+the speedup because the observer runs the console too.
+
+#### Write a profile
+
+Copy [smb.json](lifts/smb.json) and pass the path to `--game-lift`.
+The file is data. Its SHA-256 binding is to the complete cartridge image
+inside any ZIP, including its header. Use `rom_sha256` in a previous report.
+`name` accepts up to 64 letters, digits, hyphens or underscores.
+
+```json
+{
+  "version": 1,
+  "name": "smb",
+  "rom_sha256": "0b3d9e1f01ed1668205bab34d6c82b0e281456e137352e4f36a9b2cfa3b66dea",
+  "ram": [
+    {"address": "06fc", "keep": "00"},
+    {"address": "074a", "keep": "30"}
+  ]
+}
+```
+
+List 1–32 distinct internal RAM addresses in four-digit hex, `0000`
+to `07ff`. In each two-digit `keep` mask a 1 requires equality. With
+`30`, bits 4 and 5 must match. These represent Start and Select in the
+game's **stored** button order. The other six bits are candidates for
+reuse. With `00` the whole byte may vary. The profiles draw on the
+[earlier RAM measurements](../../docs/lift.md) and include both ports.
+
+#### What makes reuse safe
+
+The rest of the complete [savestate](../../docs/savestate-format.md)
+must agree byte for byte. The [guard](ram_guard.rt) observes the real
+next step for one parent, starting with only the bits that actually varied.
+It uses Ratnes's DMA arbitration, mirrored RAM index, abstract bytes and CPU
+clock. A write erases that cell's differences. A read of varying bits
+requires the same complete CPU result for every permitted value and every
+combination of IRQ and NMI. The next bus transfer must also replace the
+possibly different bus values before anything can use them. A DMA conflict,
+a sensitive read or uncertain open bus causes separate searches. When
+every difference is gone, [Quick](../../crates/quick/src/lib.rt) can finish
+the row. A cell left untouched keeps its own old value for each parent.
+
+Look under `search.lift.game` for the exact profile, shared actions,
+refusals by cause and how many cases carried RAM to the next step.
+A bad profile can cost extra time. It cannot itself assert equivalence
+or authorize dropping an input. The [differential tests](../../tests/test_sentar_lift.py)
+include a deliberately wrong profile that tries to hide a visible Start
+press. The runtime checks and Python integration have no formal proof.
+
 ### Check a proposed restriction
 
 For a short clip, try `--pads all --exhaustive T --outliers N`. Set T and N from

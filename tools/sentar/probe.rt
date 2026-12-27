@@ -5,6 +5,7 @@
 #![targets("x86_64-linux")]
 
 mod port_trace;
+mod ram_guard;
 
 use nes::{Input, Nes, Output, PowerOn};
 use std::io::{self, Read, Write};
@@ -39,13 +40,13 @@ fn same_picture(out: &Output, expected: &[u8]) -> bool {
     true
 }
 
-fn probe(nes: &mut Nes, query: &Query) -> String {
+fn probe(nes: &mut Nes, query: &Query, guard: &mut ram_guard::Guard) -> String {
     if nes.restore(&query.parent).is_err() || nes.cart.one_bus() || !same_state(nes, &query.parent) {
         return String::from("skip origin\n");
     }
     let mut out = Output::new();
     let mut trace = port_trace::Trace::new(nes);
-    if !trace.collect(nes, query.input, &mut out) {
+    if !trace.collect(nes, query.input, &mut out, guard) {
         return String::from("skip observer\n");
     }
     if !same_state(nes, &query.child) || !same_picture(&out, &query.picture) {
@@ -65,7 +66,8 @@ fn probe(nes: &mut Nes, query: &Query) -> String {
         i += 1;
     }
     let erased = query.another && read != full && port_trace::overwritten(nes, &mut out);
-    format!("ok {} {} {} {} {} {}\n", read, full, erased as u8, trace.reads, trace.latches, trace.direct)
+    format!("ok {} {} {} {} {} {} {} {} {}\n", read, full, erased as u8, trace.reads, trace.latches,
+        trace.direct, guard.status(), guard.reads, guard.retained())
 }
 
 fn fill<R: Read>(input: &mut R, data: &mut [u8]) -> io::Result<bool> {
@@ -85,12 +87,21 @@ fn serve(nes: &mut Nes) -> io::Result<()> {
     let stdout = io::stdout();
     let mut input = stdin.lock();
     let mut output = stdout.lock();
-    let mut head = [0u8; 11];
+    let mut head = [0u8; 12];
     while fill(&mut input, &mut head)? {
         let a = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
         let b = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
-        if a == 0 || b == 0 || a > MAX_STATE || b > MAX_STATE {
+        if a == 0 || b == 0 || a > MAX_STATE || b > MAX_STATE || head[11] > 32 {
             break;
+        }
+        let mut guard = ram_guard::Guard::new();
+        let mut i = 0;
+        while i < head[11] {
+            let mut cell = [0u8; 3];
+            if !fill(&mut input, &mut cell)? || !guard.add(u16::from_le_bytes([cell[0], cell[1]]) as usize, cell[2]) {
+                return Ok(());
+            }
+            i += 1;
         }
         let mut q = Query {
             input: Input { pads: [head[8], head[9]], reset: false },
@@ -102,7 +113,7 @@ fn serve(nes: &mut Nes) -> io::Result<()> {
         if !fill(&mut input, &mut q.parent)? || !fill(&mut input, &mut q.child)? || !fill(&mut input, &mut q.picture)? {
             break;
         }
-        let reply = probe(nes, &q);
+        let reply = probe(nes, &q, &mut guard);
         output.write_all(reply.as_bytes())?;
         output.flush()?;
     }

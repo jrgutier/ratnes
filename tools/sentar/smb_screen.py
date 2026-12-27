@@ -83,19 +83,22 @@ def rectify(sink, opts, crt, temp):
     pts = None
     if opts.fps is None:
         times = timestamps(str(path), opts.skip, opts.frames, relative=False)
-        if len(times) != opts.frames:
+        if not times or opts.frames is not None and len(times) != opts.frames:
             raise ValueError("not enough source timestamps for this guide")
         sink.origin = times[0]
         pts = [t - times[0] for t in times]
     elif opts.fps:
         sink.origin = opts.skip / opts.fps
-    filters = (f"[0:v:0]trim=start_frame={opts.skip}:end_frame={opts.skip + opts.frames},"
+    end = "" if opts.frames is None else f":end_frame={opts.skip + opts.frames}"
+    filters = (f"[0:v:0]trim=start_frame={opts.skip}{end},"
                "setpts=PTS-STARTPTS,scale=in_color_matrix=bt601:out_range=full,format=gbrp[cam];"
                "[cam][1:v][2:v]remap,scale=256:240:flags=area,format=rgb24[out]")
     cmd = ["ffmpeg", "-nostdin", "-xerror", "-v", "error", "-threads", "3", "-i", str(path),
            *maps(crt, temp), "-filter_complex_threads", "3", "-filter_complex", filters,
-           "-map", "[out]", "-threads", "1", "-fps_mode", "passthrough", "-frames:v",
-           str(opts.frames), "-f", "rawvideo", "pipe:1"]
+           "-map", "[out]", "-threads", "1", "-fps_mode", "passthrough"]
+    if opts.frames:
+        cmd += ["-frames:v", str(opts.frames)]
+    cmd += ["-f", "rawvideo", "pipe:1"]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
         try:
             read_frames(sink, proc.stdout, opts, pts)
@@ -162,19 +165,25 @@ def observe(opts, guide, bank, temp):
             raise ValueError("pose detector failed")
     with target.open("rb") as file:
         rows = [json.loads(line) for line in file]
+    if len(rows) != len(sink.index):
+        raise ValueError("detector and decoder picture counts differ")
     return sink, rows
 
 
 def measure(opts, folder, ratnes):
+    automatic = getattr(opts, "auto", False)
     guide = (json.loads(opts.guide.read_bytes()) if opts.guide
              else dict(version=1, frames=opts.frames, origin=opts.skip))
-    review(guide, opts.measure_only)
+    if not automatic:
+        review(guide, opts.measure_only)
     if opts.frames and opts.frames != guide["frames"]:
         raise ValueError("guide and --frames disagree on source length")
     opts.frames = guide["frames"]
     if "crt" in guide and opts.locate_screen:
         raise ValueError("--locate-screen replaces a precomputed CRT calibration")
     bank = calibrate(opts, ratnes)
+    if not automatic:
+        bank.pop("projectile", None)
     if opts.locate_screen:
         estimate = locate(bank, *first_frame(opts))
         guide["crt"] = estimate["crt"]
@@ -185,14 +194,20 @@ def measure(opts, folder, ratnes):
         sink, rows = observe(opts, guide, bank, temp)
     if opts.locate_screen:
         preview(folder, sink.opening)
-    plan = build(guide, rows)
     labels = json.dumps(bank, sort_keys=True).encode("ascii")
     meta = dict(mode="guided", skip=opts.skip, pictures=len(rows), first_picture_time=sink.origin,
                 capture_sha256=sink.signature.hexdigest(), rgb_sha256=sink.rgb.hexdigest(),
                 template_sha256=sha256(labels).hexdigest())
-    dump(folder / "guide.json", guide)
     with gzip.open(folder / "features.jsonl.gz", "xt", encoding="ascii") as output:
         for t, row in zip(sink.index, rows):
             row["seconds"] = t if t >= 0 else None
             output.write(json.dumps(row, separators=(",", ":")) + "\n")
-    return plan, meta
+    if automatic:
+        from .smb_scenes import survey
+        opts.frames = len(rows)
+        scenes = survey(rows)
+        meta.update(mode="automatic", rooms=[g["level"] for g in scenes])
+        dump(folder / "scenes.json", scenes)
+        return scenes, meta
+    dump(folder / "guide.json", guide)
+    return build(guide, rows), meta

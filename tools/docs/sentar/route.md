@@ -1,8 +1,8 @@
 # Search an SMB route from power-on
 
-`sentar route` can measure a short 1-1 clip automatically, read a longer
-video with a [guide](#measure-a-guided-tv-recording), or use an existing
-measurement plan. Every search starts at reset, looks for inputs, records
+`sentar route` can [search a two-warp attempt](#search-a-two-warp-attempt-automatically),
+measure a short opening, read a [guide](#measure-a-guided-tv-recording)
+or use an existing measurement plan. Every search starts at reset, looks for inputs, records
 an RNM and plays that RNM in a second instance of Ratnes. It never takes
 a reference movie, a savestate or RAM edits.
 
@@ -11,6 +11,83 @@ Use the standalone cartridge identified by the SHA-256 in
 Ratnes also needs Python 3 and a C compiler for the existing
 [SMB lift](../../lift/exact/lift.h). FFmpeg and FFprobe are used on the video
 side. Use a new output directory for each experiment.
+
+## Search a two-warp attempt automatically
+
+For a complete attempt clip, try this first.
+
+```sh
+python3 tools/sentar route game.nes --auto --video attempt.mkv \
+  --pictures --states --probe 2 --lift-probe 6 -o attempt
+```
+
+Start the clip at the first 400 of 1-1 and end at the axe. With a longer
+file use `--skip N --frames COUNT` to select those pictures. The default
+uses presentation timestamps. Add `--fps 30` only for a known constant
+30 fps capture. Use `--builder` with a path to the game in the project
+sandbox to do the searches there. The video host needs Node.js and FFmpeg.
+No npm packages or additional runs are needed.
+
+The command locates a fixed TV in the opening picture. An explicit crop,
+corners or raw RGB input bypasses that fit. Inspect the fit and the room
+sequence quickly with `--measure-only` in place of the replay options.
+For a full attempt, the expected sequence in `scenes.json` is
+
+```text
+1-1  basement  exit   1-2  underground   4-1   4-2  underground  upper warp
+8-1  8-2  8-3   8-4  wall  turn  swim  bridge
+```
+
+These are scenes between fades. The two automatic walks into underground
+areas still run in the emulator. For shorter checks you can end just after
+a complete 1-1, 1-2 warp, 4-1, 4-2 warp, 8-1, 8-2 or 8-3 scene. A prefix
+ends at its last searched action, which may precede a fade or time bonus.
+
+### What is automatic
+
+* Sentar measures the status bar, player candidates and background motion.
+  It tracks the player through short occlusions and resolves ambiguous
+  floor motion against a repeating tile. See `features.jsonl.gz` for
+  the detections and `scenes.json` for frame indices, relative scroll,
+  counter changes and projectile tracks.
+* The planner starts the cartridge from reset. It uses the measured room
+  order and the simulated entrance to estimate a clock for each room.
+  Slowdowns, changes in facing, ledges and counter transitions set the
+  windows for the local searches. Later stages can go back and replace
+  an earlier part of the proposed movie.
+* In 8-2, the planner tracks launcher shots using graphics extracted
+  from the cartridge. It takes one position from each sufficiently long
+  early track and tests 23 title waits spaced 21 ticks apart. Each trial
+  replays the searched prefix. The residuals and all trials are in
+  `report.json`. This ranks a limited family of starts. Earlier splits
+  use a provisional wait of 26 ticks.
+* The generated `measurements.json` describes every accepted search stage.
+  To repeat the search from that plan, replace `--video attempt.mkv --auto`
+  with `--plan attempt/measurements.json` and choose a new output directory.
+  Automatic mode refuses a guide, plan, movie or saved state as input.
+* A complete result has to enter the ending with the observed score,
+  coin count, timer and final scroll within four pixels. Ratnes then
+  records and replays the proposed RNM and checks 2 KiB of RAM against
+  the lift at each completed update. Inspect `rows.csv` for the selected
+  controls and local alternatives, and play back the alternate movies
+  to see whole sequences producing identical emulator pictures and sound.
+
+### Limits of this search
+
+This is an experimental, hand-designed search for one fast small-Mario
+route. It was developed on a fixed-camera TV capture at 30 fps. The
+planner expects the 1-1 coin room, both warp zones, a slide in 8-1, a
+stop before the 8-2 flag and the castle wall jump and reversal. The
+movement models and timing windows encode those assumptions. There are
+no embedded controller sequences, frame numbers from a specific video,
+reference movies or checkpoint states. Other strategies, dropped fields,
+illegible digits, PAL timing, a camera move or a different game revision
+can defeat the search. Use a guided search when the assumptions fail.
+
+The recording constrains a possible input history. The RAM in the
+bundle belongs to that simulation. The hidden state of the original
+console generally cannot be determined uniquely from video. Neither a
+failed search nor a candidate with unusual inputs establishes cheating.
 
 ## Try the automatic opening
 
@@ -65,7 +142,7 @@ cartridge estimates the movement of the camera, with at most four ticks of
 correction to the recording clock. A repeated picture can map to the same
 tick. The search assumes forward running, broadens the possible controls
 near the first pipe, and renders an extra row so the final measured sprite
-can be displayed. The automatic path is limited to the first 501 nominal
+can be displayed. The opening-only path is limited to the first 501 nominal
 NTSC pictures. Waiting, a different route, a different character size or a
 poor camera fit can require different measurements.
 

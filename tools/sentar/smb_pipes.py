@@ -119,7 +119,8 @@ def try_pipe(lift, seed, job, last, take, length, reverse):
             vx = signed(c[0x57])
             if vx <= 15 and t >= job["end"]:
                 d = lift.step(c, DOWN)
-                if d[14] == 3 and d[0x750] == dest:
+                timer = d[0x7f8]*100 + d[0x7f9]*10 + d[0x7fa]
+                if d[14] == 3 and d[0x750] == dest and timer == job.get("timer", timer):
                     d = advance(lift, d, bytes(51))
                     if d[0x750] == dest:
                         return bytes(path) + bytes([DOWN]), t, vx, camera(c)

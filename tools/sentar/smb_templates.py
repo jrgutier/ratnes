@@ -28,6 +28,18 @@ def glyphs(rom):
     return result
 
 
+def projectile(rom):
+    """Assemble the 8-2 missile from its four CHR tiles in right-facing OAM order."""
+    pattern = Path(rom).read_bytes()[-8192:-4096]
+    result = []
+    for y in range(16):
+        for x in range(16):
+            tile = 232 - x // 8 + 2 * (y // 8)
+            row, shift = tile * 16 + y % 8, 7 - x % 8
+            result.append(((pattern[row] >> shift) & 1) + 2 * ((pattern[row + 8] >> shift) & 1))
+    return result
+
+
 def entrance(pipe):
     start = False
     for _ in range(320):
@@ -76,7 +88,7 @@ def poses(pipe, path, reference=None):
 def templates(rom, command, camera=False):
     check_rom(rom)
     with tempfile.TemporaryDirectory() as folder, PipeSession(command, rom) as pipe:
-        bank = dict(glyphs=glyphs(rom))
+        bank = dict(glyphs=glyphs(rom), projectile=projectile(rom))
         bank["poses"] = poses(pipe, Path(folder, "entrance"), bank if camera else None)
         return bank
 

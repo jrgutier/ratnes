@@ -53,7 +53,8 @@ def identity(plan):
 
 
 def run(request):
-    plan = request["plan"]
+    if ("scenes" in request) == ("plan" in request):
+        raise ValueError("expected either a recording survey or an observation plan")
     command = [request["ratnes"]]
     rom = request["rom"]
     verbose = request["verbose"]
@@ -68,12 +69,19 @@ def run(request):
 
     with tempfile.TemporaryDirectory() as folder:
         lift = Lift(rom, folder)
-        result = search(lift, plan, stage)
+        if "scenes" in request:
+            from .smb_auto import automatic
+            plan, result = automatic(lift, request["scenes"], stage)
+        else:
+            plan = request["plan"]
+            result = search(lift, plan, stage)
         if verbose:
             log("recording and replaying from power-on")
         packet = verify(command, rom, lift, folder, result, request["pictures"], request["states"])
         response = dict(replay=packet, stages=result["stages"], boot=result["boot"],
                         ratnes=digest(shutil.which(command[0]) or command[0]), plan_sha256=identity(plan))
+        if "scenes" in request:
+            response.update(plan=plan, scenes_sha256=identity(request["scenes"]))
         if request["probe"]:
             response["branches"] = probe(command, rom, folder, packet, request["probe"], progress)
         if request["lift_probe"]:

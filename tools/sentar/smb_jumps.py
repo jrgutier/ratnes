@@ -78,24 +78,42 @@ def contacts(lift, ways, job, stop, change):
                     yield h + ride + end
 
 
+def attempts(lift, seed, first, second, reach):
+    """Starting from rest, try the apparent takeoff and a few later ticks."""
+    for lag in range(reach+1):
+        try:
+            launch = first+lag
+            land = landing_time(lift, seed, launch, second)
+        except ValueError:
+            if not reach:
+                raise
+        else:
+            yield lag, land, list(seeds(lift, seed, launch, land, second))
+        if lag < reach:
+            seed = lift.step(seed, 0)
+
+
 def refine(lift, seed, history, job, targets):
     first, second = len(history) + 1, job["second"]
     contact, stop = job["contact"], job["end"]
     if not first < second or not second + 34 <= contact <= stop:
         raise ValueError("contact must follow the two jumps")
-    landing = landing_time(lift, seed, first, second)
     obs = {o[1]: o for o in targets if first <= o[1] <= stop}
     choices = []
-    ways = list(seeds(lift, seed, first, landing, second))
+    ways = list(attempts(lift, seed, first, second, job.get("reach", 0)))
     for change in (False, True):
-        for path in contacts(lift, ways, job, stop, change):
-            distance = loss(lift, seed, first, path, obs)
-            changes = sum(a != b for a, b in zip(path, path[1:]))
-            choices.append((distance, changes, path))
+        for lag, landing, flights in ways:
+            for h in contacts(lift, flights, job, stop, change):
+                path = bytes(lag) + h
+                distance = loss(lift, seed, first, path, obs)
+                changes = sum(a != b for a, b in zip(path, path[1:]))
+                choices.append((distance, changes, path, landing, lag))
+            if change and choices:
+                break
         if choices:
             break
     if not choices:
         raise ValueError("no pair of jumps reproduced the score after contact")
-    distance, count, path = min(choices)
+    distance, count, path, landing, lag = min(choices)
     return history + path, dict(loss=round(distance, 5), changes=count,
-                                options=len(choices), landing=landing)
+                                options=len(choices), landing=landing, takeoff=first+lag)

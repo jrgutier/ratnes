@@ -145,11 +145,13 @@ def locate(bank, w, h, pixels):
     return estimate
 
 
-def observe(opts, guide, bank, temp):
+def observe(opts, guide, bank, temp, samples=None):
     config, target = Path(temp, "config.json"), Path(temp, "rows.jsonl")
     dump(config, dict(bank, origin=guide.get("origin", 0), frames=opts.frames,
                       windows=guide.get("windows", [])))
     cmd = ["node", str(Path(__file__).with_name("smb_observe.js")), str(config), str(target)]
+    if samples is not None:
+        cmd.append(str(samples))
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
         sink = Stream(proc.stdin)
         try:
@@ -190,8 +192,9 @@ def measure(opts, folder, ratnes):
         dump(folder / "camera.json", estimate)
         if not opts.quiet:
             print("sentar screen fit", sum(estimate["quadrants"]), "matching patches", file=sys.stderr)
+    samples = folder.parent / "samples.rgb" if automatic and not opts.measure_only else None
     with tempfile.TemporaryDirectory() as temp:
-        sink, rows = observe(opts, guide, bank, temp)
+        sink, rows = observe(opts, guide, bank, temp, samples)
     if opts.locate_screen:
         preview(folder, sink.opening)
     labels = json.dumps(bank, sort_keys=True).encode("ascii")
@@ -207,6 +210,8 @@ def measure(opts, folder, ratnes):
         opts.frames = len(rows)
         scenes = survey(rows)
         meta.update(mode="automatic", rooms=[g["level"] for g in scenes])
+        if samples is not None:
+            meta["_digits"] = bank["glyphs"][:10]
         dump(folder / "scenes.json", scenes)
         return scenes, meta
     dump(folder / "guide.json", guide)

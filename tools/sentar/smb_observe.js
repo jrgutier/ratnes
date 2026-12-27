@@ -5,6 +5,7 @@
 const fs = require('node:fs');
 const Hud = require('./smb_hud.js');
 const {survey, bullets} = require('./smb_survey.js');
+const {sample} = require('./smb_sample.js');
 const {poses, glyphs, windows, origin, frames, projectile} = JSON.parse(fs.readFileSync(process.argv[2]));
 const launchers = projectile && bullets(projectile);
 const hud = new Hud(glyphs);
@@ -159,6 +160,7 @@ function readFrame() {
 }
 
 const out = fs.openSync(process.argv[3], 'wx');
+const samples = process.argv[4] && fs.openSync(process.argv[4], 'wx');
 for (let i = origin; frames === null || i < origin + frames; i++) {
   if (!readFrame()) break;
   colors();
@@ -170,10 +172,13 @@ for (let i = origin; frames === null || i < origin + frames; i++) {
                bottom: i > origin ? motion(206, 225) : [], main: i > origin ? motion(48, 206) : []};
   if (launchers) {
     Object.assign(row, survey(data));
+    row.repeat = i > origin && data.equals(previous);
     row.extra = otherRegions(row);
     row.projectiles = row.light[1] > 100 ? launchers(data) : [];
   }
+  if (samples !== undefined) fs.writeFileSync(samples, sample(data));
   fs.writeFileSync(out, JSON.stringify(row) + '\n');
   previous.set(data);
 }
 fs.closeSync(out);
+if (samples !== undefined) fs.closeSync(samples);

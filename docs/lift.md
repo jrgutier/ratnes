@@ -12,7 +12,7 @@ addresses, key masks, and progress-coordinate addresses are passed via CLI flags
 environment variables (`RATNES_SMB_ROM`, `RATNES_CORPUS`, `RATNES_LIFT_WORK`,
 `RATNES_SMB_TRACE`, with `~`-relative defaults).
 
-Every number in the tables below is **measured** on `Super Mario Bros. (W) [!]` (SHA-1 in
+Unless a different host is named, the tables below report measurements on `Super Mario Bros. (W) [!]` (SHA-1 in
 `tools/compare/corpus/smb_runs.json`) on an Apple Silicon arm64 host (12 cores, 32 GiB RAM,
 Apple clang `-O3`), compared against console traces from `ratnes` (`ratnes-fast`).
 
@@ -58,6 +58,139 @@ Python batch drivers live alongside the C sources:
 - `tools/lift/exact/run_experiments.py` — runs `compare`, `policy`, and `analyze` across the
   full corpus.
 - `tools/lift/exact/run_bfs_suite.py` — runs the exact and budgeted BFS suites.
+
+### GPU search
+
+On a Linux host with an RTX 5090, the same build can use the GPU for `bfs` and `buttons`.
+The Makefile embeds the OpenCL C kernels in the binary. At runtime it loads
+`libOpenCL.so.1` and uses the device driver's OpenCL C 1.2 compiler. A C compiler,
+Make, pthreads and the zlib headers are sufficient to build. No CUDA toolkit, OpenCL
+headers, kernel files or build directory are needed to run the executable.
+
+| Option | Behavior |
+|---|---|
+| Default | Use an RTX 5090 when there is enough work. Stay on the CPU if the device or runtime is unavailable. |
+| `--cpu` | Use the CPU workers only. `--threads` controls their count, up to 16. |
+| `--gpu` | Require a GPU from the first expansion. Prefer an RTX 5090, then accept another OpenCL GPU. |
+| `--gpu-check` | Require a GPU and compare every transition's status and all 2,070 bytes with CPU `lift_step_fast`. This is intentionally slow. |
+
+The device name, batch limit and reserved MiB go to stderr. Automatic mode waits for
+32 parents before starting the GPU, or 2,048 if only one layer remains. Sweeps shorter
+than eight steps stay on the CPU in automatic mode. A failure during GPU expansion
+stops the search. The starting trajectory, single-step API, `run`, `bench` and the
+Rattle checker all keep their existing CPU paths.
+
+To run from another machine, give the launcher an **awake, trusted Linux host** with
+an existing SSH login and known host key. It sends the listed local input files and
+the C tool sources to a private temporary directory, builds there, runs with `--gpu`
+by default and removes the directory on exit. Ordinary `lift-exact` commands make no
+SSH connections. For example, from the repository root, set `W` to the local lift
+work directory and `GPU_HOST` to the SSH destination.
+
+```sh
+python3 -B tools/lift/exact/run_gpu.py "$GPU_HOST" bfs \
+    "$W/rom/smb.nes" "$W/exact/step_pads/1715.step.pad" \
+    --start-step 188 --key "@$W/exact/R_union.txt" \
+    --mask-byte 074A:30 --mask-byte 000D:00 --max-depth 9 --max-mem-mb 18432
+
+python3 -B tools/lift/exact/run_gpu.py "$GPU_HOST" buttons \
+    "$W/rom/smb.nes" "$W/exact/step_pads/1715.step.pad" \
+    --key "@$W/exact/R_1715.txt" --mask2-byte 074A:30 --mask2-byte 000D:00 \
+    --write-csv counts.csv
+```
+
+`--write-csv` names a local file. The launcher forwards the sweep summary to stderr
+and saves the CSV only after the remote command succeeds. The first invocation can
+take several extra seconds while the driver compiles the kernels.
+
+**What runs on the GPU.** The host and device compile the same `lift_step_fast`
+from `lift.c`. A lane runs one input on a private copy of its parent. BFS expands
+all 256 pad-1 values with pad 2 released. A sweep expands all 65,536 pairs for each
+movie step. The GPU checks every masked RAM byte on hash hits and resolves collisions
+by probing. Among equal keys the earliest surviving parent and input in serial order
+wins, including ties across batches. This also lets a sweep count pad-2-released
+outcomes from the first 256 entries. The CPU's parallel insertion order can vary
+when keys omit live information. The choice of key and any budget pruning retain
+the assumptions in Sections 4 and 5.
+
+**Memory.** A circular queue holds the remaining parents and the next layer on the
+device. Once a batch is complete the next batch can reuse its parents' space. Only
+flags, progress bytes and winner indices cross the bus after the first GPU layer
+unless checking is enabled. `--max-mem-mb` bounds the BFS buffers, including the GPU
+hash table and host transfer buffers. If the driver declines a reservation at startup,
+the tool retries with less memory and reports the resulting size. Leave room for the
+driver, the display and other processes. `peak_mb` reports the layer's high-water mark
+within this reservation. `OOM_PARTIAL` means the layer is incomplete. CPU and GPU
+allocation strategies can reach that limit at different points. A button sweep
+processes up to 16 steps at a time and carries no frontier between steps.
+
+Run `RATNES_LIFT_TEST_GPU=1 python3 -B tests/test_lift.py -v` on a GPU host with
+the build dependencies to exercise strict GPU execution and CPU differential checks.
+
+#### RTX 5090 measurements
+
+Wall times on one Bazzite PC with a Ryzen 7 9850X3D, 16 CPU threads, an RTX 5090,
+GCC 16.2.1 at `-O3` and NVIDIA driver 620.70.06. The baseline is the original C
+tool at `a9a27f961646`. Each GPU time includes process and driver startup with the
+compiled kernel cached. Depth nine uses the median of three runs. The other times
+are single runs. Both binaries used the same local inputs and BFS memory cap.
+
+| Run 1715 workload | Cap | Original CPU | GPU | Speedup | Result |
+|---|---:|---:|---:|---:|---:|
+| Step 188, all RAM, depth 3 | 2 GiB | 2.980 s | 0.417 s | 7.1× | 937,333 states |
+| Step 344, masked union, player X budget 4, depth 10 | 1 GiB | 3.350 s | 0.477 s | 7.0× | 82,452 states |
+| Step 188, masked union, depth 8 | 7 GiB | 92.248 s | 2.871 s | 32.1× | 2,075,660 states |
+| Step 188, masked union, depth 9 | 18 GiB | 259.219 s | 7.493 s | 34.6× | 4,929,214 states |
+| Step 188, masked union, depth 10 | 24 GiB | — | 18.882 s | — | 10,519,080 states |
+| First 1,024 steps, both controller masks | — | 31.423 s | 1.086 s | 28.9× | Identical CSV |
+
+For the paired BFS runs, all completed layers agreed on states, expansions, pruned
+inputs, duplicates and the reported budget positions. At 2 GiB the CPU stopped partway
+through masked depth seven and the GPU finished with 712,198 states. Masked depth
+ten was repeated on the GPU only. From the Mac, the depth-nine launcher command above
+took 11.543 s on first use and 9.526 s on repeat, including SSH, source transfer and
+a fresh C build each time.
+
+The complete two-mask sweep took 17.190 s for 1,169,489,920 inputs. All 17,845 CSV
+rows and the header matched the earlier CPU file byte for byte. Its SHA-256 was
+`cc5d0dc1555ce196a2467dec23beb499173126afa58935f17f77f305d2e6b4d0`.
+
+<details>
+<summary>Reproduce the comparisons on a Linux GPU host</summary>
+
+Build the original and current sources into separate directories. The commands
+below use `baseline/lift-exact` and `current/lift-exact` and assume the private
+ROM, pad and key files are present in the working directory as shown.
+
+```bash
+make -C tools/lift/exact -j4 OUT="$PWD/current"
+movie=(smb.nes step_pads/1715.step.pad)
+mask=(--key @R_union.txt --mask-byte 074A:30 --mask-byte 000D:00)
+paired_bfs() {
+    time nice -n 10 baseline/lift-exact bfs "${movie[@]}" "$@" --threads 16 >cpu.log
+    time nice -n 10 current/lift-exact bfs "${movie[@]}" "$@" --threads 16 --gpu >gpu.log
+    diff -u <(sed -E 's/ peak_mb [^ ]+ time [^ ]+//' cpu.log) \
+            <(sed -E 's/ peak_mb [^ ]+ time [^ ]+//' gpu.log)
+}
+paired_bfs --start-step 188 --key all --max-depth 3 --max-mem-mb 2048
+paired_bfs --start-step 344 "${mask[@]}" --max-depth 10 --max-mem-mb 1024 \
+    --budget-pos 006D:0086 --budget-W 4
+paired_bfs --start-step 188 "${mask[@]}" --max-depth 8 --max-mem-mb 7168
+paired_bfs --start-step 188 "${mask[@]}" --max-depth 9 --max-mem-mb 18432
+time nice -n 10 current/lift-exact bfs "${movie[@]}" --start-step 188 "${mask[@]}" \
+    --max-depth 10 --max-mem-mb 24576 --threads 16 --gpu
+current/lift-exact bfs "${movie[@]}" --start-step 188 "${mask[@]}" \
+    --max-depth 5 --max-mem-mb 1024 --threads 16 --gpu-check
+
+sweep=(buttons "${movie[@]}" --key @R_1715.txt --mask2-byte 074A:30 --mask2-byte 000D:00 --threads 16)
+time nice -n 10 baseline/lift-exact "${sweep[@]}" --max-steps 1024 --write-csv cpu1024.csv
+time current/lift-exact "${sweep[@]}" --max-steps 1024 --write-csv a1024.csv
+cmp cpu1024.csv a1024.csv
+time current/lift-exact "${sweep[@]}" --gpu --write-csv gpu1715.csv
+cmp gpu1715.csv lift/exact/buttons_1715.csv
+```
+
+</details>
 
 ---
 
@@ -372,6 +505,9 @@ exact key comparison on hash hits. Start states from `1715`:
   (`screen_left = 276`, `player_x = 388`, `vx = 40`).
 
 ### Exact BFS (no pruning, 2 GiB cap, 20-run union `R` = 976 bytes)
+
+These are the original CPU results. For the same search on a GPU, including
+the extra layer that fits at `start188`, see [RTX 5090 measurements](#rtx-5090-measurements).
 
 | Depth | `start188` All RAM (2048 B) | `start188` `R` (976 B) | `start188` `R_nobtn` (Start/Select mask, no prev A/B) | `start344` All RAM (2048 B) | `start344` `R` (976 B) | `start344` `R_nobtn` (Start/Select mask, no prev A/B) |
 |---:|---:|---:|---:|---:|---:|---:|

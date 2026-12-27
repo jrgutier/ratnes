@@ -200,6 +200,8 @@ def bounded_options(search):
                         help="with --track, reopen recent rows with a beam of up to N states")
     search.add_argument("--rescue-window", type=int, metavar="N", default=16,
                         help="how many recent rows to reconsider jointly with --rescue, including the mismatch")
+    search.add_argument("--rescue-ahead", type=int, metavar="N", default=0,
+                        help="keep the rescue beam alive for up to N more rows after a repair")
     search.add_argument("--resume", type=int, metavar="N",
                         help="with --track, retry the final N rows of --prefix as editable guesses")
     search.add_argument("--keep-prefix", action="store_true",
@@ -306,6 +308,8 @@ def validate(parser, opts):
         parser.error("--lookback requires --track and a nonnegative count")
     if opts.rescue_window < 1 or (opts.rescue_window != 16 and not opts.rescue):
         parser.error("--rescue-window needs --rescue and a positive row count")
+    if opts.rescue_ahead < 0 or (opts.rescue_ahead and not opts.rescue):
+        parser.error("--rescue-ahead needs --rescue and a nonnegative row count")
     if opts.resume is not None and (opts.resume < 1 or opts.track is None or not opts.prefix or
                                     opts.sync or opts.start is not None):
         parser.error("--resume needs a positive count, --track and --prefix, without --start or --sync")

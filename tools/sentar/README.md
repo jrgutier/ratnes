@@ -648,6 +648,14 @@ share the trial budget. The beam can use fewer branches, or none, if the checkpo
 occupies the available `--max-states`. The saved movie is still only
 one witness.
 
+Try `--rescue-ahead 12` with `--rescue` for bursts of rapid input changes.
+After the beam finds a match it can test up to 12 more rows from the
+surviving states, branching on every allowed pad. It stops before a layer
+that might exhaust the trial budget, or at the last matched picture if
+the next layer fails. This can avoid repeatedly searching the same window.
+`--lookahead` still ranks the branches by trying a single continuation.
+The extra beam depth costs trials and is off by default.
+
 With RGB and `--track 0` a single different unmasked channel fails. Use a calibrated
 positive bound for a noisy screen, or try the beam if a single damaged
 frame would stop the search. Tracking failure never proves impossibility.

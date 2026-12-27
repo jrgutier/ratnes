@@ -1191,6 +1191,42 @@ class SentarVideoSync(unittest.TestCase):
         track.seed = [0]
         self.assertEqual(reopen(track, 1, 1), (0, [1, 0]))
 
+    def test_keep_a_rescue_beam_until_a_later_picture_breaks_the_tie(self):
+        class Machine:
+            state = b""
+
+            def restore(self, state):
+                self.state = state
+
+            def save(self):
+                return self.state
+
+            def play(self, pad):
+                self.state += bytes([pad])
+                return self.state
+
+        class Match:
+            groups = [[i] for i in range(6)]
+
+            def compare(self, i, image):
+                if i <= 1 or (i < 5 and image == bytes([1, 0, 1, 0, 1][:i+1])):
+                    return 0
+                return None
+
+        opts = defaults()
+        opts.pads, opts.previous_pad, opts.lookahead = [0, 1], 0, 0
+        opts.rescue, opts.rescue_window = 4, 2
+        track = Track(Machine(), Match(), opts)
+        track.pads = [0]
+        track.checkpoints[0] = (b"", b"")
+        self.assertEqual(reopen(track, 1, 4), (0, [0, 0]))
+        opts.rescue_ahead = 4
+        self.assertEqual(reopen(track, 1, 4), (0, [1, 0, 1, 0, 1]))
+        self.assertEqual(track.stats["rescue_ahead_rows"], 3)
+        opts.max_trials = track.stats["trials"] + 9
+        self.assertEqual(reopen(track, 1, 4), (0, [0, 0]))
+        self.assertIsNone(track.failure)
+
     def test_tracker_keeps_all_observations_when_correcting_the_frame_clock(self):
         class Machine:
             state = b""

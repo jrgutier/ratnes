@@ -156,7 +156,23 @@ def reopen(track, end, width, axis=0):
         frontier = advance(track, frontier, step, width, axis, guide)
         if not frontier:
             return None
-    return start, frontier[0].pads
+    # Dense changes may expose the wrong tie within a few more rows.
+    # Advance from all the surviving states before committing one. Only
+    # the best pad sequence is needed if the next layer has no survivors.
+    best = frontier[0].pads
+    for step in range(end + 1, min(track.n, end + 1 + track.options.rescue_ahead)):
+        depth = min(track.n - step, 1 + track.options.lookahead)
+        cost = len(frontier) * len(track.allowed) * depth
+        # Leave enough room for Track.repair to replay and score the choice.
+        reserve = end - start + 1 + track.options.lookahead
+        if track.stats["trials"] + cost + reserve > track.options.max_trials:
+            break
+        frontier = advance(track, frontier, step, width, 0, None)
+        if not frontier:
+            break
+        best = frontier[0].pads
+        track.stats["rescue_ahead_rows"] = track.stats.get("rescue_ahead_rows", 0) + 1
+    return start, best
 
 
 def axis_choices(allowed, current, last, axis):

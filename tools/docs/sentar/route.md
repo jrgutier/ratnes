@@ -1,9 +1,9 @@
 # Search an SMB route from power-on
 
-`sentar route` has two entry points. For a short 1-1 clip, it can measure the
-recording directly. For a long run, supply measurements and a search plan.
-In both modes Sentar starts at reset, searches for controller inputs, records
-an RNM and plays that RNM in a second instance of Ratnes. Neither mode takes
+`sentar route` can measure a short 1-1 clip automatically, read a longer
+video with a [guide](#measure-a-guided-tv-recording), or use an existing
+measurement plan. Every search starts at reset, looks for inputs, records
+an RNM and plays that RNM in a second instance of Ratnes. It never takes
 a reference movie, a savestate or RAM edits.
 
 Use the standalone cartridge identified by the SHA-256 in
@@ -43,9 +43,132 @@ For the repository builder, put `--builder` on the command and use a ROM path
 already inside its sandbox. The host transfers the measurement plan. To
 select a particular build use `--ratnes /work/build/ratnes-fast` if available.
 
+## Measure a guided TV recording
+
+`--guide` adds a detector for longer clips and recordings of a curved screen.
+It requires Node.js on the video host. No npm packages are needed. The
+builder still runs only the Python helper, Ratnes and the lift. A separate
+calibration from the same cartridge learns small-player poses with a few
+constant controls in the first room. The detector extracts the font from
+that cartridge too. The route starts over at power-on.
+
+### First look at a clip
+
+For a clip with at least 150 pictures, save this as `camera.json`.
+
+```json
+{"version": 1, "frames": 150}
+```
+
+```sh
+python3 tools/sentar route game.nes --video run.mp4 --skip 920 \
+  --guide camera.json --measure-only -o detected
+```
+
+Use a crop or corners as needed. The detector will otherwise see the whole
+picture. `origin` labels the first selected picture in the guide and defaults
+to zero. For a cut from a longer recording, `origin` can be 920 even when
+`--skip` is zero. Only `--skip` discards decoded frames.
+
+Inspect `features.jsonl.gz`, which contains one JSON record per source
+picture, including pictures discarded by the search. `i` is the label.
+`seconds` is relative to the first picture, or null for native rate.
+`source.json` records the first timestamp and digests for the rectified
+pictures, timing and templates. Save a separate digest of the source
+file for provenance.
+
+* `pose` ranks up to five [x, y, template, strength, facing] candidates.
+  Template numbers refer to calibration order. Facing is the right-facing
+  score minus the left-facing score. Strength is a correlation score,
+  without a probabilistic interpretation.
+* `main` and `bottom` give motion costs at shifts from −2 through +16 pixels.
+  The lowest cost suggests a scroll increment. Static floors can be
+  uninformative. A single bad shift can offset all later positions until
+  the next landmark.
+* `hud` contains ten template scores per digit for score (`s`), coins
+  (`c`), world and level (`w`) and time (`t`). The selected numbers in the
+  plan require each digit to reach 630 with a margin of 33. Keep the
+  raw scores to check fades, bloom and confusing shapes.
+
+### Add a search
+
+The following guide illustrates an opening at 30 fps. The clock assumes
+two completed updates between pictures. Check it against the source,
+particularly at stalls and transitions. It is just an example.
+
+```json
+{
+  "version": 1, "origin": 920, "frames": 150, "stride": 2,
+  "groups": {
+    "opening": {
+      "span": [920, 1069], "ticks": [[920, 1]], "scroll": [[920, 0]],
+      "offsets": [[920, 0.5, 0.5]], "floor": 650
+    }
+  },
+  "stages": [
+    {"name": "first room", "method": "beam", "mode": "opening",
+     "observations": "opening", "width": 64, "end": 300}
+  ]
+}
+```
+
+```sh
+python3 tools/sentar route game.nes --video run.mp4 --skip 920 \
+  --guide opening.json --states --pictures --probe 2 -o search
+```
+
+The guided search saves the guide, detections, measured plan and replay.
+With `--measure-only`, a complete guide also writes `measurements.json`.
+A guide chooses the clock, eligible detections and search windows. It can
+be sensitive to the recording, decoder and route. Keep the guide with the
+result and disclose any adjustments made after watching the replay.
+
+The optional `boot` and `stages` have the same meaning as in a plan below.
+Each group provides a span of source pictures, inclusive at both ends.
+Its sparse annotations are ordered by source picture.
+
+| Setting | Effect |
+| --- | --- |
+| `ticks` | [picture, tick] resets the clock. By default tick 1 is at `origin`. Each picture adds `stride` ticks (default 2). For a repeated picture the new tick can equal the previous one. Source PTS are recorded separately. |
+| `scroll` | [picture, pixels] sets an absolute landmark. Following pictures add the measured shift in `track` (`bottom` or `main`). −1 masks scroll until a new landmark. Scroll starts masked. |
+| `offsets` | [picture, dx, dy] subtracts a residual calibration offset of at most four pixels per axis from this and later poses. |
+| `floor`, `hide` | Mask poses weaker than the threshold, or in any listed [first, last] span. |
+| `select` | [picture, window, rank] uses a specific detection. Rank starts at 0. The default is the first in `full`. A missing explicit alternative fails the search. |
+
+For small or partly obscured sprites, an optional top-level `windows`
+list enables a second pass within a box. For example,
+`[["ledge", 950, 961, 48, 24, 84, 89]]` adds `boxes.ledge` at pictures
+950 to 961. The box limits the scan for the top-left of the sprite in
+rectified NES coordinates, starting at (48, 24) with x < 84 and y ≤ 89.
+The local refinement can move the match up to three more pixels.
+
+### Curved screens
+
+If the corners line up but the middle bows out, replace the crop options
+with a top-level `crt` object. This example is an undistorted 768×720
+rectangle at (100, 0). Supply your own calibration for a curved TV.
+
+```json
+{
+  "box": [100, 0, 868, 720],
+  "model": [[484,384,0,0,0,0,0,0,0,0], [360,0,360,0,0,0,0,0,0,0]]
+}
+```
+
+`box` is [left, top, right, bottom] in the camera picture, excluding the
+last two bounds. The two coefficient rows predict source x and y from
+rectified coordinates. Normalize each screen point to u = (x − 128)/128
+and v = (y − 120)/120, then take the dot product of each row with
+[1, u, v, uv, u², v², u³, u²v, uv², v³]. Fit the rows to visible screen
+landmarks distributed across the image. A plane needs only the first
+three terms. The decoder uses a fixed camera, BT.601 conversion, 3×
+oversampling and an area reduction to 256×240. Recalibrate after a camera
+move. This operation does not remove scanline artifacts or restore lost
+pictures.
+
 ## Search longer sections
 
-The first command writes `measurements.json`. Use the same file to repeat
+The opening command writes `measurements.json`. Use the same file to repeat
 the search, examine the timing choices or add more stages.
 
 ```sh

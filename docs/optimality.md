@@ -834,6 +834,11 @@ shares sums within smaller groups. If a mask occurs three times in one
 query and five times in its neighbor, both can reuse the first three
 contributions. Query and receiver order stay unchanged.
 
+The tool groups prices by the highest requested cutoff they meet. It
+builds receiver bitmaps for those cutoffs, so a table with a different fee
+on every row can still be swept at a few thresholds without storing a
+bitmap per fee. Repeated cutoffs keep their first position in the report.
+
 On CPU, when an edit only removes receivers, any surviving winner keeps
 the same distance.
 If every winner survives, the tool also reuses the first choice and tie count.
@@ -882,8 +887,12 @@ from one thread and leave the plan unchanged. Leaving the `with` block
 releases its resources. A GPU session keeps multiple batches of up to 1,024
 queries each, with a 512 MiB budget for saved masks, program counters and
 distances. Each device buffer is limited to 64 MiB. Summary reports add
-the counts on the device and transfer only the totals per batch. Request
-details when you need individual winners.
+the counts on the device and transfer only the totals per batch. The
+session saves these totals on the host by eligible receiver set, with an
+estimated 8 MiB budget and at most 4,096 sets. For example, if a new fee
+changes eligibility at one cutoff, only that set needs another scan.
+Requests larger than this cache run directly on the GPU. Detailed reports
+always scan the saved distances to find individual winners.
 
 The CPU session budgets 96 MiB for saved distances by default. To raise
 that limit on a larger machine, pass `cpu_mib=512` to `prepare`. Allow

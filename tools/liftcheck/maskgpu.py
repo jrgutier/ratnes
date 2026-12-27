@@ -1,4 +1,5 @@
 """OpenCL conflict propagation for reprice.py, with bounded query batches."""
+from collections import OrderedDict
 from contextlib import ExitStack, contextmanager
 from itertools import islice
 from pathlib import Path
@@ -15,6 +16,7 @@ GROUP = 128
 BITS = 12  # The plan checks the upper bound of 2,051 distinct cells per query.
 LIMIT = 64 << 20
 RESIDENT = 512 << 20
+SUMMARY_CACHE = 8 << 20
 SCORE = struct.Struct("<4I")
 COUNTS = struct.Struct("<8I")
 NONE = 0xffffffff
@@ -185,6 +187,27 @@ def save_batches(q, stack, plan, words, masks, limit):
     return batches
 
 
+def _summary(active, results, cache, capacity):
+    """Reuse whole-plan totals for identical eligible sets in one session."""
+    if len(active) > capacity:
+        return accumulate(results(active, True), len(active))
+    missing = {}
+    for mask in active:
+        if mask in cache:
+            cache.move_to_end(mask)
+        else:
+            missing[mask] = None
+    if missing:
+        # Validate every batch before storing any totals from this scan.
+        counts = accumulate(results(list(missing), True), len(missing))
+        # The current request fits. Its hits are now the most recent keys.
+        while len(cache) + len(missing) > capacity:
+            cache.popitem(last=False)
+        for mask, row in zip(missing, counts):
+            cache[mask] = tuple(row)
+    return [list(cache[mask]) for mask in active]
+
+
 @contextmanager
 def resident(plan, name):
     """Retain fixed distances across price changes. Stream the individual reports."""
@@ -195,6 +218,10 @@ def resident(plan, name):
     with ExitStack() as stack:
         q, masks = setup(stack, plan, words, name)
         batches = save_batches(q, stack, plan, words, masks, limit)
+        cache = OrderedDict()
+        # Allow twice the raw filter size plus space for the counters,
+        # Python objects and ordered dictionary entry on the host.
+        capacity = min(4096, SUMMARY_CACHE // (8 * words + 512))
 
         def results(active, summary):
             if q is None:
@@ -223,10 +250,13 @@ def resident(plan, name):
             if q is None:
                 raise RuntimeError("GPU session is closed")
             if summary:
-                return accumulate(results(active, True), len(active))
+                shape(width, kinds, len(active))
+                validate(width, active)
+                return _summary(active, results, cache, capacity)
             return details(active)
 
         try:
             yield evaluate
         finally:
+            cache.clear()
             q = None

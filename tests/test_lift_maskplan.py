@@ -17,6 +17,24 @@ def build(rows, receivers=(11, 12, 13)):
 
 
 class MaskPlan(unittest.TestCase):
+    def test_receiver_bitmaps_and_sparse_thresholds(self):
+        for start in (0, 1, 7, 8, 31, 32, 4095):
+            for n in (0, 1, 7, 8, 9, 31, 129):
+                for step in (1, 3):
+                    positions = list(range(start, start + n * step, step))
+                    self.assertEqual(plans.bitmap(positions), sum(1 << i for i in positions))
+
+        labels = list(range(4099))
+        random.Random(44).shuffle(labels)
+        data = "label\tfee\tgroup\n" + "".join(
+            f"{i}\t{i}\t{i % 3}\n" for i in sorted(labels))
+        for cutoffs in ([], [5000], [4098, 0, 517, 517, 4099, 2, 517, 1, 90]):
+            _, filters = plans.prices(data.encode(), labels, {"2"}, iter(cutoffs))
+            self.assertEqual(list(filters), list(dict.fromkeys(cutoffs)))
+            for fee, bits in filters.items():
+                self.assertEqual(bits, sum(1 << i for i, label in enumerate(labels)
+                                           if label >= fee and label % 3 != 2))
+
     def test_four_input_digests_at_fixed_offsets(self):
         digests = b"".join(bytes([i]) * 32 for i in range(4))
         plan = plans.Plan(plans.encode(digests, [7], [(11, 1, [])]))

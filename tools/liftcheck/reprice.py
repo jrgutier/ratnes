@@ -6,6 +6,7 @@ transfer with the ordinary checker before relying on it.
 """
 import argparse
 from array import array
+from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 import csv
 from itertools import islice
@@ -40,12 +41,12 @@ def scenarios(data, offers, known=None):
 
 
 def group_masks(labels, offers):
-    groups = {}
+    members = defaultdict(list)
     for i, label in enumerate(labels):
         group = offers[label][1]
         if group:
-            groups[group] = groups.get(group, 0) | (1 << i)
-    return groups
+            members[group].append(i)
+    return {group: maskplan.bitmap(indices) for group, indices in members.items()}
 
 
 def filters(labels, offers, changes, original):

@@ -27,6 +27,14 @@ CHANGES = HEADER + b"boost\tB\t5\ncheap\tA\t0\nwithout\tA\t-\ncombo\tB\t6\ncombo
 
 
 class Repricing(unittest.TestCase):
+    def test_group_masks_keep_original_offsets(self):
+        labels = list(range(4200, 0, -1))
+        groups = ["left"] * 4097 + [""] + ["top", "right", "left"] * 34
+        offers = {label: (7, group) for label, group in zip(labels, groups)}
+        self.assertEqual(reprice.group_masks(labels, offers), {
+            group: sum(1 << i for i, name in enumerate(groups) if name == group)
+            for group in ("left", "top", "right")})
+
     def test_shared_conflicts_across_batch_boundaries(self):
         # Adjacent queries share masks at different depths. The final batch
         # is uneven, and an empty row breaks sharing in the middle batch.
@@ -263,6 +271,46 @@ def vectors(width):
 
 
 class PackedScores(unittest.TestCase):
+    def test_resident_summary_reuse_and_eviction(self):
+        plan = maskplan.Plan(tiny())
+        calls = []
+
+        def reduce_masks(q, size, words, masks, pcs, costs, filters, cuts, width, start):
+            chosen = [int.from_bytes(filters[i:i + 4 * words], "little")
+                      for i in range(0, len(filters), 4 * words)]
+            self.assertEqual(len(chosen), cuts)
+            calls.append(chosen)
+            return b"".join(maskgpu.COUNTS.pack(*row, 0, 0, 0)
+                            for row in expected(chosen))
+
+        def expected(chosen):
+            indices = {("edit", i): i for i in range(len(chosen))}
+            report = reprice.summarize(reprice.cpu(plan, chosen), indices)
+            self.assertEqual(next(report), reprice.SUMMARY)
+            return [list(row[2:]) for row in report]
+
+        with mock.patch.object(maskgpu, "SUMMARY_CACHE", 3 * (8 * 128 + 512)), \
+                mock.patch.object(maskgpu, "setup", return_value=(object(), None)), \
+                mock.patch.object(maskgpu, "save_batches", return_value=[(range(3), 0, 0)]), \
+                mock.patch.object(maskgpu, "upload", side_effect=lambda q, stack, data: data), \
+                mock.patch.object(maskgpu, "scan", side_effect=reduce_masks), \
+                maskgpu.resident(plan, "test") as run:
+            for chosen in ([1, 2, 1], [3, 2], [1, 4, 1], [4, 1], [2, 3], [0, 1, 2, 3]):
+                rows = run(chosen, summary=True)
+                self.assertEqual(rows, expected(chosen))
+                rows[0][0] = 123456
+            self.assertEqual(calls, [[1, 2], [3], [4], [2], [0, 1, 2, 3]])
+            for invalid in ([], [-1], [16], [3, 16]):
+                with self.assertRaises(ValueError):
+                    run(invalid, summary=True)
+            with mock.patch.object(maskgpu, "scan", return_value=b""):
+                with self.assertRaisesRegex(RuntimeError, "incomplete GPU summary"):
+                    run([9, 1], summary=True)
+            self.assertEqual(run([9, 1], summary=True), expected([9, 1]))
+            self.assertEqual(calls[-1], [9])
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            run([3], summary=True)
+
     def test_propagation_matches_scalar(self):
         for width in (1, 31, 32, 33, 4096, 4097):
             plan, filters, records = vectors(width)
@@ -346,7 +394,7 @@ class PackedScores(unittest.TestCase):
         records = [(i, 15 if i < 1024 else 1, [(j, 15) for j in range(i % 5)]) for i in range(1025)]
         plan = maskplan.Plan(maskplan.encode(bytes(128), range(4), records))
         with maskgpu.resident(plan, os.environ["RATNES_MASK_GPU"]) as run:
-            for masks in ([0, 1, 15], [8], [0, 1, 15]):
+            for masks in ([0, 1, 15], [8], [15, 8, 3, 15], [0, 1, 15]):
                 indices = {("test", i): i for i in range(len(masks))}
                 cpu = list(reprice.cpu(plan, masks))
                 self.assertEqual(list(run(masks)), cpu)

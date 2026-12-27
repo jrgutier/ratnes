@@ -4,6 +4,7 @@
 The answers only rank candidates. They do not authorize a proof transfer.
 """
 import argparse
+from bisect import bisect_right
 from collections import defaultdict
 import csv
 import hashlib
@@ -159,8 +160,21 @@ def residual(weights, common):
             yield i, left
 
 
+def bitmap(positions):
+    """Pack strictly increasing receiver positions without a wide shift per bit."""
+    if not positions:
+        return 0
+    start, end = positions[0], positions[-1]
+    if end - start + 1 == len(positions):
+        return ((1 << len(positions)) - 1) << start
+    bits = bytearray((end >> 3) + 1)
+    for i in positions:
+        bits[i >> 3] |= 1 << (i & 7)
+    return int.from_bytes(bits, "little")
+
+
 def prices(data, labels, exclude, cutoffs):
-    """Group equal prices and accumulate the affordable suffix once."""
+    """Build one bitmap per distinct requested threshold, in receiver order."""
     offers = {}
     groups = set()
     for row in frontier.records(data, ("label", "fee")):
@@ -175,17 +189,26 @@ def prices(data, labels, exclude, cutoffs):
         raise ValueError("expected exactly one price for every receiver")
     if set(exclude) - groups:
         raise ValueError("unknown excluded group")
-    buckets = defaultdict(int)
+    # A receiver becomes eligible at the highest cutoff it meets. Prices
+    # often come in long runs. Bucket zero never qualifies for this sweep.
+    filters = dict.fromkeys(cutoffs)
+    levels = sorted(filters)
+    buckets = [[] for _ in range(len(levels) + 1)]
+    previous, index = None, 0
     for i, key in enumerate(labels):
         fee, group = offers[key]
-        if group not in exclude:
-            buckets[fee] |= 1 << i
-    remaining = sorted(buckets)
+        if group in exclude:
+            continue
+        if fee != previous:
+            index = bisect_right(levels, fee)
+            previous = fee
+        if index:
+            buckets[index].append(i)
     active = 0
-    filters = dict.fromkeys(cutoffs)
-    for cutoff in sorted(filters, reverse=True):
-        while remaining and remaining[-1] >= cutoff:
-            active |= buckets[remaining.pop()]
+    for cutoff in reversed(levels):
+        positions = buckets.pop()
+        if positions:
+            active |= bitmap(positions)
         filters[cutoff] = active
     return offers, filters
 

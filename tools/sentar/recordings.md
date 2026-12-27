@@ -248,6 +248,39 @@ reconstruct on this particular encode. Test other videos independently.
 The preset excludes opposing directions. It cannot settle whether the
 player ever pressed them.
 
+### Could Start have been 21 frames later?
+
+**A wrong opening matched more than three minutes of gameplay.** Seven
+Start positions tied over the 48-row opening sample. We kept the
+reconstructed gameplay and its picture clock fixed, then tested each
+of the 50 neighboring press positions up to 25 rows before or after
+436. Each trial kept the four-row press and looked for the same level
+transition before playing the inferred controls.
+
+```sh
+ex=tools/sentar/examples
+python3 tools/sentar "$combo" "$src/4 57.mp4" --preset smb-combo \
+    --map "$ex/kryisu-hidden.json" --candidate "$ex/kryisu-hidden.rnm" \
+    --track 38 --audit-menu 25 --max-trials 390000 \
+    -o "$out/alternatives.rnm" --review "$out/alternatives.html"
+cmp "$ex/kryisu-hidden.rnm" "$out/alternatives.rnm"
+```
+
+| Start row | Gameplay rows before the first mismatch | First failing video picture |
+| ---: | ---: | ---: |
+| Other 44 positions | 23–29 | 687–693 |
+| 423, 428, 444, 449 | 87 | 751 |
+| 415 | 3,984 | 4,641 |
+| 457 | 11,426 | 12,071 |
+| **436** | **All 18,885** | None |
+
+All 50 alternatives found a transition. It took 36,211 trial steps
+to reject them. The audit left the movie byte-identical. The display
+also puts the final menu press at 436–439. We used that information
+when preparing the script. This measures whether a different opening
+also fits *this* replay. A different set of gameplay inputs could
+still fit from another starting position.
+
 ### Can another alignment change the time?
 
 We checked the same blind movie again with 12 preceding pictures so
@@ -427,6 +460,35 @@ visible pixel in the retimed replay exceeded 48 levels of brightness
 error. None of its RGB pictures matched the compressed video exactly.
 The picture sequence places a precise mark in the recording while
 leaving the amount of time spent on the menu unresolved.
+
+### When an input matters 22 seconds later
+
+Watch the [4-2 warp zone](https://www.youtube.com/watch?v=gWerwfLe-MU&t=147s)
+and the [8-1 flagpole](https://www.youtube.com/watch?v=gWerwfLe-MU&t=193s)
+in Niftski’s recording. These are two examples from development. We
+reopened earlier guesses in a partially recovered movie. The video
+doesn't reveal the original controller sequence.
+
+In the warp zone we held the prefix fixed through row 7,541 and inferred
+the next 162 video pictures (8,850–9,011). The character goes above the
+visible playfield. A brief release and second press of A at 7,587–7,588
+can take dozens of rows to distinguish. At video picture 8,988 the
+successful repair went back 37 console rows to change the approach to a
+turn. Three searches produced **byte-identical RNMs** through this window.
+
+| Search | Excluded region | Trial frames |
+| --- | --- | ---: |
+| Earlier tracker | Top 64 rows | 119,558 |
+| Retry action presses and turns | Top 64 rows | 10,829 |
+| Same retry, more of the playfield visible | Top 32 rows and the middle 96 pixels of rows 32–63 | 8,046 |
+
+At picture 11,644 the ordinary tracker stopped even with 121,427 trials
+at that step. With [sparse checkpoints](README.md#track-a-long-clean-recording)
+it shifted a nine-row release of Right from row 8,984 to 8,983 and tried
+a late reversal. The change was **1,357 rows before the mismatch**. Every
+intervening observation still passed, and the repair took 5,093 trials.
+The next few steps required further changes. A matching prefix can hide
+a mistake for far longer than a typical search window.
 
 ### Transfer the start and finish
 

@@ -383,3 +383,33 @@ def coast_into_turn(track, end):
                     for tail in tails:
                         yield start, [rest] * coast + [back] * (stop - turn) + tail
             break
+
+def coast_length(track, latest):
+    """Just before a brief turn, move the release and optionally shorten the reversal."""
+    path = track.pads
+    first = max(next(iter(track.checkpoints)), latest - 96)
+    for axis in AXES:
+        directions = [pad & axis for pad in path[first:latest]]
+        for left, right in departures(directions):
+            before, back = directions[left - 1], directions[right]
+            if before ^ back != axis or right + 4 >= len(directions):
+                continue
+            size = 1
+            while size < 5 and directions[right + size] == back:
+                size += 1
+            if size > 4:
+                continue
+            start, turn = first + left, first + right
+            for release in range(turn - 1, max(first, turn - 13) - 1, -1):
+                if release < start and path[release] & axis != before:
+                    break
+                i = min(start, release)
+                for length in dict.fromkeys((size, 1, size - 1)):
+                    if not length or (length == size and release == start):
+                        continue
+                    values = [before] * (release - i) + [0] * (turn - release)
+                    values.extend([back] * length + [0] * (size - length))
+                    revised = [(pad & ~axis) | value for pad, value in zip(path[i:], values)]
+                    if all(pad in track.allowed for pad in revised):
+                        yield i, revised
+            break

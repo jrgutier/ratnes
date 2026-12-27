@@ -547,10 +547,12 @@ class Track(Backtrack):
             if change_across_gap(self, i, held):
                 return True
             if self.options.rescue and not self.failure:
-                from .late_clock import revisit
+                from .late_clock import balance, revisit
                 if retry_burst(self, i) or (not self.failure and undo_gap(self, i)):
                     return True
                 if not self.failure and revisit(self, i):
+                    return True
+                if not self.failure and balance(self, i):
                     return True
         if not self.failure and history.retry(self, i):
             return True

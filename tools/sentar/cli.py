@@ -128,12 +128,14 @@ def arguments():
     search = parser.add_argument_group("input search")
     search.add_argument("--preset", choices=preset.CARTS,
                         help="tracking defaults for a 60 Hz Mario stream or a two-game cartridge capture")
-    search.add_argument("--extend", metavar="REPORT.json",
-                        help="resume an earlier track with its crop, clock position, pads and search limits")
+    search.add_argument("--extend", action="append", metavar="REPORT.json",
+                        help="resume a track with its settings, repeat in order to revisit an older segment")
     movie = opening_options(search)
     movie.add_argument("--candidate", help="check a supplied movie from --start instead of running the beam")
     search.add_argument("--fit-menu", type=int, metavar="N",
                         help="vary the last Start press and wait by up to N rows using --candidate or --track")
+    search.add_argument("--audit-menu", type=int, metavar="N", default=0,
+                        help="test alternative Start timings against the final gameplay in --track")
     timing = search.add_mutually_exclusive_group()
     timing.add_argument("--sync", type=int, metavar="N",
                         help="find the end of the opening in up to N pictures, then take --frames")
@@ -230,8 +232,8 @@ def opening_options(group):
 
 
 def check_opening(parser, opts):
-    if opts.anchor is not None and not (opts.sync or getattr(opts, "fit_menu", None)):
-        parser.error("--anchor requires synchronization or --fit-menu")
+    if opts.anchor is not None and not (opts.sync or getattr(opts, "fit_menu", None) or getattr(opts, "audit_menu", 0)):
+        parser.error("--anchor requires synchronization, --fit-menu or --audit-menu")
     if opts.calibrate is not None and (not opts.sync or not 1 <= opts.calibrate <= 24):
         parser.error("--calibrate requires synchronization and a radius in 1..24")
     if opts.send_prefix and not (opts.builder and opts.prefix):
@@ -356,6 +358,12 @@ def check_mode(parser, opts):
         if not (fixed or tracking) or opts.fit_menu <= 0 or opts.mapping:
             parser.error("--fit-menu needs a positive radius and --candidate with --start or "
                          "--track with an opening, without --map or --resume")
+    if opts.audit_menu:
+        fixed = opts.candidate and (opts.start or opts.mapping)
+        if (opts.audit_menu < 0 or opts.track is None or not (opts.prefix or opts.boot or fixed)
+                or opts.resume or opts.preroll):
+            parser.error("--audit-menu needs a positive radius, --track and a menu opening "
+                         "before the selected gameplay, without --resume or --preroll")
     if opts.bad_lines < 0 or (opts.bad_lines and opts.pixel_limit is None):
         parser.error("--bad-lines needs --pixel-limit and a nonnegative count")
     if opts.pixel_limit is not None:
@@ -495,6 +503,10 @@ def print_replay(options, report):
             pilot = menu["pilot"]
             print(f"Initial hold estimate {pilot['hold']} from {pilot['steps']} steps. "
                   f"{len(pilot['tied'])} of {pilot['tested']} holds tied.")
+    if "menu_audit" in report:
+        audit = report["menu_audit"]
+        print(f"Checked {audit['tested']}/{audit['alternatives']} alternate Start positions. "
+              f"{len(audit['fits'])} also fit {audit['steps']} gameplay rows. See menu_audit for unresolved timings.")
     if "holds" in report:
         holds = report["holds"]
         print(f"Changed {holds['changed']} rows while preserving all raw replay pictures. "

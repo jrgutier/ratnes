@@ -38,7 +38,7 @@ from tools.sentar.rescue import axes, axis_choices, crossing, drift, reopen, tur
 from tools.sentar.retime import Edit, at_first_slip, delayed_change, retry_burst, undo_gap
 from tools.sentar.long_hold import (after_tap, combined, interrupted_turn, pauses, pulse_lengths, retap, simplified,
                                     transient_release, turn_and_release, two_edges)
-from tools.sentar.menu import Menu, pulse
+from tools.sentar.menu import Menu, audit as audit_menu, pulse
 from tools.sentar.search import extend
 from tools.sentar.scan import scan, summarize
 from tools.sentar.scan_review import page
@@ -310,6 +310,81 @@ class SentarVideoSync(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify.parameters(None, SimpleNamespace(video="test"), dict(record, settings=invalid))
 
+    def test_balanced_clock_matches_enumeration_including_gaps_and_ties(self):
+        rng = random.Random(771)
+        for _ in range(180):
+            n = rng.randrange(3, 8)
+            nominal = sorted(rng.choices(range(n + 2), k=n))
+            rows = [0] + sorted(rng.choices(range(n), k=n-2)) + [n-1]
+            schedule = [(row, i) for i, row in enumerate(rows)]
+            domains = [[0]]
+            for i in range(1, n-1):
+                domains.append(sorted(rng.sample(range(n), rng.randrange(1, 4))))
+            domains.append([n-1])
+
+            def cost(path):
+                change = [a - b for a, b in zip(path, nominal)]
+                slips = sum(abs(a-b) for a, b in zip(change, change[1:]))
+                return slips, sum(abs(a-b) for a, b in zip(path, rows)), list(path)
+
+            candidates = [cost(p) for p in itertools.product(*domains) if list(p) == sorted(p)]
+            expected = min(candidates) if candidates else None
+            best = expected[2] if expected and expected[0] <= cost(rows)[0] else None
+            self.assertEqual(late_clock.placements(schedule, domains, nominal), best)
+
+    def test_joint_repair_moves_a_pair_of_slips_and_two_earlier_releases(self):
+        correct = [130] * 6 + [2] * 3 + [66, 66, 130, 67, 2] + [130] * 32
+        guide = [130] * 4 + [2] * 5 + [66, 66, 130, 67, 3] + [131] * 31
+        wanted = list(range(46))
+        wanted[36], wanted[38] = 35, 39
+
+        class Machine:
+            state = b""
+
+            def save(self):
+                return self.state
+
+            def restore(self, state):
+                self.state = state
+
+            def play(self, pad):
+                i = len(self.state)
+                self.state += bytes([pad])
+                if self.state != bytes(correct[:i+1]):
+                    return bytes([255 if i == 45 else wanted[i]])
+                return bytes([35 if i == 36 else i])
+
+        class Match:
+            def measure(self, indices, raw):
+                return 0 if all(wanted[i] == raw[0] for i in indices) else None
+
+            def compare(self, step, raw):
+                return self.measure(self.groups[step], raw)
+
+        for budget in (15, 3000):
+            opts = defaults()
+            opts.pads, opts.previous_pad, opts.jitter = [130, 131, 2, 3, 66, 67], 0, 1
+            opts.max_trials, opts.rewind = budget, 48
+            match = Match()
+            match.groups = [[i] for i in range(46)]
+            track = Track(Machine(), match, opts)
+            match.groups[35:37] = [[35, 36], []]
+            late_clock.update(track, None, 0)
+            original = match.groups[:]
+            track.checkpoints[0] = b"", b""
+            for pad in guide:
+                track.accept(pad, track.machine.play(pad))
+            if budget == 15:
+                self.assertFalse(late_clock.balance(track, 45))
+                self.assertEqual((track.pads, match.groups), (guide, original))
+                self.assertEqual(track.failure, "trial_limit")
+            else:
+                self.assertTrue(late_clock.balance(track, 45))
+                self.assertEqual(track.pads, correct)
+                self.assertEqual(match.groups[35:40], [[35], [36], [37], [], [38, 39]])
+                self.assertEqual((track.slips, track.drift_steps), (2, 0))
+                self.assertEqual([i for g in match.groups for i in g], list(range(46)))
+
     def test_clock_burst_can_really_be_a_missed_hold(self):
         class Machine:
             state = b""
@@ -472,6 +547,14 @@ class SentarVideoSync(unittest.TestCase):
         self.assertEqual(track.failure, "trial_limit")
         self.assertEqual((track.pads, track.history, track.checkpoints), before)
 
+    def test_sparse_release_before_a_group_of_recent_turns(self):
+        pads = [130] * 16 + [2] * 5 + [130] * 350 + [2, 2, 66, 130, 67, 2] + [130] * 81
+        track = SimpleNamespace(pads=pads, history={0: ()}, checkpoints={300: ()},
+                                options=SimpleNamespace(lookback=512))
+        self.assertEqual(list(history.gaps(track, len(pads))), [(16, 21, 128, 192, 0)])
+        track.pads += [130] * 64
+        self.assertEqual(list(history.gaps(track, len(track.pads))), [])
+
     def test_matching_images_do_not_license_skipping_different_states_or_clocks(self):
         class Machine:
             state = b""
@@ -542,9 +625,41 @@ class SentarVideoSync(unittest.TestCase):
         for pads in ([], [0, 8, 1, 0, 0], [0, 8, 0], [8, 2]):
             with self.assertRaisesRegex(ValueError, "Start alone"):
                 pulse(pads)
+        self.check_start_alternatives(Machine(), matcher, opts, selected)
         opts.max_trials = 4
         with self.assertRaisesRegex(ValueError, "max-trials"):
             Menu(Machine(), matcher, opts).run(opening, [2, 2], None)
+
+    def check_start_alternatives(self, machine, matcher, opts, selected):
+        opts.audit_menu, opts.skip = 4, 100
+        opts.review = Path("unused.html")
+        matcher.groups = [[0], [1, 2]]
+        matcher.compare = lambda i, video: 0 if i == 0 or video == b"\0" else None
+        matcher.measure = lambda group, video: None if 2 in group and video != b"\0" else 0
+        matcher.menu_misses = {}
+        winner = SimpleNamespace(pads=[2, 2], chain=extend(extend(b"", b"\0"), b"\0"))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "opening.rnm")
+            append_inputs(path, 0, selected)
+            before = path.read_bytes()
+            report = dict(start_frame=len(selected))
+            answer = audit_menu(machine, matcher, opts, path, winner, report)
+            self.assertEqual(answer["status"], "complete")
+            self.assertEqual(answer["fits"], [4, 12])
+            self.assertEqual(answer["review_pictures"], [102])
+            self.assertEqual(matcher.menu_misses[2], (7, 20, b"\x03"))
+            self.assertEqual((answer["tested"], answer["unresolved"]), (8, 0))
+            for item in answer["attempts"]:
+                if item["press"] in answer["fits"]:
+                    self.assertTrue(item["same_raw"])
+                else:
+                    self.assertEqual(item["video_frames"], [101, 102])
+            opts.max_trials = 2
+            short = audit_menu(machine, matcher, opts, path, winner, report)
+            self.assertEqual(short["status"], "trial_limit")
+            self.assertEqual((short["tested"], short["unresolved"]), (0, 8))
+            self.assertEqual(short["review_pictures"], [])
+            self.assertEqual(path.read_bytes(), before)
 
     def test_shifting_an_early_turn_can_also_require_a_later_release(self):
         opts = defaults()
@@ -2075,6 +2190,13 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(report["pictures"][:4], prior["pictures"][-4:])
         self.assertEqual(report["summary"]["exact_pictures"], 9)
         self.assertEqual(report["search"]["resumed"], 4)
+        combined = self.invoke("again", take, "--extend", self.root / "first.json", "--extend",
+                               self.root / "next.json", "--resume", 12)
+        self.assertEqual(combined["start_frame"], 9)
+        self.assertEqual(combined["continuation"]["previous_pictures"], 12)
+        self.assertEqual(len(combined["continuation"]["reports"]), 2)
+        self.assertEqual(combined["settings"]["max_trials"], 900)
+        self.assertEqual(combined["movie_sha256"], report["movie_sha256"])
 
     def test_menu_fit_and_sync_replay_actual_prefix_and_leave_the_source_unchanged(self):
         opening = [0] * 10 + [8] + [0] * 9
@@ -2107,6 +2229,24 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(result["summary"]["exact_pictures"], 18)
         self.assertEqual(result["inputs"][-2]["pad"], "......B.")
         self.assertEqual(result["inputs"][-1]["pad"], "........")
+
+    def test_menu_audit_retains_candidate_and_uses_the_fixed_picture_map(self):
+        take = frames(self.game, [0] * 10 + [8] + [0] * 9 + [1, 1, 2, 2, 0], start=0)[20:]
+        self.invoke("before", take, "--boot", ".:10,T,.:9", "--track", 0, "--pads", ".,A,B")
+        movie = self.root / "before.rnm"
+        original = movie.read_bytes()
+        args = ["--candidate", movie, "--map", self.root / "before.json", "--track", 0,
+                "--anchor", 16, "--audit-menu", 2]
+        result = self.invoke("after", take, *args, "--review", self.root / "timings.html")
+        self.assertEqual(result["menu_audit"]["status"], "complete")
+        self.assertEqual(sorted(result["menu_audit"]["fits"]), [8, 9, 11, 12])
+        self.assertTrue(all(row["same_raw"] for row in result["menu_audit"]["attempts"]))
+        self.assertIn('"menu_audit"', (self.root / "timings.html").read_text())
+        short = self.invoke("limited", take, *args, "--max-trials", 1)
+        self.assertEqual(short["menu_audit"]["status"], "trial_limit")
+        self.assertEqual(short["menu_audit"]["unresolved"], 4)
+        for stem in ("before", "after", "limited"):
+            self.assertEqual((self.root / (stem + ".rnm")).read_bytes(), original)
 
     def test_luma_tracking_replays_color_distortion_with_independent_rgb_metrics(self):
         keys = [0, 1, 1, 2, 2, 0]

@@ -47,6 +47,7 @@ def highlights(report, options, solution, groups):
     selected = [n - options.skip for n in (options.time or ())]
     if selected and selected[-1] >= total:
         selected = []
+    selected.extend(i - options.skip for i in report.get("menu_audit", {}).get("review_pictures", ()))
     selected.extend(event["video_frame"] - options.skip for event in report["search"].get("clock_edits", ())[:12])
     selected.extend(event["video_frame"] - options.skip for event in report["search"].get("costliest", ())
                     if event["resolved"])
@@ -109,6 +110,12 @@ class Gallery:
         for _, index, video, shift in sorted(selected.values(), key=lambda p: p[1]):
             images = panels(matcher.view, capture.picture(index), matcher.renderer.rgb(video), shift)
             data.append((index, images))
+            if index in getattr(matcher, "menu_misses", {}):
+                press, row, wrong = matcher.menu_misses[index]
+                rendered, observed = matcher.renderer.rgb(wrong), capture.picture(index)
+                alt = panels(matcher.view, observed, rendered, shift)
+                metrics = matcher.view.metrics(rendered, observed, shift)
+                data.append((dict(index=index, press=press, row=row, metrics=metrics), alt[1:]))
         if matcher.rejected:
             index, video = matcher.rejected
             data.append((None, panels(matcher.view, capture.picture(index), matcher.renderer.rgb(video), (0, 0))))
@@ -119,6 +126,11 @@ def illustrations(report, gallery):
     samples = []
     rejected = None
     for index, images in gallery:
+        if isinstance(index, dict):
+            if samples[-1]["picture"] != report["pictures"][index["index"]]:
+                raise ValueError("menu comparison does not follow its original picture")
+            samples[-1]["alternate"] = dict(index, images=images)
+            continue
         if index is None:
             rejected = dict(report["search"]["rejected"], images=images)
             continue
@@ -152,6 +164,8 @@ def page(report, gallery):
         model["mapping"] = report["mapping"]
     if "menu_fit" in report:
         model["menu_fit"] = report["menu_fit"]
+    if "menu_audit" in report:
+        model["menu_audit"] = {k: v for k, v in report["menu_audit"].items() if k != "attempts"}
     if "holds" in report:
         model["holds"] = report["holds"]
     if "synchronization" in report:

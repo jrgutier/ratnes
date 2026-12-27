@@ -171,6 +171,15 @@ controller inputs and replays the resulting [`.rnm`](docs/movie-format.md) from 
 It can also synchronize an untrimmed stream, compare two videos, or look for pieces
 of a known TAS after cuts, compression and dropped frames.
 
+For a 60 Hz recording of the standalone NTSC game, try the
+[Mario preset](tools/sentar/README.md#mario-recording-presets). This searches the
+intro, checks 600 gameplay pictures and makes a local side-by-side review.
+
+```sh
+python3 tools/sentar 'Super Mario Bros. (World).nes' stream.webm --preset smb \
+    --frames 600 -o run.rnm --review run.html
+```
+
 We hid the controller and frame counter in [Kryisu’s 4:57.976](https://archive.org/details/4-57_20261130).
 Starting with a menu script and the two-game cartridge, sentar found a
 [19,487-row movie](tools/sentar/examples/kryisu-hidden.rnm) that tracks the game
@@ -178,6 +187,10 @@ through the ending. The [two marked events](tools/sentar/recordings.md#check-the
 landed 17,908 console frames apart, **4:57.976**. After replay we checked the
 display. **195 of 197 A presses** lined up on the same video picture. Only
 **53% of whole pad readings** agreed.
+
+One [alternative Start timing](tools/sentar/recordings.md#could-start-have-been-21-frames-later)
+matched the next **11,426 rows** before failing. A short clip can leave
+several possible starts even when the jumps line up.
 
 ![Controller display vs hidden-display reconstruction. 195 A presses and 146 releases agree.](tools/sentar/examples/kryisu-run.svg)
 

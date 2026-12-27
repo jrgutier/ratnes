@@ -164,7 +164,7 @@ def describe(options, command, capture, region, matcher, start, offset):
                           ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan", "ignore",
                            "shift", "find_start", "lead", "beam", "metric", "lookahead", "jitter", "exhaustive",
                            "max_states", "outliers", "fold_final", "audit", "audit_edges", "refine", "backtrack",
-                           "preset", "scale_filter", "audit_opposites", "pixel_limit", "bad_lines",
+                           "preset", "scale_filter", "audit_opposites", "audit_menu", "pixel_limit", "bad_lines",
                            "track", "rewind", "lookback", "rescue", "rescue_window", "rescue_ahead", "resume", "keep_prefix",
                            "max_trials")})
 
@@ -394,6 +394,9 @@ def solve_rom(capture, options):
                 winner = check_candidate(pipe, matcher, candidate, options)
                 report["search"] = dict(trials=0, candidate_steps=len(candidate))
             alternative = audit_inputs(pipe, initial, matcher, winner, options, report)
+            if options.audit_menu:
+                from .menu import audit
+                report["menu_audit"] = audit(pipe, matcher, options, movie, winner, report)
         gallery = None
         if options.review:
             marks = highlights(report, options, winner, matcher.groups)

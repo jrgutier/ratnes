@@ -392,6 +392,7 @@ class Matcher:
     def __init__(self, capture, groups, renderer, options):
         self.view = View(options)
         self.rejected = None
+        self.menu_misses = {}
         self.renderer = renderer
         self.groups = groups
         self.tolerance = options.exhaustive

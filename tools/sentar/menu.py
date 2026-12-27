@@ -6,11 +6,15 @@ from itertools import groupby
 
 from tools.video.movie_util import parse_pad_str
 from .align import sample_grid
-from .emulator import advance, append_inputs, format_input, split_candidate
+from .emulator import advance, append_inputs, format_input, gamepads, split_candidate
 from .search import extend
 from .vision import Matcher, _LOW, loss, packed
 
 START = parse_pad_str("T")
+
+
+class Limit(ValueError):
+    """A menu test spent its independent frame budget."""
 
 
 def pulse(pads):
@@ -22,7 +26,7 @@ def pulse(pads):
     while first and pads[first - 1] == START:
         first -= 1
     if first == stop or len(pads) - stop < 2:
-        raise ValueError("--fit-menu needs an opening ending with Start alone, then at least two idle rows")
+        raise ValueError("menu testing needs an opening ending with Start alone, then at least two idle rows")
     low = first
     while low and not pads[low - 1]:
         low -= 1
@@ -48,7 +52,7 @@ class Menu:
 
     def spend(self, count):
         if self.trials + count > self.budget:
-            raise ValueError("--fit-menu exceeded --max-trials, shorten the sample or increase the budget")
+            raise Limit("--fit-menu exceeded --max-trials, shorten the sample or increase the budget")
         self.trials += count
 
     def advance(self, count, pad=0):
@@ -101,7 +105,11 @@ class Menu:
         for i, pad in enumerate(pads):
             self.spend(1)
             video = self.machine.play(pad)
-            value += self.matcher.compare(i, video)
+            score = self.matcher.compare(i, video)
+            if score is None:
+                self.miss = video
+                return None, i
+            value += score
             chain = extend(chain, video)
         return value, chain.hex()
 
@@ -136,11 +144,13 @@ class Menu:
         self.machine.restore(pressed)
         idle = offset + tail
         self.advance(idle)
-        score, chain = self.score(pads)
-        return dict(status="scored", idle=idle, loss=score, chain=chain,
-                    transition_error=round(error / template[0], 6))
+        score, result = self.score(pads)
+        trial = dict(idle=idle, transition_error=round(error / template[0], 6))
+        if score is None:
+            return dict(trial, status="mismatch", step=result)
+        return dict(trial, status="scored", loss=score, chain=result)
 
-    def run(self, opening, pads, anchor):
+    def prepare(self, opening, anchor):
         low, press, stop = pulse(opening)
         low = max(low, press - self.radius)
         hold = stop - press
@@ -152,14 +162,23 @@ class Menu:
         self.advance(hold, START)
         template = self.transition(len(opening) - stop, None if anchor is None else anchor - stop)
         tail = len(opening) - stop - template[1]
-        attempts = []
-        for row in range(low, press + self.radius + 1):
+        return low, press, hold, state, template, tail
+
+    def positions(self, setup, pads, rows):
+        low, _, hold, state, template, tail = setup
+        for row in rows:
             trial = self.attempt(state, row - low, hold, template, tail, pads)
             trial["press"] = row
             if "idle" in trial:
                 trial["start_frame"] = row + hold + trial["idle"]
                 trial["anchor"] = trial["start_frame"] - tail
-            attempts.append(trial)
+            yield trial
+
+    def run(self, opening, pads, anchor):
+        setup = self.prepare(opening, anchor)
+        low, press, hold, _, template, tail = setup
+        stop = press + hold
+        attempts = list(self.positions(setup, pads, range(low, press + self.radius + 1)))
         ranked = [a for a in attempts if "loss" in a]
         if not any(a["press"] == press for a in ranked):
             raise ValueError("ambiguous original menu transition, choose another --anchor")
@@ -196,3 +215,66 @@ def fit(machine, matcher, options, movie, start, candidate, capture):
     if machine.movie_total != len(revised):
         raise ValueError("revised menu has the wrong movie length")
     return result
+
+def nearby(first, press, radius):
+    """Nearest neighbors first, without constructing an unbounded list."""
+    for delta in range(1, radius + 1):
+        if first <= press - delta:
+            yield press - delta
+        yield press + delta
+
+
+def keep_failure(menu, trial):
+    """Retain a sample of late divergences. Several Start positions may fail together."""
+    matcher = menu.matcher
+    for index in matcher.groups[trial["step"]]:
+        if matcher.measure([index], menu.miss) is not None:
+            continue
+        images = matcher.menu_misses
+        if index not in images:
+            images[index] = trial["press"], trial["start_frame"] + trial["step"], menu.miss
+            if len(images) > 8:
+                del images[min(images)]
+        break
+
+
+def audit(machine, matcher, options, movie, winner, report):
+    """Test other Start positions on the final movie's controls and video clock."""
+    start = report["start_frame"]
+    if start < 3:
+        raise ValueError("--audit-menu needs an opening with a Start press")
+    opening = gamepads(movie.read_bytes().splitlines()[-start:])
+    anchor = report.get("menu_fit", {}).get("anchor", options.anchor)
+    menu = Menu(machine, matcher, options)
+    menu.radius = options.audit_menu
+    if options.review:
+        matcher.menu_misses = {}
+    low, press, stop = pulse(opening)
+    low = max(low, press - menu.radius)
+    attempts = []
+    status = "complete"
+    try:
+        setup = menu.prepare(opening, anchor)
+        rows = nearby(low, press, menu.radius)
+        for trial in menu.positions(setup, winner.pads, rows):
+            if "step" in trial:
+                step = trial["step"]
+                trial["video_frames"] = [i + options.skip for i in matcher.groups[step]]
+                if options.review:
+                    keep_failure(menu, trial)
+            elif "chain" in trial:
+                trial.update(status="fits", same_raw=trial.pop("chain") == winner.chain.hex())
+            attempts.append(trial)
+    except Limit:
+        status = "trial_limit"
+    checked = sum(t["status"] in ("mismatch", "fits") for t in attempts)
+    images = getattr(matcher, "menu_misses", {})
+    return dict(status=status, press=press, start_frame=start, duration=stop - press,
+                radius=menu.radius, alternatives=press - low + menu.radius, trials=menu.trials,
+                tested=checked, unresolved=press - low + menu.radius - checked,
+                review_pictures=sorted(options.skip + i for i in images),
+                fits=[t["press"] for t in attempts if t["status"] == "fits"],
+                steps=len(winner.pads), attempts=attempts,
+                scope="Vary only the last Start position and align one visible menu transition. "
+                      "Keep the recovered gameplay inputs, relative picture clock and image limits fixed. "
+                      "Missing or ambiguous transitions remain untested.")

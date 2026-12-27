@@ -25,19 +25,28 @@ def gaps(track, end):
     first = max(next(iter(track.history)), end - track.options.lookback)
     path = track.pads
     for axis in AXES:
-        direction = path[-1] & axis
-        if not direction or direction == axis:
+        if not path[-1] & axis:
             continue
+        # A few intervening turns can hide the effect again until
+        # steady motion resumes. Reconsider the approach on that axis.
         stop = end
-        while stop > first and path[stop - 1] & axis == direction:
-            stop -= 1
-        if stop >= next(iter(track.checkpoints)) or end - stop < 32:
-            continue
-        start = stop
-        while start > first and not path[start - 1] & axis and stop - start < 16:
-            start -= 1
-        if first < start < stop and path[start - 1] & axis == direction:
-            yield start, stop, direction, axis, first
+        while stop > first and stop >= end - 128:
+            finish = stop
+            direction = path[finish - 1] & axis
+            while stop > first and path[stop - 1] & axis == direction:
+                stop -= 1
+            if finish == end and finish - stop < 32:
+                break
+            if not direction or direction == axis or finish - stop < 32:
+                continue
+            if stop >= next(iter(track.checkpoints)):
+                continue
+            start = stop
+            while start > first and not path[start - 1] & axis and stop - start < 16:
+                start -= 1
+            if first < start < stop and path[start - 1] & axis == direction:
+                yield start, stop, direction, axis, first
+                break
 
 
 def shifts(track, start, stop, direction, axis, first):

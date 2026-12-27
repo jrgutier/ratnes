@@ -127,12 +127,16 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
     <select id="repairs" aria-label="Inspect costly searches" hidden>
       <option value="">Inspect a repair</option>
     </select>
+    <select id="starts" aria-label="First mismatch for a different Start position" hidden>
+      <option value="">Compare Start timings</option>
+    </select>
   </div>
   <div id="timeline" role="group" aria-label="Select an interval"></div>
   <div class="row"><small id="start"></small><small id="end"></small></div>
   <nav aria-label="Sample navigation">
     <h2 id="position" aria-live="polite"></h2>
     <div id="controls">
+      <button id="swap" hidden></button>
       <button id="prev" aria-label="Previous sample">←</button>
       <code id="index"></code>
       <button id="next" aria-label="Next sample">→</button>
@@ -141,7 +145,7 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
   </nav>
   <div id="panels">
     <figure><figcaption>Recording</figcaption><div class="screen"><img alt="Aligned capture"><i class="tile"></i></div></figure>
-    <figure><figcaption>Replay</figcaption><div class="screen"><img alt="Replayed frame"><i class="tile"></i></div></figure>
+    <figure><figcaption id="replay-label">Replay</figcaption><div class="screen"><img alt="Replayed frame"><i class="tile"></i></div></figure>
     <figure><figcaption>Difference</figcaption><div class="screen"><img alt="Absolute difference heat map"><i class="tile"></i></div></figure>
   </div>
   <p id="stats"></p>
@@ -308,6 +312,14 @@ if (data.menu_fit) {
     notes.push("Initial hold estimate " + m.pilot.hold + " over " + m.pilot.steps + " steps. " +
       m.pilot.tied.length + " of " + m.pilot.tested + " holds tied. The tracker could revise every input.");
   }
+}
+if (data.menu_audit) {
+  const a = data.menu_audit;
+  const rows = a.fits.length > 0 ? " Other matching Start rows include " +
+    a.fits.slice(0, 8).join(", ") + "." : "";
+  notes.push("Start at row " + a.press + ". With " + a.steps + " gameplay rows fixed, " +
+    a.fits.length + " of " + a.tested + " alternate timings also fit. " +
+    a.unresolved + " more were unresolved." + rows);
 }
 if (summary.line_check) {
   const l = summary.line_check;
@@ -502,18 +514,28 @@ function redraw() { left = right = -1; browse(selected); }
 el("player").hidden = !paired;
 el("player").onchange = redraw;
 narrow.addEventListener("change", redraw);
-function choose(i) {
+let alternateVisible = false;
+function choose(i, alternate = false) {
   if (i < 0 || i >= samples.length) return;
   current = i;
-  const {picture:p, images} = samples[i];
+  const {picture:p, images, alternate:trial} = samples[i];
+  const swapped = Boolean(alternate && trial);
+  alternateVisible = swapped;
+  el("swap").hidden = !trial;
+  if (trial) write("swap", swapped ? "Back to saved RNM" : "Try Start at row " + trial.press);
+  el("swap").onclick = () => choose(i, !swapped);
+  write("replay-label", swapped ? "Start at " + trial.press + " · rejected" : "Replay");
   write("position", "Video frame " + p.video_frame + "   /   Movie row " + p.movie_frame);
   write("index", (i + 1) + " / " + samples.length);
   el("prev").disabled = i === 0;
   el("next").disabled = i + 1 === samples.length;
   [...el("timeline").children].forEach((b,k) => b.setAttribute("aria-pressed", String(k === i)));
   for (const b of el("marks").children) b.setAttribute("aria-pressed", String(Number(b.value) === i));
-  document.querySelectorAll("#panels img").forEach((img,k) => { img.src = images[k]; });
-  const xy = useLuma() ? p.worst_luma_xy : p.worst_tile_xy;
+  document.querySelectorAll("#panels img").forEach((img,k) => {
+    img.src = swapped && k ? trial.images[k-1] : images[k];
+  });
+  const measured = swapped ? trial.metrics : p;
+  const xy = useLuma() ? measured.worst_luma_xy : measured.worst_tile_xy;
   document.querySelectorAll(".tile").forEach(tile => {
     tile.hidden = !xy;
     if (xy) {
@@ -525,6 +547,11 @@ function choose(i) {
     (p.over_limit_lines?.length ? "   ·   Over limit on lines " + p.over_limit_lines.join(", ") : "") +
     (p.worst_luma_mae !== undefined ? "   ·   Worst luma tile " + fmt(p.worst_luma_mae) : "") +
     "   ·   Pixels differing " + p.different_pixels.toLocaleString() + "   ·   Shift (" + p.shift.join(", ") + ")");
+  if (swapped) {
+    write("stats", "First mismatch with Start at " + trial.press + " · alternate movie row " + trial.row +
+      " · worst " + units.value + " tile " + fmt(error(trial.metrics)) + " vs " + fmt(error(p)) +
+      " at this alignment. Chart and controller history refer to the saved movie.");
+  }
   browse(p.movie_frame);
 }
 function showPad(row) {
@@ -595,7 +622,7 @@ function chart() {
   });
 }
 chart();
-units.onchange = () => { chart(); choose(current); };
+units.onchange = () => { chart(); choose(current, alternateVisible); };
 if (summary.line_check?.maximum) {
   el("lines").hidden = false;
   el("lines").onclick = () => choose(samples.findIndex(s =>
@@ -615,7 +642,18 @@ repairs.onchange = () => {
   if (repairs.value) choose(Number(repairs.value));
   repairs.selectedIndex = 0;
 };
-el("compare-tools").hidden = units.hidden && el("lines").hidden && repairs.hidden;
+const starts = el("starts");
+for (let i = samples.length - 1; i >= 0; i--) {
+  const s = samples[i];
+  if (s.alternate) starts.add(new Option("Start " + s.alternate.press +
+    " · first mismatch at picture " + s.picture.video_frame, i));
+}
+starts.hidden = starts.length < 2;
+starts.onchange = () => {
+  if (starts.value) choose(Number(starts.value), true);
+  starts.selectedIndex = 0;
+};
+el("compare-tools").hidden = units.hidden && el("lines").hidden && repairs.hidden && starts.hidden;
 el("prev").onclick = () => choose(current - 1);
 el("next").onclick = () => choose(current + 1);
 el("peak").onclick = () => choose(peakIndex());

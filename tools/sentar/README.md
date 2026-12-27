@@ -27,6 +27,7 @@ power-on state, palette, camera or a search that discarded the right branch.
 | A known opening somewhere in a stream | `python3 tools/sentar sync game.nes video.mp4 --prefix opening.rnm -o times.json` | Candidate video and movie rows and presentation times |
 | A good opening with the wrong animation phase | [Fit the Start press](#fit-the-start-press) with `--candidate opening.rnm --start 195 --fit-menu 24` | A retimed movie and alternative waits, with the gameplay held fixed |
 | A menu script and no gameplay inputs | Add `--fit-menu 24` to `--track` with `--boot` or `--prefix` | Estimate the initial hold, fit the menu timing and track the game |
+| Several Start positions fit the intro | [Check other Start timings](#check-other-start-timings) with `--track` and `--audit-menu 24` | Which openings also fit all recovered gameplay, and where others fail |
 | Two videos with the same start or finish cue | `python3 tools/sentar splits ref.mp4 other.mp4 --mark 664,204,22,30,12 -o marks.json` | Matching transition and other plausible times, without a ROM |
 | Two visible events in a replay report | `python3 tools/sentar time recovered.json 664 18542` | Elapsed console frames, video time and the effect of gaps |
 | Uncertain frame alignment near a timing cue | [`--audit-clock 2`](#test-alternative-alignments) | Other possible movie rows for each picture and bounds for the two marks |
@@ -292,6 +293,40 @@ the specified limits. Check `menu_fit.pilot` for the chosen hold and
 ties. Use a small pad list. With an immediate sequence of taps or
 little visible motion, fit a short candidate instead. Use `--resume`
 only after the opening is settled.
+
+### Check other Start timings
+
+Use `--audit-menu N` with `--track` to test the final movie against nearby
+Start positions. It uses the same transition test as `--fit-menu`. It
+keeps every gameplay input, picture assignment relative to gameplay,
+mask and image limit fixed. The original opening stays in the output.
+You can also check an existing reconstruction with its picture map.
+
+```sh
+ex=tools/sentar/examples
+python3 tools/sentar 'Super Mario Bros. + Duck Hunt (USA).nes' '4 57.mp4' \
+    --preset smb-combo --candidate "$ex/kryisu-hidden.rnm" \
+    --map "$ex/kryisu-hidden.json" --track 38 --audit-menu 25 \
+    --max-trials 390000 --review alternatives.html -o alternatives.rnm
+```
+
+The report's `menu_audit.attempts` lists the nearest alternatives first.
+`fits` means the alternative passes every observation, and `same_raw`
+compares the entire gameplay picture chain, even in gaps. A mismatch
+records the first failing step and the video pictures assigned there.
+An absent or ambiguous menu transition leaves a timing unresolved.
+The check has a separate `--max-trials` budget. When that runs out the
+movie is still saved and the audit status is `trial_limit`.
+
+In `--review`, use **Compare Start timings** to see where an alternative
+first fails. Switch between the failed trial and the saved replay to
+inspect both differences against the recording. The page samples one
+trial at each of up to eight distinct late failures. The JSON report
+lists all attempted positions.
+
+Choose a comparison that begins **after** the menu wait. Leave out
+`--preroll` and `--resume` for this check. Even if every tested opening
+fails, another press duration, gameplay sequence or clock may match.
 
 ### Transfer timing marks between runs
 
@@ -706,6 +741,16 @@ picture and the entire held-input preview must fit. The drift limit
 applies at intermediate edits as well as at the end. `search.retimed_windows`
 counts successful repairs of this kind.
 
+Sometimes a nearby repeat and gap cancel out. In a window of up to
+15 console rows the tracker can retry an earlier pause before a brief
+turn, including a change in how long an action was held. It can move
+internal observations by up to two rows, preserving their order,
+the endpoint assignments and the drift limit. It chooses a placement
+with the least total clock adjustment, then the least movement from the
+prior map. It rejects a repair if it needs more total clock adjustment
+than the original. `search.balanced_windows` counts this subset of the
+retimed windows.
+
 `search.clock_edits` records the first affected video picture and movie
 row of each adjustment. A positive `shift` moves that picture later in
 the movie. `drift` is the running offset and `preview_matches` counts
@@ -751,6 +796,13 @@ selected row and picture. The timeline is fitted again from that point.
 Only the new comparison interval appears in this report. Use
 [`--map` with both reports](#repeat-a-comparison-on-the-same-clock)
 to check the whole movie. You can also select the overlap manually.
+
+If the last report covers too few rows, repeat `--extend` with earlier
+reports in order. For example, `--extend partial.json --extend continued.json
+--resume 1400 --lookback 3072` can reach back into `partial.json` while
+using the movie, settings and controls from `continued.json`. The same
+coverage and movie links as `--map` are checked. The new picture count
+must include the overlap. Increase `--frames` accordingly.
 
 For example, suppose `partial.rnm` contains 3,032 rows from a recording
 with one picture per console step, starting at power-on. To reconsider the

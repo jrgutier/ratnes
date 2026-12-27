@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from tools.video.movie_util import format_pad_str, parse_pad_str
 from .capture import digest
@@ -73,7 +74,7 @@ def parse(parser, argv, opts):
     if (opts.preset or opts.boot or opts.candidate or opts.start is not None or opts.skip or opts.mapping
             or opts.sync or opts.display or opts.lead or opts.backtrack is not None or opts.exhaustive is not None):
         parser.error("--extend takes its opening, starting position and tracking defaults from a previous report")
-    path = Path(opts.extend)
+    path = Path(opts.extend[-1])
     source = path.read_bytes()
     report = json.loads(source)
     try:
@@ -81,7 +82,19 @@ def parse(parser, argv, opts):
             raise ValueError("--extend needs a full tracking report")
         record = validate(pack(report))
         values = defaults(parser, opts, report, record)
-        info = seam(report, record["movie_frames"], opts.resume)
+        source_hash = hashlib.sha256(source).hexdigest()
+        if len(opts.extend) > 1:
+            from .mapping import compose, select
+            opts_map = SimpleNamespace(mapping=opts.extend, video_sha256=record["video_sha256"],
+                                       skip=0, frames=None)
+            combined, hashes = compose(opts_map)
+            if hashes[-1] != source_hash:
+                raise ValueError("the last --extend report changed during selection")
+            select(combined, opts_map)
+            info = seam(combined, record["movie_frames"], opts.resume)
+            info["reports"] = hashes
+        else:
+            info = seam(report, record["movie_frames"], opts.resume)
     except (KeyError, TypeError, IndexError, AttributeError) as exc:
         raise ValueError("malformed --extend report") from exc
     if not opts.prefix:
@@ -91,7 +104,7 @@ def parse(parser, argv, opts):
     opts.resume, opts.skip = info["overlap"], info["video_frame"]
     if record["offsets"]:
         opts.registration = record["offsets"]
-    info["report_sha256"] = hashlib.sha256(source).hexdigest()
+    info["report_sha256"] = source_hash
     for key in ("video_sha256", "rom_sha256", "movie_sha256", "region"):
         info[key] = record[key]
     opts.extend = info

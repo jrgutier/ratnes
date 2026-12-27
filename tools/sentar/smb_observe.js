@@ -4,7 +4,9 @@
 
 const fs = require('node:fs');
 const Hud = require('./smb_hud.js');
-const {poses, glyphs, windows, origin, frames} = JSON.parse(fs.readFileSync(process.argv[2]));
+const {survey, bullets} = require('./smb_survey.js');
+const {poses, glyphs, windows, origin, frames, projectile} = JSON.parse(fs.readFileSync(process.argv[2]));
+const launchers = projectile && bullets(projectile);
 const hud = new Hud(glyphs);
 const N = 256 * 240;
 const data = Buffer.alloc(3 * N);
@@ -106,6 +108,30 @@ function detect(view) {
   return proposals(view).map(match).filter(Boolean).sort((a, b) => b[3]-a[3]).slice(0, 5);
 }
 
+function otherRegions(row) {
+  const views = [];
+  // A dense local search can recover a small sprite in front of warm tiles.
+  if (!row.pose.length || row.pose[0][3] < 980 || Math.abs(row.pose[0][0] - 112) > 6) {
+    views.push([103, 36, 122, 199]);
+  }
+  if (!row.pose.length || row.pose[0][1] < 64 || row.pose[0][3] < 940) {
+    views.push([9, 7, 225, 49]);
+  }
+  const world = row.hud.w.map(r => r.indexOf(Math.max(...r)));
+  if (world[0] === 4 && world[1] === 2 && row.light[1] > 400) {
+    views.push([12, 150, 126, 210], [153, 13, 226, 154], [10, 50, 180, 151]);
+  }
+  const extra = [];
+  for (const view of views) {
+    for (const p of detect(view)) {
+      if (p[3] < 390 || row.pose.concat(extra).some(q =>
+        Math.abs(p[0]-q[0]) <= 1 && Math.abs(p[1]-q[1]) <= 1 && p[3] <= q[3])) continue;
+      extra.push(p);
+    }
+  }
+  return extra;
+}
+
 function motion(top, bottom) {
   const cost = [];
   for (let offset = -2; offset <= 16; offset++) {
@@ -125,14 +151,16 @@ function motion(top, bottom) {
 function readFrame() {
   for (let pos = 0; pos < data.length;) {
     const count = fs.readSync(0, data, pos, data.length - pos);
+    if (!count && pos === 0 && frames === null) return false;
     if (!count) throw new Error('partial RGB frame');
     pos += count;
   }
+  return true;
 }
 
 const out = fs.openSync(process.argv[3], 'wx');
-for (let i = origin; i < origin + frames; i++) {
-  readFrame();
+for (let i = origin; frames === null || i < origin + frames; i++) {
+  if (!readFrame()) break;
   colors();
   const boxes = Object.create(null);
   for (const [name, first, last, ...bounds] of windows) {
@@ -140,6 +168,11 @@ for (let i = origin; i < origin + frames; i++) {
   }
   const row = {i, pose: detect(), boxes, hud: hud.read(data),
                bottom: i > origin ? motion(206, 225) : [], main: i > origin ? motion(48, 206) : []};
+  if (launchers) {
+    Object.assign(row, survey(data));
+    row.extra = otherRegions(row);
+    row.projectiles = row.light[1] > 100 ? launchers(data) : [];
+  }
   fs.writeFileSync(out, JSON.stringify(row) + '\n');
   previous.set(data);
 }

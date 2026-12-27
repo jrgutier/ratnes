@@ -21,9 +21,11 @@ def options(argv):
     parser = argparse.ArgumentParser(prog="sentar route", description=__doc__)
     parser.add_argument("rom", help="standalone cartridge path, inside the sandbox with --builder")
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--video", help="1-1 opening from the first 400, or longer clip with --guide")
+    source.add_argument("--video", help="1-1 opening at the first 400, or a run with --auto or --guide")
     source.add_argument("--plan", type=Path, help="longer route with measured poses and time windows")
     parser.add_argument("--guide", type=Path, help="visual annotations for --video (requires Node)")
+    parser.add_argument("--auto", action="store_true",
+                        help="infer the SMB two-warp route from a complete attempt clip (requires Node)")
     parser.add_argument("--locate-screen", action="store_true",
                         help="fit a fixed camera on the first 400 in 1-1 (requires Node)")
     parser.add_argument("--measure-only", action="store_true", help="save measurements without searching")
@@ -48,15 +50,20 @@ def options(argv):
         parser.error("each substitution window must be between 0 and 60")
     if opts.guide and (opts.plan or opts.boot != 26 or opts.width != 64):
         parser.error("use --guide with --video and set boot and width in the guide")
+    if opts.auto:
+        if opts.guide or opts.plan or opts.boot != 26 or opts.width != 64:
+            parser.error("--auto requires --video and cannot take --plan, --guide or opening settings")
+        if not (opts.raw or opts.crop or opts.corners or opts.overscan or opts.scale_filter != "area"):
+            opts.locate_screen = True
     if opts.locate_screen and (not opts.video or opts.raw or opts.crop or opts.corners
                                or opts.overscan or opts.scale_filter != "area"):
         parser.error("--locate-screen requires a video without a crop, corners, overscan or filter")
-    if opts.measure_only and (not (opts.guide or opts.locate_screen)
+    if opts.measure_only and (not (opts.auto or opts.guide or opts.locate_screen)
                               or opts.states or opts.pictures or opts.probe or opts.lift_probe):
-        parser.error("--measure-only requires --guide or --locate-screen and no replay options")
+        parser.error("--measure-only requires --auto, --guide or --locate-screen and no replay options")
     if opts.video:
         check_recording(parser, opts)
-        if not opts.frames and not opts.guide:
+        if not opts.frames and not (opts.guide or opts.auto):
             parser.error("choose the number of opening pictures with --frames")
         if opts.raw and opts.fps is None:
             opts.fps = 0
@@ -67,15 +74,18 @@ def options(argv):
 
 
 def solve(opts, folder):
-    if opts.guide or opts.measure_only:
+    if opts.guide or opts.auto or opts.measure_only:
         from .smb_screen import measure
         plan, metadata = measure(opts, folder, opts.ratnes)
         if opts.measure_only:
             dump(folder / "source.json", metadata)
-            if plan:
+            if plan and not opts.auto:
                 dump(folder / "measurements.json", plan)
             return plan, None
         result = execute(opts, plan)
+        if opts.auto:
+            plan = result.pop("plan")
+            metadata.update(scenes_sha256=result["scenes_sha256"], plan_sha256=identity(plan))
         result["source"] = metadata
         return plan, result
     if opts.plan:
@@ -105,10 +115,15 @@ def solve(opts, folder):
 
 
 def execute(opts, plan):
-    check(plan)
-    request = dict(rom=opts.rom, ratnes=opts.ratnes, plan=plan,
-                   pictures=opts.pictures or bool(opts.video), states=opts.states, probe=opts.probe,
+    request = dict(rom=opts.rom, ratnes=opts.ratnes,
+                   pictures=opts.pictures or bool(opts.video and not opts.auto),
+                   states=opts.states, probe=opts.probe,
                    lift_probe=opts.lift_probe, verbose=not opts.quiet)
+    if opts.auto:
+        request["scenes"] = plan
+    else:
+        check(plan)
+        request["plan"] = plan
     if opts.builder:
         command = ["tools/builder.sh", "run", "python3", "-B", "-m", "tools.sentar.smb_worker"]
         reply = subprocess.run(command, cwd=ROOT, input=json.dumps(request, allow_nan=False).encode(),
@@ -116,6 +131,11 @@ def execute(opts, plan):
         result = json.loads(reply.stdout)
     else:
         result = run(request)
+    if opts.auto:
+        if result["scenes_sha256"] != identity(plan):
+            raise ValueError("received results for a different recording survey")
+        plan = result["plan"]
+        check(plan)
     if result["plan_sha256"] != identity(plan):
         raise ValueError("received results for a different observation plan")
     return result

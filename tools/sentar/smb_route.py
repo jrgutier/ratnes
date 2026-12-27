@@ -20,13 +20,13 @@ OPTIONAL = {
     "beam": "offset mode pool windows expect goals coin_after coins points_after points_stop points "
             "turn dest destination facing register",
     "pole": "reach timer contact",
-    "landing": "",
+    "landing": "reach",
     "phase": "",
     "warp": "",
     "upper": "",
     "clip": "screen_x backwards",
     "retime": "reach settle",
-    "pipe": "",
+    "pipe": "timer",
     "short": "",
 }
 NEEDED = {
@@ -151,6 +151,8 @@ def check_job(job, observations):
             raise ValueError("backwards must be a boolean used with screen_x")
     if method == "pole" and not integer(job.get("reach", 3), 0, 10):
         raise ValueError("invalid staircase window")
+    if method == "landing" and not integer(job.get("reach", 0), 0, 6):
+        raise ValueError("invalid landing window")
     if method == "retime":
         if not integer(job.get("reach", 3), 1, 8) or not integer(job.get("settle", 360), 1, 2000):
             raise ValueError("invalid jump timing or rejoin limit")
@@ -206,37 +208,56 @@ def stage(lift, initial, seed, prefix, job, targets):
     return clip(lift, seed, prefix, job)
 
 
-def search(lift, plan, progress=None):
-    """Search with explicit restarts from earlier *generated* prefixes only."""
-    check(plan)
-    delay = plan["boot"]
-    initial, title = start_game(lift, delay)
-    history, reports = b"", []
-    current = initial
-    for job in plan["stages"]:
-        through = job.get("through", len(history))
-        if through > len(history):
+class Route:
+    """A replayable prefix. Only search methods can extend it."""
+
+    def __init__(self, lift, delay):
+        self.lift, self.delay = lift, delay
+        self.initial, self.title = start_game(lift, delay)
+        self.current = self.initial
+        self.history = b""
+        self.reports = []
+
+    def next(self, job, targets):
+        """Attempt a stage. Keep the previous route available for retries."""
+        from copy import copy
+        result = copy(self)
+        lift, method = self.lift, job["method"]
+        through = job.get("through", len(self.history))
+        if through > len(self.history):
             raise ValueError(f'{job["name"]} starts beyond the previous search')
-        prefix = history[:through]
-        method = job["method"]
+        prefix = self.history[:through]
         if method == "phase":
-            delay, stats = phase(lift, prefix, job)
-            initial, title = start_game(lift, delay)
-            history = prefix
+            result.delay, stats = phase(lift, prefix, job)
+            result.initial, result.title = start_game(lift, result.delay)
+            result.history = prefix
         else:
-            targets = plan["observations"].get(job.get("observations"), [])
-            seed = current if through == len(history) else advance(lift, initial, prefix)
+            seed = self.current if through == len(self.history) else advance(lift, self.initial, prefix)
             cache = Memo(lift) if method != "beam" else lift
-            history, stats = stage(cache, initial, seed, prefix, job, targets)
+            result.history, stats = stage(cache, self.initial, seed, prefix, job, targets)
             if method != "beam":
                 stats["cached_steps"] = cache.step.cache_info().hits
                 cache.step.cache_clear()
-        validate(history)
-        current = advance(lift, initial, history)
-        reports.append(dict(name=job["name"], method=method, through=through, boot=delay,
-                            steps=len(history), end=details(current), **stats,
-                            path_sha256=sha256(history).hexdigest()))
+        validate(result.history)
+        result.current = advance(lift, result.initial, result.history)
+        report = dict(name=job["name"], method=method, through=through, boot=result.delay,
+                      steps=len(result.history), end=details(result.current), **stats,
+                      path_sha256=sha256(result.history).hexdigest())
+        result.reports = self.reports + [report]
+        return result
+
+    def export(self):
+        return dict(boot=self.delay, title_steps=len(self.title), steps=len(self.history),
+                    pads=list(self.history), stages=self.reports)
+
+
+def search(lift, plan, progress=None):
+    """Search with explicit restarts from earlier *generated* prefixes only."""
+    check(plan)
+    cursor = Route(lift, plan["boot"])
+    for job in plan["stages"]:
+        targets = plan["observations"].get(job.get("observations"), [])
+        cursor = cursor.next(job, targets)
         if progress:
-            progress(reports[-1])
-    return dict(boot=delay, title_steps=len(title), steps=len(history),
-                pads=list(history), stages=reports)
+            progress(cursor.reports[-1])
+    return cursor.export()

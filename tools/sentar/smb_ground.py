@@ -1,0 +1,113 @@
+"""Estimate cumulative camera motion from two strips and a periodic floor.
+
+A dark or empty strip does not set an absolute position. Phase is relative to
+the first picture of each scene. Keep the full cost arrays in the detections.
+"""
+from __future__ import annotations
+
+import base64
+from math import sqrt
+import operator
+
+
+def texture(row):
+    pixels = base64.b64decode(row["floor"], validate=True)
+    if len(pixels) != 256:
+        raise ValueError("missing 16 by 16 floor signature")
+    data = []
+    for i in range(0, 256, 16):
+        strip = pixels[i:i + 16]
+        average = sum(strip) / 16
+        data.extend(q - average for q in strip)
+    return data
+
+
+def phases(rows):
+    """Return normalized correlations with 16 rotations of the starting floor."""
+    template = texture(rows[0])
+    first = sqrt(sum(v*v for v in template))
+    kernels = [[template[(i & ~15) + (i+j) % 16] for i in range(256)] for j in range(16)]
+    result = []
+    for row in rows:
+        data = texture(row)
+        norm = first * sqrt(sum(v*v for v in data)) or 1
+        result.append([round(1000 * sum(map(operator.mul, k, data)) / norm) for k in kernels])
+    return result
+
+
+def best_shift(row):
+    costs = row["bottom"]
+    return costs.index(min(costs)) - 2 if costs else 0
+
+
+def motion_cost(row, dx, running, repeats):
+    """Compare offsets in a 16-pixel strip with a weak regularity prior.
+
+    A sprint filmed at about 30 fps often moves five pixels, or ten after a
+    repeat. In a room with an eight-pixel floor, ten can also look like two.
+    Only enable this prior where nearby pictures support it.
+    """
+    low, mid = row["bottom"], row["main"]
+    i = (dx if dx <= 16 else dx - 16) + 2
+    base = min(low)
+    cost = (low[i] - base) / 190 + min(.16, (mid[i] - min(mid)) / 4600)
+    if running:
+        if dx % 5:
+            cost += 1.33 if dx in (2, 7, 12) else .75
+        if low[7] == base and dx != 5:
+            cost += .68
+        if low[12] == base and dx != 10:
+            cost += .65
+        if dx not in (10, 20):
+            cost += .07 * abs(5 - dx)
+    if dx == 20 and repeats >= 3:
+        cost -= .85
+    if dx == 0 and low[2] > max(140, base + 38):
+        cost += .8
+    if dx >= 11:
+        cost += .5 if dx == 15 else .75
+    return cost + (.035 if dx not in (0, 3, 5, 10) else 0)
+
+
+def transitions(row, i, shifts):
+    preceding = shifts[max(0, i-10):i]
+    nearby = preceding + shifts[i+1:i+11]
+    running = nearby.count(5) + nearby.count(10) >= 10 and nearby.count(4) + nearby.count(3) < 4
+    repeats = preceding[-5:].count(0) if running else 0
+    # Three repeated images can hide a 20 px advance that aliases to 4.
+    return [motion_cost(row, j, running, repeats) for j in range(21 if repeats >= 3 else 17)]
+
+
+def scroll(rows):
+    """Keep one path for each floor phase, tracing the final path back to zero."""
+    if not rows:
+        return []
+    patterns = phases(rows)
+    eight = sum(max(q) - q[q.index(max(q)) ^ 8] < 90 for q in patterns) > len(rows) * .3
+    shifts = [best_shift(row) for row in rows]
+    previous = {0: (0., 0, 0)}
+    trace = []
+    for i in range(1, len(rows)):
+        phase = patterns[i]
+        peak = max(phase)
+        if eight:
+            phase = [max(v, phase[j ^ 8]) for j, v in enumerate(phase)]
+        weight = .0026 * min(1, max(0, (peak - 200) / 450))
+        cells = [weight * (peak - score) for score in phase]
+        costs = transitions(rows[i], i, shifts)
+        next_row = {}
+        for k, (loss, x, last) in previous.items():
+            for j, price in enumerate(costs):
+                h = (k + j) % 16
+                score = loss + price + cells[h] + .019 * abs(last - j)
+                if h not in next_row or next_row[h][0] > score:
+                    next_row[h] = score, x+j, j
+        trace.append(next_row)
+        previous = next_row
+    k = min(previous, key=lambda j: previous[j][0])
+    tail = []
+    for step in reversed(trace):
+        _, x, change = step[k]
+        tail.append(x)
+        k = (k-change) % 16
+    return [0] + tail[::-1]

@@ -166,12 +166,18 @@ If you want to use `ratnes` for speedrun research on *Super Mario Bros.* or anot
 
 ## sentar
 
-[**Watch the 56-second demo**](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/sentar.mp4) · [Step through the examples](tools/docs/sentar/README.md) · [Command reference](tools/sentar/README.md)
+[**Watch Badabun’s run with reconstructed inputs** · 8:50](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/badabun.mp4) · [See the two split frames · 1:00](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/badabun-evidence.mp4)
+
+[Evidence, inputs and replays](tools/docs/sentar/badabun.md) · [56-second tutorial](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/sentar.mp4) · [Walkthrough](tools/docs/sentar/README.md) · [Command reference](tools/sentar/README.md)
 
 [`sentar`](tools/sentar/README.md) takes a recording and a matching ROM, searches for
 controller inputs and replays the resulting [`.rnm`](docs/movie-format.md) from power-on.
 It can also synchronize an untrimmed stream, compare two videos, or look for pieces
 of a known TAS after cuts, compression and dropped frames.
+
+In the Badabun demo, pause at **6:39**. The status bar follows klmz’s TAS while
+the two fish below it follow darbian’s recording. The [room-by-room checks](tools/docs/sentar/badabun.md)
+separate the reference inputs from the six sequences Sentar searched for.
 
 For a 60 Hz recording of the standalone NTSC game, try the
 [Mario preset](tools/sentar/README.md#mario-recording-presets). This searches the

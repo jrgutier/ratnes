@@ -1,5 +1,11 @@
 # sentar · From a recording to a replay
 
+[**Watch Badabun’s run with reconstructed inputs** · 8:50](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/badabun.mp4) · [See the two split frames · 1:00](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/badabun-evidence.mp4)
+
+Pause at **6:39** to see three fish in one picture. Compare the [two source sequences](badabun.md#check-the-split), then [step through the controller, RAM and timing evidence](badabun.md). This demo uses a known input movie and six separately searched rooms.
+
+## Try the short tutorial
+
 [Watch the 56-second demo](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/sentar.mp4) · [MP4 in this checkout](sentar.mp4) · [Interactive version](demo.html) · [Command reference](../../sentar/README.md)
 
 Can a button press explain a particular jump? With the right game image,
@@ -7,7 +13,7 @@ sentar can try a press, play forward, compare the resulting pictures and
 save the whole attempt as a [ratnes movie](../../../docs/movie-format.md).
 It can then remove the press and show you where the two stories diverge.
 
-The video is silent. For frame stepping, save [the HTML file](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/demo.html)
+The tutorial is silent. For frame stepping, save [the HTML file](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/demo.html)
 and open it locally. Pick a chapter, drag the time slider or click the
 picture and use Space and the arrow keys. All the pictures and data are
 inside that file. The chapters below also serve as a text version.

@@ -662,10 +662,24 @@ stationary scene.
 
 With `--rescue`, the tracker can also withdraw a recent gap and
 reconsider an earlier pause together with a later change of direction.
+During a long hold it can try a brief release of A or B up to 96 rows
+back. A stationary scene can hide such a press. With lookahead enabled
+the tracker can preview up to 24 additional rows to reach the next
+visible change before assigning another repeat.
 This helps when an input whose effect was initially invisible eventually
 changes a sprite's position. To reach those earlier inputs increase
 `--rewind` and the trial budget. `search.withdrawn_gaps` counts successful
 withdrawals. Only the final edits appear in the list below.
+
+Another failure can show up much later. Two identical pictures might
+have been a repeat, or an unobserved row might belong between them. The
+next moving object can expose the error. With `--rescue`, sentar revisits
+up to 16 earlier input changes in the last 128 rows, subject to the
+available checkpoints. It tries pairing adjacent observations on one
+row or inserting a gap, with the neighboring pads. Every reassigned
+picture and the entire held-input preview must fit. The drift limit
+applies at intermediate edits as well as at the end. `search.retimed_windows`
+counts successful repairs of this kind.
 
 `search.clock_edits` records the first affected video picture and movie
 row of each adjustment. A positive `shift` moves that picture later in
@@ -675,6 +689,13 @@ so a drop and a repeat count even when their offsets cancel. The timing
 report also gives the interval before corrections and the net change.
 Treat these as alternative clock hypotheses. Inspect the original
 timestamps and both sides of the transition before timing a run.
+
+`search.costliest` lists up to ten steps that took at least 100 trials
+each. `video_frame` is the first observation at that step, `rewind` is how
+far back the accepted repair started in console rows, and `resolved`
+means the search advanced or revised its alignment at that point. Later
+edits can supersede that choice. These counts describe search effort
+and do not measure the likelihood of a splice.
 
 ### Resume a partial search
 
@@ -733,8 +754,13 @@ single tap even if holding that tap for another row would fail. The
 beam keeps one guess for each distinct forecast state, up to its width.
 Only the chosen row is carried forward. Two guesses that converge on
 this forecast may respond differently to other future inputs.
-On a flexible clock, rescue also tries a short pause between opposite
-directions. A player can release a button during the turn.
+On a flexible clock, rescue also tries a pause between opposite directions
+and revisits old turns together with the release of a recent A or B press.
+Those edits can be dozens of frames apart. If movement involved both axes,
+it can try them together around the release of a held button, preserving
+the other buttons and the other controller. This is useful when approaching
+a ladder or pipe. `search.crossings` counts these extra searches. The same
+trial budget and image limits apply to every revised input sequence.
 
 This needs `--track` and `--prefix`. Omit `--start` and `--sync`.
 When timing differs, find the appropriate `--skip` from the previous
@@ -1274,10 +1300,15 @@ See [a slow-motion repeat and a control](recordings.md#a-slow-motion-repeat).
 ## Read the report
 
 Add `--review guess.html` for a self-contained, offline visual comparison.
-Use the arrow keys or click the error bars. Each bar represents the highest
-8×8 tile error in one interval, up to 16 intervals over the clip. Timing
-marks and up to 24 sampled audit rows can add pictures, including the
-preceding picture. The display opens at the largest error, or at an
+Use the arrow keys or click the error bars. The gallery keeps the highest
+8×8 tile error in each of up to 16 intervals over the clip. For brightness
+comparisons it keeps both RGB and luma peaks. Switch units to change the
+bar heights and tile outlines. The difference image always shows channel
+differences. **Most affected scanlines** selects the picture with the most
+lines over the limit. **Inspect a repair** jumps to costly searches and
+shows the final replay at that picture. Timing marks, clock changes and
+up to 24 sampled audit rows can add pictures, including the preceding
+picture. The display opens at the largest error, or at an
 opposing input on an exact match when available. It shows the registered
 recording, verified replay and amplified channel differences.
 Excluded pixels are gray. The illustrated

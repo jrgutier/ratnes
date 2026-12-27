@@ -97,10 +97,15 @@ def extend(track, prefix, i, pad, guide):
 
 
 def axes(track, end, width):
-    """Revisit a longer window by keeping every button except one directional axis fixed."""
+    """Revisit directional movement while preserving the known action buttons."""
     start = max(next(iter(track.checkpoints)), end - 47)
     if end - start < 16:
         return None
+    if track.options.jitter:
+        for port in (0, 8):
+            result = crossing(track, start, end, width, port)
+            if result or track.failure:
+                return result
     for axis in (HORIZONTAL, VERTICAL, HORIZONTAL << 8, VERTICAL << 8):
         if not any(p & axis for p in track.pads[start:]):
             continue
@@ -109,6 +114,34 @@ def axes(track, end, width):
         if result or track.failure:
             return result
     return None
+
+
+def crossing(track, first, end, width, port):
+    """Revisit the approach to a change of axis, including the last action release."""
+    guide = [*track.pads, track.held()]
+    horizontal, vertical = HORIZONTAL << port, VERTICAL << port
+    axes = horizontal | vertical
+    if not all(any(p & axis for p in guide[first:]) for axis in (horizontal, vertical)):
+        return None
+    # A release after a sustained press is a useful landmark. Skip
+    # isolated taps and keep the approach just before the release.
+    start = first
+    for i in range(end - 8, first + 2, -1):
+        if guide[i - 3] & guide[i - 2] & guide[i - 1] & ~guide[i] & (3 << port):
+            start = max(first, i - 4)
+            break
+    track.stats["crossings"] = track.stats.get("crossings", 0) + 1
+    held = guide[start - 1] if start else track.options.previous_pad
+    frontier = [Branch(track.checkpoints[start][0], [], held)]
+    for step in range(start, end + 1):
+        # Vary both axes only near moves that involve both. A long
+        # approach along a single axis needs far fewer branches.
+        nearby = guide[max(first, step - 12):step + 13]
+        active = sum(axis for axis in (horizontal, vertical) if any(p & axis for p in nearby))
+        frontier = advance(track, frontier, step, width, active or axes, guide)
+        if not frontier:
+            return None
+    return start, frontier[0].pads
 
 
 def reopen(track, end, width, axis=0):
@@ -127,9 +160,17 @@ def reopen(track, end, width, axis=0):
 
 
 def axis_choices(allowed, current, last, axis):
-    """At most four values to sort, even with a large two-player alphabet."""
-    values = [current, (current & ~axis) | axis, *nudge(current, axis, allowed)]
-    return sorted(set(values) & allowed, key=lambda choice: (
+    """At most sixteen choices, even with a large two-player alphabet."""
+    base = current & ~axis
+    values = []
+    bits = axis
+    while True:
+        if base | bits in allowed:
+            values.append(base | bits)
+        if not bits:
+            break
+        bits = (bits - 1) & axis
+    return sorted(values, key=lambda choice: (
         opposing(choice), bin(last ^ choice).count("1"), bin(choice).count("1"), choice))
 
 

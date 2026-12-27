@@ -120,7 +120,19 @@ def static_change(track, step):
             return False
     # Try a local control correction on the unchanged clock before calling
     # another indistinguishable picture a repeat.
-    result = track.repair(step, track.proposals(step))
+    moves = track.proposals(step)
+    extra = 0
+    if track.options.lookahead:
+        # The next visible transition can disambiguate a hidden second
+        # press. Preview through that transition without committing it.
+        for j in range(step + 1, min(track.n, step + 25)):
+            if track.matcher.measure(groups[j], track.last_video) is None:
+                from itertools import chain
+                from .long_hold import retap
+                extra = j - step
+                moves = chain(moves, retap(track, step))
+                break
+    result = track.repair(step, moves, extra_preview=extra)
     if result is None:
         return False
     track.replace(*result)

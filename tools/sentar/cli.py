@@ -474,8 +474,8 @@ def print_replay(options, report):
               f"at video frame {info['worst_luma_frame']}.")
     if "line_check" in info:
         lines = info["line_check"]
-        print(f"{lines['affected']} pictures have pixels over {lines['limit']}. "
-              f"{lines['violations']} exceed the allowance of {lines['allowed']} scanlines.")
+        print(f"Pixels over {lines['limit']} in {lines['affected']} of {report['picture_count']} pictures. "
+              f"Scanline allowance exceeded in {lines['violations']} pictures.")
     if "resumed" in report["search"]:
         stats = report["search"]
         print(f"Rechecked {stats['resumed']} prior inputs and revised {stats['revised']}.")

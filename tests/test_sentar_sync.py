@@ -24,7 +24,7 @@ from tools.sentar.input_chart import chart
 from tools.sentar.calibrate import Registered, estimate, excluded, mapping
 from tools.sentar.capture import Capture, RGB_SIZE
 from tools.sentar.cli import arguments, validate
-from tools.sentar import clock_audit
+from tools.sentar import clock_audit, late_clock
 from tools.sentar.clockfit import candidates, fit_counter, smooth
 from tools.sentar.continuation import controls, seam
 from tools.sentar.challenge import measure, replacements, windows
@@ -34,9 +34,10 @@ from tools.sentar.emulator import append_inputs
 from tools.sentar.events import events, introduces_opposition
 from tools.sentar.holds import Holds
 from tools.sentar.opposition import Removal, variants
-from tools.sentar.rescue import axes, axis_choices, drift, reopen, turns
+from tools.sentar.rescue import axes, axis_choices, crossing, drift, reopen, turns
 from tools.sentar.retime import Edit, at_first_slip, delayed_change, retry_burst, undo_gap
-from tools.sentar.long_hold import after_tap, combined, pauses, pulse_lengths, simplified, transient_release, two_edges
+from tools.sentar.long_hold import (after_tap, combined, interrupted_turn, pauses, pulse_lengths, retap, simplified,
+                                    transient_release, turn_and_release, two_edges)
 from tools.sentar.menu import Menu, pulse
 from tools.sentar.search import extend
 from tools.sentar.scan import scan, summarize
@@ -486,6 +487,63 @@ class SentarVideoSync(unittest.TestCase):
             self.assertEqual(index + len(presses), 33)
             self.assertTrue(set(presses) <= set(opts.pads))
 
+    def test_a_short_jump_and_an_old_direction_change_first_show_up_together(self):
+        for shift in (0, 8):
+            other = 1 << (8 - shift)
+            def joint(pad):
+                return (pad << shift) | other
+
+            opts = defaults()
+            opts.pads = [joint(v) for v in (2, 3, 66, 67, 130, 131)]
+            opts.previous_pad = joint(130)
+            track = Track(None, SimpleNamespace(groups=[]), opts)
+            path = [131] * 12 + [67, 66, 67] + [131] * 24 + [130] * 73 + [131] * 4
+            track.pads = [joint(v) for v in path]
+            track.checkpoints[7] = (b"", b"")
+            desired = path[:14] + [3] + path[15:113] + [130] * 4
+            trials = list(turn_and_release(track, len(path)))
+            self.assertIn((14, [joint(v) for v in desired[14:]]), trials)
+            for i, pads in trials:
+                self.assertGreaterEqual(i, 7)
+                self.assertEqual(i + len(pads), len(path) + 1)
+                self.assertTrue(set(pads) <= track.allowed)
+            track.checkpoints.clear()
+            track.checkpoints[15] = (b"", b"")
+            self.assertEqual(list(turn_and_release(track, len(path))), [])
+
+    def test_invisible_retap_stays_within_the_same_hold_and_pad_alphabet(self):
+        opts = defaults()
+        held = 131 + (67 << 8)
+        opts.pads = [held, held ^ 1, held ^ 512]
+        opts.previous_pad = held
+        track = Track(None, SimpleNamespace(groups=[]), opts)
+        track.checkpoints[12] = (b"", b"")
+        track.pads = [held] * 13 + [held ^ 1] + [held] * 100
+        moves = list(retap(track, 114))
+        self.assertIn((56, [held ^ 1] + [held] * 58), moves)
+        self.assertIn((78, [held ^ 512] + [held] * 36), moves)
+        for i, pads in moves:
+            self.assertGreaterEqual(i, 18)
+            self.assertLessEqual(i, 106)
+            self.assertEqual(i + len(pads), 115)
+            self.assertTrue(set(pads) <= track.allowed)
+        track.pads = track.pads[:27]
+        self.assertEqual(list(retap(track, 27)), [])
+
+    def test_pause_after_an_old_reversal_prioritizes_the_earlier_direction_change(self):
+        opts = defaults()
+        opts.pads = [2, 3, 66, 67, 130, 131]
+        opts.previous_pad = 131
+        opts.jitter, opts.rescue = 2, 12
+        track = Track(None, SimpleNamespace(groups=[]), opts)
+        track.checkpoints[8] = (b"", b"")
+        track.pads = [131] * 50 + [67] * 27 + [3] + [67] * 2 + [66] + [67] * 4
+        self.assertTrue(interrupted_turn(track, 85))
+        target = [131] * 48 + [3] * 4 + [67] * 28 + [66] + [67] * 5
+        self.assertTrue(any(track.pads[:i] + values == target for i, values in track.action_edits(85)))
+        track.pads[77] = 67
+        self.assertFalse(interrupted_turn(track, 85))
+
     def test_long_hold_and_later_reversal_can_need_one_joint_change(self):
         class Machine:
             state = b""
@@ -669,6 +727,121 @@ class SentarVideoSync(unittest.TestCase):
         self.assertEqual(tracker.slips, 0)
         self.assertEqual(tracker.pads, [130] * 32 + [128] * 63)
 
+    def test_static_approach_uses_first_visible_change_to_place_an_old_retap(self):
+        class Machine:
+            state = b""
+
+            def save(self):
+                return self.state
+
+            def restore(self, state):
+                self.state = state
+
+            def play(self, pad):
+                step = len(self.state)
+                self.state += bytes([pad])
+                # The next transition occurs early without a second press.
+                first = self.state.find(bytes([130, 131]), 25, 42)
+                transition = 60 if first < 0 else first + 39
+                return bytes([step >= transition])
+
+        class Match:
+            groups = [[i] for i in range(82)]
+
+            def compare(self, i, image):
+                return self.measure(self.groups[i], image)
+
+            def measure(self, indices, image):
+                return 0 if all((i >= 68) == bool(image[0]) for i in indices) else None
+
+        opts = defaults()
+        opts.pads, opts.previous_pad = [130, 131], 131
+        opts.rewind, opts.rescue, opts.jitter, opts.lookahead = 64, 3, 12, 2
+        track = Track(Machine(), Match(), opts)
+        self.assertTrue(track.run())
+        self.assertEqual(track.slips, 0)
+        self.assertEqual(track.pads, [131] * 29 + [130] + [131] * 52)
+        costly, = track.stats["costliest"]
+        self.assertEqual(costly["video_frame"], 60)
+        self.assertEqual(costly["rewind"], 31)
+        self.assertTrue(costly["resolved"])
+        self.assertLess(costly["trials"], track.stats["trials"])
+
+    @staticmethod
+    def delayed_clock(shift):
+        class Machine:
+            state = b""
+
+            def restore(self, state):
+                self.state = state
+
+            def save(self):
+                return self.state
+
+            def play(self, pad):
+                self.state += bytes([pad])
+                return bytes([len(self.state) - 1, pad])
+
+        class Match:
+            groups = [[i] for i in range(32)]
+
+            def compare(self, step, image):
+                for index in self.groups[step]:
+                    if index == 5 and image[1] != 1:
+                        return None
+                    if index >= 20 and image[0] != index + shift:
+                        return None
+                return 0
+
+        opts = defaults()
+        opts.pads, opts.previous_pad = [0, 1], 0
+        opts.rewind, opts.rescue, opts.jitter, opts.lookahead = 32, 4, 2, 3
+        opts.skip = 150
+        track = Track(Machine(), Match(), opts)
+        track.checkpoints[0] = (b"", b"")
+        # A real repeat and skip already accepted *after* the missing edit.
+        Edit([12], []).apply(track, 12, 3)
+        Edit([], [[], [13]]).apply(track, 12, 3)
+        for pad in [0] * 5 + [1] * 15:
+            track.accept(pad, track.draw(pad))
+        return track
+
+    def test_delayed_clock_correction_rebases_both_later_edits(self):
+        for shift in (-1, 1):
+            track = self.delayed_clock(shift)
+            self.assertTrue(late_clock.revisit(track, 20))
+            self.assertEqual(track.n, 32 + shift)
+            self.assertEqual(len(track.pads), 21 + shift)
+            self.assertEqual(list(itertools.chain(*track.matcher.groups)), list(range(32)))
+            self.assertEqual(track.slips, 3)
+            self.assertEqual(track.drift_steps, shift)
+            edits = track.stats["clock_edits"]
+            self.assertEqual([e["video_frame"] for e in edits], [155, 162, 163])
+            self.assertEqual([e["step"] for e in edits], [5 + shift, 11 + shift, 13 + shift])
+            self.assertEqual([e["drift"] for e in edits], [shift, shift - 1, shift])
+            self.assertEqual([e["shift"] for e in edits], [shift, -1, 1])
+            self.assertEqual([e["preview_matches"] for e in edits], [4, 3, 3])
+            self.assertEqual(track.stats["retimed_windows"], 1)
+            track.machine.restore(b"")
+            for step, pad in enumerate(track.pads):
+                self.assertIsNotNone(track.try_step(step, pad))
+
+    def test_hidden_retiming_preserves_original_on_failure_and_obeys_intermediate_bounds(self):
+        for budget in (21, 10000):
+            track = self.delayed_clock(-1)
+            track.options.jitter = 1
+            self.assertFalse(late_clock.in_bounds(track, 5, -1))
+            self.assertTrue(late_clock.in_bounds(track, 5, 1))
+            track.options.max_trials = budget
+            expected = [g.copy() for g in track.matcher.groups]
+            edits = [e.copy() for e in track.stats["clock_edits"]]
+            self.assertFalse(late_clock.revisit(track, 20))
+            self.assertEqual(track.matcher.groups, expected)
+            self.assertEqual(track.stats["clock_edits"], edits)
+            self.assertEqual((track.slips, track.drift_steps, track.n), (2, 0, 32))
+            self.assertEqual(track.pads, [0] * 5 + [1] * 15)
+            self.assertEqual(track.failure, "trial_limit" if budget == 21 else None)
+
     def test_revisit_a_pair_of_edges_at_the_first_clock_error(self):
         opts = defaults()
         opts.pads, opts.previous_pad = [2, 66, 130, 162], 130
@@ -846,6 +1019,41 @@ class SentarVideoSync(unittest.TestCase):
         self.assertEqual(len(choices), 256)
         self.assertIn(0x0f01, choices)
         self.assertEqual({value & 0x0f0f for value in choices}, {0x0f01})
+
+    def test_change_of_axis_can_require_a_new_approach_and_an_independent_down_press(self):
+        class Machine:
+            def restore(self, state):
+                self.state = state
+
+            def save(self):
+                return self.state
+
+            def play(self, pad):
+                step, approach, enter = self.state
+                if step == 5:
+                    approach = pad == (67 << 8) + 3
+                if step == 21:
+                    enter = pad == (34 << 8) + 3
+                self.state = bytes([step + 1, approach, enter])
+                return self.state
+
+        opts = defaults()
+        opts.previous_pad = 3
+        opts.pads = [(v << 8) + 3 for v in (2, 3, 66, 67, 130, 131, 162, 34)]
+        opts.jitter, opts.lookahead = 2, 3
+        matcher = SimpleNamespace(groups=[[i] for i in range(24)],
+                                  compare=lambda i, img: 0 if i < 23 or all(img[1:]) else None)
+        track = Track(Machine(), matcher, opts)
+        path = [131] * 9 + [130, 131] + [130] * 9 + [162] * 3
+        track.pads = [(v << 8) + 3 for v in path]
+        track.checkpoints[5] = (bytes([5, 0, 0]), b"")
+        self.assertIsNone(crossing(track, 0, 23, 24, 0))
+        start, pads = crossing(track, 0, 23, 24, 8)
+        self.assertEqual((start, pads[0], pads[16]), (5, (67 << 8) + 3, (34 << 8) + 3))
+        self.assertTrue(set(pads) <= track.allowed)
+        for i, pad in enumerate(pads, start):
+            self.assertEqual(pad & 0x0fff, ((path[min(i, len(path)-1)] & 3) << 8) + 3)
+        self.assertEqual(track.stats["crossings"], 1)
 
     def test_mapping_checks_file_region_and_streams_only_the_row_numbers(self):
         from tools.sentar.mapping import groups, prepare

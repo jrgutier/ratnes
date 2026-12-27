@@ -142,6 +142,23 @@ def simplified(track, end):
                 yield from revisions(track, path, base, axis, first)
 
 
+def interrupted_turn(track, end):
+    """A one-row pause in a long direction hold may be compensating for an earlier turn."""
+    start = max(next(iter(track.checkpoints)), end - 95)
+    path = track.pads
+    for axis in AXES:
+        for i in range(end - 2, max(start + 8, end - 17), -1):
+            move = path[i - 1] & axis
+            if not move or move == axis or path[i] & axis or path[i + 1] & axis != move:
+                continue
+            j = i - 1
+            while j > start and path[j - 1] & axis == move:
+                j -= 1
+            if j > start and i - j >= 8 and path[j - 1] & axis == axis ^ move:
+                return True
+    return False
+
+
 def revisions(track, path, values, axis, first):
     from itertools import chain
     for directions in chain((values,), transitions(values, axis)):
@@ -267,6 +284,48 @@ def pulse_lengths(track, end, latest=None):
             if j < len(track.pads) and track.pads[j] != pressed:
                 break
         break
+
+
+def turn_and_release(track, end):
+    """An old turn can first show up during the release of a much later tap."""
+    from .rescue import nudge
+    releases = list(pulse_lengths(track, end))
+    if not releases:
+        return
+    path = track.pads
+    first = next(iter(track.checkpoints))
+    # Work from the most recent changes on each axis. Group every
+    # release with the same turn so Track can share the long replay.
+    for axis in AXES:
+        changes = 0
+        for pivot in range(min(releases[0][0], end - 8), first, -1):
+            if not (path[pivot - 1] ^ path[pivot]) & axis:
+                continue
+            for i in (pivot - 1, pivot):
+                for pad in nudge(path[i], axis, track.allowed):
+                    for j, tail in releases:
+                        if i < j:
+                            yield i, [pad, *path[i + 1:j], *tail]
+            changes += 1
+            if changes >= 4:
+                break
+
+
+def retap(track, end):
+    """A one-row release in a long hold can start another action out of view."""
+    first = max(next(iter(track.checkpoints)), end - 96)
+    held = track.held()
+    start = end
+    while start > first and track.pads[start - 1] == held:
+        start -= 1
+    if end - start < 16:
+        return
+    # The last eight rows are already covered by the quick tap trials.
+    for bit in (1, 256, 2, 512):
+        lifted = held & ~bit
+        if held != lifted and lifted in track.allowed:
+            for i in range(end - 8, start - 1, -1):
+                yield i, [lifted] + [held] * (end - i)
 
 
 def transient_release(track, end, latest):

@@ -682,6 +682,18 @@ class SentarVideo(unittest.TestCase):
         self.assertEqual(max(gallery.samples)[1], 32)
         self.assertEqual(gallery.samples[-1][1], 200)
 
+    def test_gallery_keeps_distinct_luma_rgb_and_late_scanline_peaks(self):
+        gallery = Gallery(240)
+        for i in range(240):
+            gallery.consider(i, b"test", dict(worst_tile_mae=50 if i == 120 else 1,
+                                              worst_luma_mae=45 if i == 121 else 1,
+                                              over_limit_lines=[9, 10] if i == 122 else [9],
+                                              shift=[0, 0]))
+        self.assertEqual(max(gallery.samples)[1], 120)
+        self.assertEqual(max(gallery.luma)[1], 121)
+        self.assertEqual(gallery.lines[1], 122)
+        self.assertEqual(len(gallery.marked), 12)
+
     def test_centered_crop_keeps_dark_in_game_borders(self):
         self.assertEqual(centered_crop((126, 32, 620, 448), 854, 480, 0), (106, 0, 640, 480))
         self.assertEqual(centered_crop((8, 16, 248, 224), 256, 240, 0), (0, 0, 256, 240))

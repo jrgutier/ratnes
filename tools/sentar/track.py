@@ -355,12 +355,12 @@ class Track(Backtrack):
                 j = after
         return target
 
-    def repair(self, end, proposals, verified=None):
+    def repair(self, end, proposals, verified=None, extra_preview=0):
         if verified is None:
             verified = len(self.pads)
         best = end
         chosen = None
-        target = min(self.n, end + self.options.lookahead + 1)
+        target = min(self.n, end + self.options.lookahead + extra_preview + 1)
         cache = []
         item = next(proposals, None)
         while item is not None:
@@ -432,6 +432,7 @@ class Track(Backtrack):
         self.stats["deepest"] = max(self.stats["deepest"], i + 1)
 
     def replace(self, start, choices):
+        self.replaced_from = start
         self.machine.restore(self.checkpoints[start][0])
         while len(self.pads) > start:
             self.checkpoints.popitem()
@@ -471,13 +472,16 @@ class Track(Backtrack):
         if self.options.rescue:
             from .rescue import drift, turns
             if self.options.jitter:
-                from .long_hold import after_tap, combined, pauses, simplified, two_edges
+                from .long_hold import after_tap, combined, interrupted_turn, pauses
+                from .long_hold import simplified, turn_and_release, two_edges
                 yield from turns(self, end)
                 yield from after_tap(self, end)
                 yield from two_edges(self, end)
+                yield from turn_and_release(self, end)
                 yield from combined(self, end)
                 yield from pauses(self, end)
-                yield from simplified(self, end)
+                if not interrupted_turn(self, end):
+                    yield from simplified(self, end)
             yield from drift(self, end)
 
     def methods(self, i):
@@ -487,6 +491,13 @@ class Track(Backtrack):
                 self.drift(i), self.alternatives(i), self.pairs(i), self.interruptions(i),
                 self.pauses(i), self.rolls(i, True),
                 self.proposals(i, True))
+
+    def action_edits(self, i):
+        from .long_hold import interrupted_turn, pulse_lengths, retap, simplified
+        yield from pulse_lengths(self, i)
+        yield from retap(self, i)
+        if interrupted_turn(self, i):
+            yield from simplified(self, i)
 
     def follow(self, i):
         """A resumed guess and the usual hold must start at the same checkpoint."""
@@ -522,8 +533,7 @@ class Track(Backtrack):
         if self.options.jitter and not self.failure:
             from .retime import change_across_gap, retry_burst, undo_gap
             if self.options.rescue:
-                from .long_hold import pulse_lengths
-                release = self.repair(i, pulse_lengths(self, i))
+                release = self.repair(i, self.action_edits(i))
                 if release is not None:
                     self.replace(*release)
                     return True
@@ -532,7 +542,10 @@ class Track(Backtrack):
             if change_across_gap(self, i, held):
                 return True
             if self.options.rescue and not self.failure:
+                from .late_clock import revisit
                 if retry_burst(self, i) or (not self.failure and undo_gap(self, i)):
+                    return True
+                if not self.failure and revisit(self, i):
                     return True
         for proposals in methods:
             if self.failure:
@@ -543,11 +556,28 @@ class Track(Backtrack):
                 return True
         return False
 
+    def tally(self, i, observed, cost, ok):
+        """Keep a short list of places where the search spent the most time."""
+        if cost < 100 or not observed:
+            return
+        first = i if self.replaced_from is None else self.replaced_from
+        entry = dict(video_frame=self.options.skip + observed[0], trials=cost,
+                     rewind=i - first, resolved=ok)
+        largest = self.stats.setdefault("costliest", [])
+        largest.append(entry)
+        largest.sort(key=lambda item: item["trials"], reverse=True)
+        del largest[10:]
+
     def run(self):
         self.checkpoints[0] = self.machine.save(), b""
         while len(self.pads) < self.n:
             i = len(self.pads)
-            if not self.follow(i):
+            before = self.stats["trials"]
+            observed = self.matcher.groups[i]
+            self.replaced_from = None
+            ok = self.follow(i)
+            self.tally(i, observed, self.stats["trials"] - before, ok)
+            if not ok:
                 self.stop(self.failure or "tracking_lost", i)
                 return self.frontier() if i and self.options.keep_prefix else []
             if len(self.pads) <= i:

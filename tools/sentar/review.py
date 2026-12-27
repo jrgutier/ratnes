@@ -48,6 +48,8 @@ def highlights(report, options, solution, groups):
     if selected and selected[-1] >= total:
         selected = []
     selected.extend(event["video_frame"] - options.skip for event in report["search"].get("clock_edits", ())[:12])
+    selected.extend(event["video_frame"] - options.skip for event in report["search"].get("costliest", ())
+                    if event["resolved"])
     directions = report.get("direction_audit", {})
     rows = [e["movie_frame"] for e in directions.get("edits", ())]
     rows.extend(report["start_frame"] + i for i, (previous, pad) in
@@ -74,6 +76,8 @@ class Gallery:
     def __init__(self, total, marks=()):
         self.total = total
         self.samples = [None] * min(total, 16)
+        self.luma = [None] * len(self.samples)
+        self.lines = None
         self.marked = {j: None for i in marks for j in (i - 1, i) if 0 <= j < total}
         self.line_samples = 0
 
@@ -83,6 +87,12 @@ class Gallery:
         current = self.samples[slot]
         if current is None or peak > current[0]:
             self.samples[slot] = peak, index, video, metrics["shift"]
+        luma = metrics.get("worst_luma_mae")
+        if luma is not None and (self.luma[slot] is None or luma > self.luma[slot][0]):
+            self.luma[slot] = luma, index, video, metrics["shift"]
+        lines = len(metrics.get("over_limit_lines", ()))
+        if lines and (self.lines is None or lines > self.lines[0]):
+            self.lines = lines, index, video, metrics["shift"]
         if self.line_samples < 12 and metrics.get("over_limit_lines"):
             self.line_samples += 1
             self.marked[index] = peak, index, video, metrics["shift"]
@@ -92,6 +102,9 @@ class Gallery:
     def encode(self, matcher, capture):
         data = []
         selected = {p[1]: p for p in self.samples}
+        selected.update((p[1], p) for p in self.luma if p is not None)
+        if self.lines:
+            selected[self.lines[1]] = self.lines
         selected.update(self.marked)
         for _, index, video, shift in sorted(selected.values(), key=lambda p: p[1]):
             images = panels(matcher.view, capture.picture(index), matcher.renderer.rgb(video), shift)
@@ -133,6 +146,8 @@ def page(report, gallery):
         model["overlap"] = {key: report["search"][key] for key in ("resumed", "revised")}
     if report["search"].get("clock_edits"):
         model["clock_edits"] = report["search"]["clock_edits"]
+    if report["search"].get("costliest"):
+        model["costliest"] = report["search"]["costliest"]
     if "mapping" in report:
         model["mapping"] = report["mapping"]
     if "menu_fit" in report:

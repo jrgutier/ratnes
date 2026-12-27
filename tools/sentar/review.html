@@ -6,6 +6,7 @@
 <style>
 :root{--paper:#f6f5ef;--ink:#192629;--muted:#566261;--line:#c8ceca;--accent:#00695e;--gold:#dc7734}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{background:var(--paper);color:var(--ink);font:15px/1.45 system-ui,sans-serif;margin:0}
 main{width:min(1120px,94%);margin:26px auto}
 header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
@@ -29,7 +30,9 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 nav{margin:20px 0 12px;border-top:1px solid var(--line);padding-top:17px}
 button:hover{border-color:var(--accent)}
 button:disabled{opacity:.4;cursor:default}
-#controls{display:flex;align-items:center;gap:10px}
+#controls,#compare-tools{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+#compare-tools{margin:10px 0;color:var(--muted);font-size:14px}
+#compare-tools select{max-width:100%;background:var(--paper);color:var(--ink);padding:5px;font:inherit}
 #panels,#rejected-panels{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
 #rejected{border-left:4px solid var(--gold);padding:10px 14px;margin:16px 0;background:#f9ebde}
 #rejected summary{font-weight:650;cursor:pointer}
@@ -98,7 +101,7 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
   <dl>
     <div><dt>Exact pictures</dt><dd id="exact"></dd></div>
     <div><dt>Mean RGB error</dt><dd id="mean"></dd></div>
-    <div><dt>Worst RGB tile error</dt><dd id="worst"></dd></div>
+    <div><dt id="tile-label">Worst RGB tile error</dt><dd id="worst"></dd></div>
     <div><dt>Rows with alternatives</dt><dd id="ambiguous"></dd></div>
   </dl>
   <p id="clock" hidden></p>
@@ -116,6 +119,15 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
     <p id="bracket"></p>
   </section>
   <div class="row"><h2>Local error over time</h2><span id="sampling"></span></div>
+  <div id="compare-tools" hidden>
+    <select id="units" aria-label="Tile error in the chart and outlines" hidden>
+      <option value="luma">Luma tiles</option><option value="rgb">RGB tiles</option>
+    </select>
+    <button id="lines" hidden>Most affected scanlines</button>
+    <select id="repairs" aria-label="Inspect costly searches" hidden>
+      <option value="">Inspect a repair</option>
+    </select>
+  </div>
   <div id="timeline" role="group" aria-label="Select an interval"></div>
   <div class="row"><small id="start"></small><small id="end"></small></div>
   <nav aria-label="Sample navigation">
@@ -191,7 +203,7 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
   <button id="forced" hidden></button>
   <footer>
     <p id="scope"></p>
-    <p>Brighter pixels indicate larger channel differences. Gray areas were excluded. The outline marks the worst RGB 8×8 tile.
+    <p>Brighter pixels indicate larger channel differences. Gray areas were excluded. The outline marks the worst 8×8 tile in the selected units.
     RGB and luma errors use 8-bit levels. A visual match alone cannot establish how a run was made.</p>
     <p>Movie SHA-256 &nbsp; <code id="hash"></code></p>
   </footer>
@@ -205,7 +217,14 @@ const {samples, summary} = data;
 const el = id => document.getElementById(id);
 const write = (id, value) => { el(id).textContent = value; };
 const fmt = x => x.toFixed(2);
-const peak = samples.findIndex(s => s.picture.video_frame === summary.worst_video_frame);
+const haveLuma = summary.worst_luma_mae !== undefined;
+const units = el("units");
+units.hidden = !haveLuma;
+units.value = haveLuma ? "luma" : "rgb";
+const useLuma = () => units.value === "luma";
+const error = p => useLuma() ? p.worst_luma_mae : p.worst_tile_mae;
+const sampleAt = frame => samples.findIndex(s => s.picture.video_frame === frame);
+const peakIndex = () => sampleAt(useLuma() ? summary.worst_luma_frame : summary.worst_video_frame);
 const unchecked = ["candidate", "first_match", "display"].includes(data.history_scope);
 write("mode", data.region.toUpperCase() + "  /  " +
   (data.mode === "candidate" ? "Candidate replay" : data.mode + " search") +
@@ -214,7 +233,6 @@ write("mode", data.region.toUpperCase() + "  /  " +
   (data.tile_limit !== undefined ? "  /  tile MAE ≤ " + data.tile_limit : "") +
   (data.requested ? "  /  prefix only, " + data.requested + " pictures requested" : ""));
 write("mean", fmt(summary.mean_mae));
-write("worst", fmt(summary.worst_tile_mae));
 write("exact", summary.exact_pictures + " / " + data.picture_count);
 write("ambiguous", unchecked ? (data.directions || data.edges ? "Targeted checks" : "Unchecked") :
   summary.ambiguous_inputs + " / " + data.input_count);
@@ -263,9 +281,8 @@ if (data.mapping) {
   const count = data.mapping.report_sha256.length;
   notes.push("Timing from " + count + (count === 1 ? " previous extraction." : " previous extractions.") + check);
 }
-if (summary.worst_luma_mae !== undefined) {
-  notes.push("Worst 8×8 luma error " + fmt(summary.worst_luma_mae) + " at picture " +
-    summary.worst_luma_frame + ". The chart and outlined tiles show RGB differences.");
+if (haveLuma) {
+  notes.push("Use the tile selector to compare brightness and RGB errors. The difference image always shows channel differences.");
 }
 if (data.clock_audit) {
   const c = data.clock_audit;
@@ -294,9 +311,10 @@ if (data.menu_fit) {
 }
 if (summary.line_check) {
   const l = summary.line_check;
-  notes.push(l.affected + " pictures have pixels over the " + data.metric.toUpperCase() +
-    " error limit of " + l.limit + ". " + l.violations + " exceed the allowance of " +
-    l.allowed + " scanlines per picture. The tile measurements include all visible lines.");
+  notes.push("Pictures with pixels over the " + data.metric.toUpperCase() +
+    " error limit of " + l.limit + " · " + l.affected + ". Maximum allowed scanlines per picture · " +
+    l.allowed + ". Pictures exceeding that allowance · " + l.violations +
+    ". The tile measurements include all visible lines.");
 }
 if (data.counter_start) {
   const s = data.counter_start;
@@ -378,7 +396,7 @@ const first = data.inputs[0].frame;
 const last = first + data.input_count - 1;
 const narrow = matchMedia("(max-width:740px)");
 const paired = data.inputs[0].pad.includes("/");
-let current = peak, selected = first, left = -1, right = -1;
+let current = peakIndex(), selected = first, left = -1, right = -1;
 if (data.directions) {
   el("directions").hidden = false;
   const d = data.directions;
@@ -495,11 +513,12 @@ function choose(i) {
   [...el("timeline").children].forEach((b,k) => b.setAttribute("aria-pressed", String(k === i)));
   for (const b of el("marks").children) b.setAttribute("aria-pressed", String(Number(b.value) === i));
   document.querySelectorAll("#panels img").forEach((img,k) => { img.src = images[k]; });
+  const xy = useLuma() ? p.worst_luma_xy : p.worst_tile_xy;
   document.querySelectorAll(".tile").forEach(tile => {
-    tile.hidden = !p.worst_tile_xy;
-    if (p.worst_tile_xy) {
-      tile.style.left = (100 * p.worst_tile_xy[0] / 256) + "%";
-      tile.style.top = (100 * p.worst_tile_xy[1] / 240) + "%";
+    tile.hidden = !xy;
+    if (xy) {
+      tile.style.left = (100 * xy[0] / 256) + "%";
+      tile.style.top = (100 * xy[1] / 240) + "%";
     }
   });
   write("stats", "Mean RGB error " + fmt(p.mae) + "   ·   Worst RGB tile " + fmt(p.worst_tile_mae) +
@@ -559,19 +578,47 @@ function showEffects(flips) {
     el("impact").append(tr);
   });
 }
-samples.forEach(({picture:p},i) => {
-  const button = document.createElement("button");
-  button.title = "Video frame " + p.video_frame + " · error " + fmt(p.worst_tile_mae);
-  button.setAttribute("aria-label", button.title);
-  const bar = document.createElement("i");
-  bar.style.height = Math.max(5, 100 * p.worst_tile_mae / (summary.worst_tile_mae || 1)) + "%";
-  button.append(bar);
-  button.onclick = () => choose(i);
-  el("timeline").append(button);
-});
+function chart() {
+  const worst = useLuma() ? summary.worst_luma_mae : summary.worst_tile_mae;
+  write("tile-label", "Worst " + (useLuma() ? "luma" : "RGB") + " tile error");
+  write("worst", fmt(worst));
+  el("timeline").replaceChildren();
+  samples.forEach(({picture:p},i) => {
+    const button = document.createElement("button");
+    button.title = "Video frame " + p.video_frame + " · error " + fmt(error(p));
+    button.setAttribute("aria-label", button.title);
+    const bar = document.createElement("i");
+    bar.style.height = Math.max(5, 100 * error(p) / (worst || 1)) + "%";
+    button.append(bar);
+    button.onclick = () => choose(i);
+    el("timeline").append(button);
+  });
+}
+chart();
+units.onchange = () => { chart(); choose(current); };
+if (summary.line_check?.maximum) {
+  el("lines").hidden = false;
+  el("lines").onclick = () => choose(samples.findIndex(s =>
+    s.picture.over_limit_lines.length === summary.line_check.maximum));
+}
+const repairs = el("repairs");
+for (const event of data.costliest || []) {
+  const index = sampleAt(event.video_frame);
+  if (event.resolved && index >= 0) {
+    const label = "Picture " + event.video_frame + " · " + event.trials.toLocaleString() +
+      " trials · rewound " + event.rewind + (event.rewind === 1 ? " row" : " rows");
+    repairs.add(new Option(label, index));
+  }
+}
+repairs.hidden = repairs.length < 2;
+repairs.onchange = () => {
+  if (repairs.value) choose(Number(repairs.value));
+  repairs.selectedIndex = 0;
+};
+el("compare-tools").hidden = units.hidden && el("lines").hidden && repairs.hidden;
 el("prev").onclick = () => choose(current - 1);
 el("next").onclick = () => choose(current + 1);
-el("peak").onclick = () => choose(peak);
+el("peak").onclick = () => choose(peakIndex());
 function ranges(rows) {
   const out = [];
   for (let i=0; i < rows.length; i++) {
@@ -664,6 +711,6 @@ const revision = data.inputs.find(r => r.previous_pad && r.previous_pad !== r.pa
 const focus = data.directions?.edits?.[0]?.movie_frame ?? data.directions?.source_rows[0] ??
   forced[0] ?? revision?.frame;
 const primary = samples.findIndex(s => s.picture.movie_frame === focus);
-choose(primary >= 0 && summary.worst_tile_mae === 0 ? primary : peak);
+choose(primary >= 0 && summary.worst_tile_mae === 0 ? primary : peakIndex());
 </script>
 </html>

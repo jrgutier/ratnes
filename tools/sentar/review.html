@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sentar · Replay review</title>
+<style>
+:root{--paper:#f6f5ef;--ink:#192629;--muted:#566261;--line:#c8ceca;--accent:#00695e;--gold:#dc7734}
+*{box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);font:15px/1.45 system-ui,sans-serif;margin:0}
+main{width:min(1120px,94%);margin:26px auto}
+header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{padding-bottom:12px;border-bottom:2px solid}
+h1,h2,p,figure,dl{margin:0;min-width:0}
+h1{font-size:30px;letter-spacing:-.05em}
+h1 span{display:inline-block;margin-left:12px;font:500 18px system-ui;letter-spacing:-.02em;color:var(--muted)}
+h1 svg{margin-right:9px;fill:var(--accent)}
+h2{font-size:19px;letter-spacing:-.02em}
+small,dt,figcaption,#mode{font:600 12px/1.4 system-ui;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+code,kbd,dd{font-family:ui-monospace,Menlo,monospace}
+dl{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:22px 0}
+dd{font-size:clamp(20px,2.1vw,30px);font-weight:600;letter-spacing:-.04em;margin:2px 0}
+#timeline{display:flex;gap:3px;align-items:end;height:64px;margin:5px 0 7px}
+button{cursor:pointer;color:var(--ink);font:inherit;background:none;border:1px solid var(--line);border-radius:5px;padding:5px 12px}
+button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+#timeline button{height:100%;padding:0;flex:1;border:0;background:#e4e7df;display:flex;align-items:end;border-radius:0}
+#timeline i{width:100%;background:#7d9291}
+#timeline [aria-pressed=true] i{background:var(--accent)}
+#timeline button:hover i{background:var(--gold)}
+nav{margin:20px 0 12px;border-top:1px solid var(--line);padding-top:17px}
+button:hover{border-color:var(--accent)}
+button:disabled{opacity:.4;cursor:default}
+#controls{display:flex;align-items:center;gap:10px}
+#panels{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+figcaption{margin-bottom:6px}
+.screen{position:relative;background:#192022}
+img{display:block;width:100%;image-rendering:pixelated;aspect-ratio:256 / 240}
+.tile{position:absolute;width:3.125%;height:3.33333%;outline:2px solid #48ffdf;box-shadow:0 0 0 3px #111}
+#stats{margin:10px 0 18px;color:var(--muted);font-size:14px}
+#selected{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+kbd{display:block;font-size:13px;line-height:24px;border:1px solid var(--line);padding:0 7px;color:var(--muted);border-radius:4px}
+kbd.on{border-color:var(--accent);background:var(--accent);color:white;font-weight:700}
+#alternatives{overflow-wrap:anywhere;line-height:1.8}
+footer{border-top:1px solid var(--line);margin-top:20px;padding:16px 0;color:var(--muted);font-size:13px}
+footer code{overflow-wrap:anywhere}
+footer p+p{margin-top:7px}
+@media(max-width:740px){dl{grid-template-columns:repeat(2,1fr)}#panels{gap:8px}
+figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{font-size:16px}}
+@media(max-width:520px){#panels{grid-template-columns:1fr 1fr}figure:last-child{grid-column:span 2;width:70%;margin:auto}}
+</style>
+<main>
+  <header>
+    <h1><svg width="29" height="22" viewBox="0 0 29 22" aria-hidden="true"><path d="M0 11 13 1v20zM14 11 27 1v20z"/></svg>sentar<span>Replay review</span></h1>
+    <div id="mode"></div>
+  </header>
+  <dl>
+    <div><dt>Exact pictures</dt><dd id="exact"></dd></div>
+    <div><dt>Mean RGB error</dt><dd id="mean"></dd></div>
+    <div><dt>Worst tile error</dt><dd id="worst"></dd></div>
+    <div><dt>Rows with alternatives</dt><dd id="ambiguous"></dd></div>
+  </dl>
+  <div class="row"><h2>Local error over time</h2><span id="sampling"></span></div>
+  <div id="timeline" role="group" aria-label="Select an interval"></div>
+  <div class="row"><small id="start"></small><small id="end"></small></div>
+  <nav aria-label="Sample navigation">
+    <h2 id="position" aria-live="polite"></h2>
+    <div id="controls">
+      <button id="prev" aria-label="Previous sample">←</button>
+      <code id="index"></code>
+      <button id="next" aria-label="Next sample">→</button>
+      <button id="peak">Largest error</button>
+    </div>
+  </nav>
+  <div id="panels">
+    <figure><figcaption>Recording</figcaption><div class="screen"><img alt="Aligned capture"><i class="tile"></i></div></figure>
+    <figure><figcaption>Replay</figcaption><div class="screen"><img alt="Replayed frame"><i class="tile"></i></div></figure>
+    <figure><figcaption>Difference</figcaption><div class="screen"><img alt="Absolute difference heat map"><i class="tile"></i></div></figure>
+  </div>
+  <p id="stats"></p>
+  <h2>Candidate input</h2>
+  <div id="selected"></div>
+  <div id="alternatives"></div>
+  <footer>
+    <p id="scope"></p>
+    <p>Brighter pixels indicate larger channel differences. Gray areas were excluded. The outline marks the worst 8×8 tile.
+    All errors are in 8-bit RGB levels. A visual match alone cannot establish how a run was made.</p>
+    <p>Movie SHA-256 &nbsp; <code id="hash"></code></p>
+  </footer>
+  <noscript>Enable JavaScript to inspect the embedded comparison pictures.</noscript>
+</main>
+<script id="model" type="application/json">__MODEL__</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById("model").textContent);
+const {samples, summary} = data;
+const el = id => document.getElementById(id);
+const write = (id, value) => { el(id).textContent = value; };
+const fmt = x => x.toFixed(2);
+const peak = samples.findIndex(s => s.picture.video_frame === summary.worst_video_frame);
+write("mode", data.region.toUpperCase() + "  /  " + data.mode + " search");
+write("mean", fmt(summary.mean_mae));
+write("worst", fmt(summary.worst_tile_mae));
+write("exact", summary.exact_pictures + " / " + data.picture_count);
+write("ambiguous", summary.ambiguous_inputs + " / " + data.input_count);
+write("sampling", samples.length === data.picture_count ? "One bar per picture" :
+  "Worst 8×8 error in each of " + samples.length + " intervals");
+write("start", "Video frame " + data.first);
+write("end", "Video frame " + (data.first + data.picture_count - 1));
+write("hash", data.movie_sha256);
+write("scope", {
+  all_matches:"Alternatives come from all matching histories within the specified bounds.",
+  retained_ties:"Alternatives come from tied branches retained by the beam. Other inputs may also fit.",
+  single_edits:"Each alternative preserves every replay picture when changed alone. Combined edits can differ."
+}[data.history_scope]);
+let current = peak;
+function choose(i) {
+  if (i < 0 || i >= samples.length) return;
+  current = i;
+  const {picture:p, row, images} = samples[i];
+  write("position", "Video frame " + p.video_frame + "   /   Movie row " + p.movie_frame);
+  write("index", (i + 1) + " / " + samples.length);
+  el("prev").disabled = i === 0;
+  el("next").disabled = i + 1 === samples.length;
+  [...el("timeline").children].forEach((b,k) => b.setAttribute("aria-pressed", String(k === i)));
+  document.querySelectorAll("img").forEach((img,k) => { img.src = images[k]; });
+  document.querySelectorAll(".tile").forEach(tile => {
+    tile.hidden = !p.worst_tile_xy;
+    if (p.worst_tile_xy) {
+      tile.style.left = (100 * p.worst_tile_xy[0] / 256) + "%";
+      tile.style.top = (100 * p.worst_tile_xy[1] / 240) + "%";
+    }
+  });
+  write("stats", "Mean error " + fmt(p.mae) + "   ·   Worst tile " + fmt(p.worst_tile_mae) +
+    "   ·   Pixels differing " + p.different_pixels.toLocaleString() + "   ·   Shift (" + p.shift.join(", ") + ")");
+  el("selected").replaceChildren();
+  ["Right","Left","Down","Up","Start","Select","B","A"].forEach((label,k) => {
+    const key = document.createElement("kbd");
+    key.textContent = label;
+    if (row.pad[k] !== ".") key.className = "on";
+    el("selected").append(key);
+  });
+  const others = row.possible.filter(pad => pad !== row.pad).map(pad => pad.replaceAll(".","") || "Idle");
+  write("alternatives", others.length ? "Other choices · " + others.join(", ") : "No alternative found for this row.");
+}
+samples.forEach(({picture:p},i) => {
+  const button = document.createElement("button");
+  button.title = "Video frame " + p.video_frame + " · error " + fmt(p.worst_tile_mae);
+  button.setAttribute("aria-label", button.title);
+  const bar = document.createElement("i");
+  bar.style.height = Math.max(5, 100 * p.worst_tile_mae / (summary.worst_tile_mae || 1)) + "%";
+  button.append(bar);
+  button.onclick = () => choose(i);
+  el("timeline").append(button);
+});
+el("prev").onclick = () => choose(current - 1);
+el("next").onclick = () => choose(current + 1);
+el("peak").onclick = () => choose(peak);
+document.addEventListener("keydown", e => {
+  if (e.key === "ArrowLeft") choose(current - 1);
+  if (e.key === "ArrowRight") choose(current + 1);
+});
+choose(peak);
+</script>
+</html>

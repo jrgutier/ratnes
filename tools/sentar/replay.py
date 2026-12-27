@@ -12,12 +12,13 @@ from .capture import digest
 from .emulator import Machine, advance, append_inputs, record_prefix
 from .search import Search, Solution, extend, find_start
 from .refine import Sweep
+from .review import Gallery
 from .vision import Matcher, Renderer
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def replay(command, options, movie, capture, matcher, winner, start):
+def replay(command, options, movie, capture, matcher, winner, start, gallery):
     pictures = []
     chain = b""
     position = -1
@@ -37,6 +38,8 @@ def replay(command, options, movie, capture, matcher, winner, start):
             for index in matcher.groups[step]:
                 score, metrics = matcher.inspect(index, video)
                 loss += score
+                if gallery:
+                    gallery.consider(index, video, metrics)
                 seconds = capture.index[index][0]
                 pictures.append(dict(video_frame=index + options.skip, movie_frame=position + start,
                                      seconds=None if seconds < 0 else seconds, **metrics))
@@ -55,11 +58,11 @@ def summary(pictures, inputs):
                 missing_pictures=len(inputs) - observed, repeated_pictures=len(pictures) - observed)
 
 
-def finish(report, command, options, movie, capture, matcher, winner):
+def finish(report, command, options, movie, capture, matcher, winner, gallery):
     pads, possible, ways = winner.pads, winner.possible, winner.histories
     start = report["start_frame"]
     append_inputs(movie, report["start_offset"]["idle"], pads)
-    pictures = replay(command, options, movie, capture, matcher, winner, start)
+    pictures = replay(command, options, movie, capture, matcher, winner, start, gallery)
     inputs = [dict(frame=start + i, pad=format_pad_str(pad),
                    possible=[format_pad_str(p) for p in sorted(possible[i])])
               for i, pad in enumerate(pads)]
@@ -114,8 +117,9 @@ def solve(capture, options):
         if not frontier:
             search.stats["movie_frame"] = report["start_frame"] + search.stats["stopped_at_step"]
             report["status"] = search.failure
-            return report, None
-        text = finish(report, command, options, movie, capture, matcher, winner)
+            return report, None, None
+        gallery = Gallery(len(capture.index)) if options.review else None
+        text = finish(report, command, options, movie, capture, matcher, winner, gallery)
         if hashlib.sha256(text.encode()).hexdigest() != report["movie_sha256"]:
             raise ValueError("movie changed during verification")
-        return report, text
+        return report, text, gallery.encode(matcher, capture) if gallery else None

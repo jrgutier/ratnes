@@ -1,0 +1,76 @@
+"""A bounded set of frame comparisons for an offline human review."""
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+import struct
+import zlib
+
+from .capture import WIDTH, HEIGHT, RGB_SIZE
+
+
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+
+def png(rgb):
+    """Fixed-size, unfiltered RGB8 PNG for embedding. No imaging library required."""
+    header = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
+    stride = WIDTH * 3
+    rows = b"".join(b"\0" + rgb[i:i + stride] for i in range(0, RGB_SIZE, stride))
+    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+
+
+def panels(view, captured, rendered, shift):
+    actual = bytearray(rendered)
+    observed = bytearray(captured)
+    heat = bytearray(RGB_SIZE)
+    offset = (shift[0] + WIDTH * shift[1]) * 3
+    for pixel, visible in enumerate(view.mask):
+        i = pixel * 3
+        if not visible:
+            observed[i:i + 3] = actual[i:i + 3] = heat[i:i + 3] = b"\x35\x3b\x45"
+            continue
+        start = i + offset
+        observed[i:i + 3] = captured[start:start + 3]
+        diff = max(abs(actual[j] - observed[j]) for j in range(i, i + 3))
+        heat[i:i + 3] = bytes((min(255, diff * 4), min(255, diff * 2), diff // 2))
+    return [png(rgb) for rgb in (observed, actual, heat)]
+
+
+class Gallery:
+    """Retain the worst local residual in each of up to sixteen consecutive intervals."""
+
+    def __init__(self, total):
+        self.total = total
+        self.samples = [None] * min(total, 16)
+
+    def consider(self, index, video, metrics):
+        slot = index * len(self.samples) // self.total
+        peak = metrics["worst_tile_mae"]
+        current = self.samples[slot]
+        if current is None or peak > current[0]:
+            self.samples[slot] = peak, index, video, metrics["shift"]
+
+    def encode(self, matcher, capture):
+        data = []
+        for _, index, video, shift in self.samples:
+            images = panels(matcher.view, capture.picture(index), matcher.renderer.rgb(video), shift)
+            data.append((index, images))
+        return data
+
+
+def page(report, gallery):
+    samples = []
+    for index, images in gallery:
+        picture = report["pictures"][index]
+        row = report["inputs"][picture["movie_frame"] - report["start_frame"]]
+        samples.append(dict(picture=picture, row=row, images=images))
+    fields = ("summary", "picture_count", "mode", "region", "history_scope", "movie_sha256")
+    model = {key: report[key] for key in fields}
+    model.update(samples=samples, first=report["pictures"][0]["video_frame"], input_count=len(report["inputs"]))
+    template = Path(__file__).with_name("review.html").read_text(encoding="utf-8")
+    return template.replace("__MODEL__", json.dumps(model, allow_nan=False).replace("<", "\\u003c"))

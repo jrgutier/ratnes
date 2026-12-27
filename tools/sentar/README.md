@@ -12,8 +12,8 @@ A mismatch can come from timing, an unmodelled button combination, a different R
 power-on state, palette, camera or a search that discarded the right branch.
 **Never use a match or a mismatch alone to accuse a player.**
 
-[Experiments and reproduction commands](experiments.md) include a 270-frame
-recovery from power-on, a simulated off-axis recording and an exhaustive test
+[Experiments and reproduction commands](experiments.md) include 270-frame
+recoveries from ratnes and Mesen, a simulated off-axis recording and an exhaustive test
 of whether a specific pair of pictures requires opposing directions.
 
 ## Start with a short clip
@@ -23,7 +23,7 @@ are needed. Use a local Linux ratnes executable via `--ratnes PATH`, `$RATNES` o
 the normal build directory. Use a checked executable for untrusted inputs.
 
 ```sh
-python3 tools/sentar game.nes capture.mp4 --frames 120 -o guess.rnm
+python3 tools/sentar game.nes capture.mp4 --frames 120 -o guess.rnm --review guess.html
 python3 tools/video export game.nes -m guess.rnm -o replay.mp4
 ```
 
@@ -38,7 +38,7 @@ tools/builder.sh dev
 python3 tools/sentar --builder /games/game.nes capture.mp4 --frames 120 -o guess.rnm
 ```
 
-Both files must be new. `--report PATH` moves the JSON. All indices are zero-based.
+All output files must be new. `--report PATH` moves the JSON. All indices are zero-based.
 The movie includes the known opening. Inferred rows start at `start_frame` in the report.
 Run `python3 tools/sentar --help` for all arguments.
 
@@ -149,6 +149,15 @@ exponentially. Exceeding `--max-states` stops the run as inconclusive. This is a
 finite search in Python, outside the formal proofs of the emulator.
 
 ## Read the report
+
+Add `--review guess.html` for a self-contained, offline visual comparison.
+Use the arrow keys or click the error bars. Each bar represents the highest
+8×8 tile error in one interval, up to 16 intervals over the clip. The display
+opens at the largest error and shows the registered recording, verified replay
+and amplified channel differences. Excluded pixels are gray. The illustrated
+pad is the input on that movie row, which may affect a later picture. The HTML
+contains screen images. The JSON contains measurements for **every** picture
+and no images.
 
 - Exit 0 and `status: replayed` mean a new ratnes process replayed the movie and
   matched the search's chain of raw frame hashes, final saved bytes and picture

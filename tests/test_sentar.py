@@ -1,9 +1,9 @@
 """Recover held-out pad sequences from images, with no commercial ROMs or input movies."""
 from __future__ import annotations
 
+import base64
 import io
 import json
-import os
 from pathlib import Path
 import random
 import shutil
@@ -20,6 +20,7 @@ from harness import RATNES, ines
 from test_pipe import solid_color_rom, wait_vbl, write_ppu_byte
 from tools.sentar.capture import Capture, RGB_SIZE, decode
 from tools.sentar.cli import arguments, pads
+from tools.sentar.review import Gallery
 from tools.sentar.vision import View, Observation, Renderer, packed, _HIGH
 from tools.video.movie_util import format_pad_str
 from tools.video.pipe_client import PipeSession, pixels_to_rgb24
@@ -101,6 +102,23 @@ class SentarReplay(unittest.TestCase):
             for picture in pictures:
                 self.assertEqual(pixels_to_rgb24(pipe.step_movie()[0], pipe.lut), picture)
             self.assertIsNone(pipe.step_movie())
+
+    def test_review_contains_aligned_capture_and_replay(self):
+        output = self.folder / "review.html"
+        pictures = frames(self.rom, [1, 2])
+        report = self.run_clip(pictures, "--review", output, "--pads", ".,A,B", "--exhaustive", 0)
+        html = output.read_text()
+        payload = html.split('<script id="model" type="application/json">')[1].split("</script>")[0]
+        model = json.loads(payload)
+        self.assertEqual(model["movie_sha256"], report["movie_sha256"])
+        self.assertEqual(len(model["samples"]), 2)
+        for i, sample in enumerate(model["samples"]):
+            self.assertEqual(sample["row"], report["inputs"][i])
+            self.assertEqual(sample["picture"], report["pictures"][i])
+            a, b, diff = sample["images"]
+            self.assertEqual(a, b)
+            self.assertNotEqual(a, diff)
+            self.assertTrue(base64.b64decode(a.split(",")[1]).startswith(b"\x89PNG\r\n"))
 
     def test_lookahead_and_invisible_tail(self):
         self.rom.write_bytes(sprite_rom(delayed=True))
@@ -234,6 +252,23 @@ class SentarVideo(unittest.TestCase):
     def options(self, *args):
         return arguments().parse_args(["game.nes", "screen.mkv", "-o", "out.rnm", *args])
 
+    def test_reject_inconsistent_requests_without_writing_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            movie = Path(folder, "out.rnm")
+            for extra in (["--corners", "0,0,30,0,30,30,0,30"], ["--pads", "X"],
+                          ["--exhaustive", "0", "--jitter", "1"], ["--outliers", "1"],
+                          ["--report", str(movie)], ["--review", str(movie)]):
+                cmd = [sys.executable, "-B", str(SENTAR), "x", "y", "-o", str(movie), *extra]
+                done = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn("sentar: error:", done.stderr)
+                self.assertEqual(list(Path(folder).iterdir()), [])
+            movie.write_text("prior work")
+            done = subprocess.run(cmd[:7], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn("choose a new file", done.stderr)
+            self.assertEqual(movie.read_text(), "prior work")
+
     def test_channel_loss_and_emphasis(self):
         lut = [bytes([i >> 8, i & 255, i % 79]) for i in range(512)]
         renderer = Renderer(lut)
@@ -245,6 +280,14 @@ class SentarVideo(unittest.TestCase):
         observation = Observation(View(self.options()), reference)
         score, _ = observation.compare(actual, packed(actual, _HIGH), None)
         self.assertEqual(score, sum(min(56, abs(a // 2 - b // 2)) for a, b in zip(actual, reference)))
+
+    def test_gallery_covers_every_interval_and_retains_the_global_peak(self):
+        gallery = Gallery(201)
+        for i in range(201):
+            gallery.consider(i, b"test", {"worst_tile_mae": 255 if i == 32 else i, "shift": [0, 0]})
+        self.assertEqual(len(gallery.samples), 16)
+        self.assertEqual(max(gallery.samples)[1], 32)
+        self.assertEqual(gallery.samples[-1][1], 200)
 
     def test_rate_and_truncation(self):
         capture = Capture(io.BytesIO())

@@ -1,9 +1,9 @@
 # What can sentar recover?
 
 These are small, reproducible experiments on a **known** source movie.
-They measure recovery on this run, with a tuned pad alphabet and ratnes rendering
-both the source and candidates. They are not an accuracy estimate for other games,
-emulators, speedruns or real cameras. Every test here used the development build.
+They measure recovery on this run with a tuned pad alphabet. We used recordings
+from ratnes and Mesen and checked the results with the development build of
+ratnes. Generalization to other games, speedruns and real cameras is untested.
 
 ## From power-on
 
@@ -79,6 +79,73 @@ for rows in (result["inputs"], result["inputs"][195:]):
     print(len(rows), "rows,", sum(k == r["pad"] for k, r in zip(expected, rows)), "equal,",
           sum(k in r["possible"] for k, r in zip(expected, rows)), "among alternatives")
 PY
+```
+
+## Independent Mesen recording
+
+For a cross-check, Mesen 2.1.1 played the same opening with NTSC settings and
+zero-filled RAM, without forcing a clock phase. We used the input polling callback
+from [trace.lua](../compare/mesen/trace.lua) and replaced its RAM dump with
+[write_picture](../compare/mesen/pictures.lua), writing `>I3` for RGB. We saved
+the 270 frames as RGB24 at 60 Hz in a lossless FFV1 file. This step requires
+the reference emulator and the same cartridge. The following commands start
+with that capture, using the same `rom` and `TMPDIR` as above.
+
+```sh
+ffmpeg -nostdin -v error -i "$TMPDIR/mesen-local.mkv" \
+    -vf 'scale=640:480:flags=neighbor,pad=854:480:106:0,noise=alls=6:allf=t+u' \
+    -pix_fmt yuv420p -c:v libx264 -crf 24 "$TMPDIR/mesen-encode.mp4"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/mesen-encode.mp4" --crop auto --refine 1 \
+    --pads .,T,A,B,BA,R,RB,RBA,L,LB,LBA,RLB --beam 6 --lookahead 2 --progress 50 \
+    -o "$TMPDIR/other.rnm" --review "$TMPDIR/other.html"
+```
+
+The detected rectangle was `106,0,640,480`. The palette and startup color
+differed from ratnes, with 0/270 exact decoded pictures and a mean channel
+error of 4.79552. The largest tile error was 73 at frame 0. The same edit on row
+216 brought the candidate to the same raw picture chain as above.
+
+We also compared both recovered movies against the original by replaying each
+pair through two independent ratnes processes, byte for byte. In each case all
+270 raw pictures matched. The emitted PCM audio differed on four frames, 240,
+244, 246 and 268. Video equivalence on a finite clip guarantees neither sound
+equivalence nor identical hidden machine state. Audio was not used in the search.
+
+```sh
+tools/builder.sh run python3 -B -c '
+import tempfile, sys
+from pathlib import Path
+from tools.video.movie_util import inspect_movie
+from tools.video.pipe_client import PipeSession
+rom = "/games/Super Mario Bros. (World).nes"
+movie = "runs/mario-3416.fm2"
+command = ["/work/build/ratnes-dev"]
+with tempfile.TemporaryDirectory() as d:
+    result = Path(d, "new.rnm")
+    result.write_bytes(sys.stdin.buffer.read())
+    pads = inspect_movie(str(result)).pads
+    actual = inspect_movie(movie).pads[:len(pads)]
+    print("Pad match:", sum(x == y for x, y in zip(pads, actual)), len(pads))
+    print("Final 75 pad match:", sum(x == y for x, y in zip(pads[-75:], actual[-75:])))
+    with PipeSession(command, rom, movie=movie) as source, PipeSession(command, rom, movie=str(result)) as guess:
+        bad_video, bad_audio = [], []
+        for t in range(len(pads)):
+            a, ax = source.step_movie()
+            b, bx = guess.step_movie()
+            if a != b:
+                bad_video.append(t)
+            if ax != bx:
+                bad_audio.append(t)
+        print("Differing raw pictures:", len(bad_video), bad_video[:40])
+        print("Differing audio frames:", len(bad_audio), bad_audio[:40])
+' < "$TMPDIR/other.rnm"
+```
+
+```text
+Pad match: 245 270
+Final 75 pad match: 51
+Differing raw pictures: 0 []
+Differing audio frames: 4 [240, 244, 246, 268]
 ```
 
 ## Simulated off-axis capture

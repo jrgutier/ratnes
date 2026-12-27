@@ -14,6 +14,7 @@ from tools.video.movie_util import PAD_ORDER, parse_pad_str
 from tools.video.pipe_client import PipeClientError
 from .capture import Capture, HEIGHT, WIDTH, decode, digest
 from .replay import ROOT, solve
+from .review import page
 
 DEFAULT_PADS = ".,A,B,BA,T,S,U,D,L,R,LA,RA,LB,RB,LBA,RBA,UL,UR,DL,DR"
 
@@ -65,6 +66,7 @@ def arguments():
     parser.add_argument("video", help="local recording")
     parser.add_argument("-o", "--output", required=True, type=Path, help="new .rnm file")
     parser.add_argument("--report", type=Path, help="new JSON report (default beside movie)")
+    parser.add_argument("--review", type=Path, metavar="FILE.html", help="write a visual comparison offline")
     parser.add_argument("--ratnes", help="path to the ratnes executable")
     parser.add_argument("--builder", action="store_true", help="decode here and solve via tools/builder.sh")
     parser.add_argument("--progress", type=int, default=100, metavar="N", help="report every N steps, 0 to mute")
@@ -101,6 +103,18 @@ def arguments():
     return parser
 
 
+def check_corners(parser, coordinates):
+    if len(coordinates) != 8 or min(coordinates) < 0:
+        parser.error("--corners needs four X,Y pairs")
+    # FFmpeg expects top-left, top-right, bottom-left, bottom-right.
+    points = [(coordinates[i], coordinates[i + 1]) for i in (0, 2, 6, 4)]
+    for i, (x, y) in enumerate(points):
+        a, b = points[i - 1]
+        c, d = points[(i + 1) % 4]
+        if (x - a) * (d - y) <= (y - b) * (c - x):
+            parser.error("--corners must form a convex screen in TL TR BL BR order")
+
+
 def validate(parser, opts):
     for name in ("skip", "start", "progress", "find_start", "lookahead", "jitter", "refine"):
         if (getattr(opts, name) or 0) < 0:
@@ -117,8 +131,8 @@ def validate(parser, opts):
             parser.error("rectangles need X,Y,W,H with nonnegative origin and positive size")
     if any(x + w > WIDTH or y + h > HEIGHT for x, y, w, h in opts.ignore):
         parser.error("--ignore must be within the NES screen")
-    if opts.corners and (len(opts.corners) != 8 or min(opts.corners) < 0):
-        parser.error("--corners needs four X,Y pairs")
+    if opts.corners:
+        check_corners(parser, opts.corners)
     if opts.raw and (opts.crop or opts.corners or opts.overscan):
         parser.error("--raw already has NES dimensions, use --ignore to mask borders")
     if opts.outliers < 0 or (opts.outliers and opts.exhaustive is None):
@@ -133,9 +147,12 @@ def validate(parser, opts):
     if opts.output.suffix != ".rnm":
         parser.error("--output must end in .rnm")
     opts.report = opts.report or opts.output.with_suffix(".json")
-    if opts.report.resolve() == opts.output.resolve():
-        parser.error("movie and report must have different paths")
-    for path in (opts.output, opts.report):
+    paths = [opts.output, opts.report]
+    if opts.review:
+        paths.append(opts.review)
+    if len({p.resolve() for p in paths}) != len(paths):
+        parser.error("outputs must have different paths")
+    for path in paths:
         if path.exists() or path.is_symlink() or not path.parent.is_dir():
             parser.error(f"choose a new file in an existing directory for {path}")
 
@@ -145,18 +162,19 @@ def remote(capture, options):
     args = vars(options).copy()
     for key in ("output", "report", "video"):
         del args[key]
+    args["review"] = bool(options.review)
     args["ratnes"] = args["ratnes"] or "/work/build/ratnes-dev"
     command = ["tools/builder.sh", "run", "env", "TMPDIR=/work", "python3", "-B",
                "-m", "tools.sentar.worker", json.dumps(args)]
     capture.file.seek(0)
     reply = subprocess.run(command, cwd=ROOT, stdin=capture.file, stdout=subprocess.PIPE, check=True)
-    report, text = json.loads(reply.stdout)
+    report, text, gallery = json.loads(reply.stdout)
     if report["picture_count"] != len(capture.index):
         raise ValueError("builder received a different number of pictures")
-    return report, text
+    return report, text, gallery
 
 
-def publish(options, report, text):
+def publish(options, report, text, gallery):
     if text is not None:
         with options.output.open("x", encoding="utf-8", newline="\n") as file:
             file.write(text)
@@ -170,6 +188,10 @@ def publish(options, report, text):
             return 3
         print(f"No match under the specified constraints at movie frame {at}. See {options.report}")
         return 1
+    if gallery:
+        with options.review.open("x", encoding="utf-8") as file:
+            file.write(page(report, gallery))
+        print(f"Visual review in {options.review}")
     info = report["summary"]
     print(f"Replayed {options.output} from power-on. Report in {options.report}")
     print(f"{info['exact_pictures']}/{report['picture_count']} exact pictures, "
@@ -194,8 +216,8 @@ def main(argv=None):
         with tempfile.TemporaryFile() as scratch:
             capture = Capture(scratch)
             decode(capture, options)
-            report, text = (remote if options.builder else solve)(capture, options)
-        return publish(options, report, text)
+            result = (remote if options.builder else solve)(capture, options)
+        return publish(options, *result)
     except subprocess.CalledProcessError as exc:
         print(f"sentar: {exc.cmd[0]} exited with status {exc.returncode}", file=sys.stderr)
         return 2

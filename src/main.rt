@@ -43,7 +43,7 @@ const USAGE: &str = "usage: ratnes --version
                   [--reset-hold N] [--power-on-get-first 0|1] [--power-on-dot-offset N]
                   [--png FILE] [--png-every K] [--hash] [--hash-every K]
                   [--screen] [--wav FILE] [--movie FILE] [--force]
-                  [--record FILE.rnm] [--time] [--peek HEX[,HEX...]]
+                  [--record FILE.rnm] [--time] [--lag-frames] [--peek HEX[,HEX...]]
                   [--vaus 1|2|expansion:[FRAME=]POSITION[+][,...]] [--ntsc 0|1|2]
                   [--panel on|ITEM[,ITEM...]]
                   [--fds-bios FILE] [--disk FRAME=SIDE[,...]] [--save-disk FILE]
@@ -122,6 +122,8 @@ fn parse_run_args(rest: &[String]) -> Option<run::Options> {
             options.force = true;
         } else if arg == "--time" {
             options.time = true;
+        } else if arg == "--lag-frames" {
+            options.lag_frames = true;
         } else if arg == "--frames"
             || arg == "--cycles"
             || arg == "--pc"

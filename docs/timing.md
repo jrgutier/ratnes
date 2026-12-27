@@ -8,7 +8,7 @@ frames, master clocks, and rational time between any two of them.
 
 ```sh
 ratnes run ROM --movie FILE --split NAME=EVENT [--split NAME=EVENT ...] \
-    [--interval A..B ...] [--splits FILE ...] [--time]
+    [--interval A..B ...] [--splits FILE ...] [--time] [--lag-frames]
 ```
 
 `--split`, `--interval`, and `--splits` are all repeatable and may be mixed
@@ -157,6 +157,11 @@ Writing the strobe latch (`$4016`) without reading either port still counts as
 a lag frame.
 
 - `--time` reports the total lag-frame count for the run as `lag: <N>`.
+- `--lag-frames` prints `lag-frame <F>` as each lag frame finishes. The number
+  starts at 0 for the first movie frame, as it does for splits. A frame
+  interrupted by `--cycles` contributes no line. This option works with or
+  without `--time` and cannot be combined with `--blargg`. The
+  [speedrun tools](speedrun.md#lag-and-align) use these lines to align inputs.
 - Each interval also reports the number of lag frames within its half-open
   frame-boundary span (`end_lag - start_lag`), so lag counts are additive
   across contiguous intervals (`lag(A..B) + lag(B..C) == lag(A..C)`) and match

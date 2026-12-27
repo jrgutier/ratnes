@@ -12,6 +12,7 @@ from . import claims, movies
 from .emulator import Unjudged, file_sha256
 
 FORMAT = "ratnes-speedrun-receipt 1"
+MISSED = "ratnes-speedrun-missed-endpoint 1"
 VERIFIED, REJECTED, INCONCLUSIVE = "VERIFIED", "REJECTED", "INCONCLUSIVE"
 EXIT = {VERIFIED: 0, REJECTED: 1, INCONCLUSIVE: 2}
 
@@ -55,6 +56,11 @@ def verify(emulator, rom, movie, category, claim, tolerance):
 
     `claim` is None or the text that `claims.parse` takes.
     """
+    return evaluate(emulator, rom, movie, category, claim, tolerance, stop_on_miss=False)
+
+
+def evaluate(emulator, rom, movie, category, claim, tolerance, *, stop_on_miss):
+    """Only an edit search may accept a shorter record for a missed endpoint."""
     judgement = Judgement()
     receipt = {
         "format": FORMAT,
@@ -94,7 +100,7 @@ def verify(emulator, rom, movie, category, claim, tolerance):
         info = emulator.movie_info(movie)
         read_header(judgement, receipt, category, info)
         with tempfile.TemporaryDirectory(prefix="ratnes_speedrun_") as folder:
-            judge_replay(emulator, rom, movie, category, judgement, receipt, folder)
+            judge_replay(emulator, rom, movie, category, judgement, receipt, folder, stop_on_miss)
     except Unjudged as err:
         judgement.unjudged("replay", str(err))
     receipt["verdict"] = judgement.verdict()
@@ -114,7 +120,7 @@ def read_header(judgement, receipt, category, info):
         judgement.notes.append("the movie does not say which ROM it was made for")
 
 
-def judge_replay(emulator, rom, movie, category, judgement, receipt, folder):
+def judge_replay(emulator, rom, movie, category, judgement, receipt, folder, stop_on_miss):
     parsed = None
     if category.has_rules():
         try:
@@ -126,7 +132,7 @@ def judge_replay(emulator, rom, movie, category, judgement, receipt, folder):
         judge_input(judgement, receipt, category, parsed, None)
     replay = emulator.replay(rom, movie, receipt["region"], category.splits, category.start, category.end,
                              state_file=os.path.join(folder, "state"),
-                             frame_starts=parsed is not None and not in_frames)
+                             frame_starts=parsed is not None and not in_frames, stop_on_miss=stop_on_miss)
     if replay.refused:
         judgement.failed("movie", replay.refused)
         return
@@ -134,10 +140,14 @@ def judge_replay(emulator, rom, movie, category, judgement, receipt, folder):
     if parsed is not None and not in_frames:
         judge_input(judgement, receipt, category, parsed, replay)
     receipt["replay"] = replay.totals
+    judge_events(judgement, category, replay)
+    if replay.omitted_splits:
+        receipt["format"] = MISSED
+        receipt["missing"] = replay.missing
+        return
     receipt["final-state-sha256"] = replay.state
     receipt["splits"] = {name: describe_split(category.splits[name], replay.splits.get(name))
                          for name in category.splits}
-    judge_events(judgement, category, replay)
     if replay.interval is not None:
         receipt["interval"] = describe_interval(category, replay.interval)
         judge_claim(judgement, receipt, category, replay.interval)

@@ -89,6 +89,8 @@ pub struct Options {
     pub record: Option<String>,
     /// Print exact timing and lag frame statistics at end of run.
     pub time: bool,
+    /// Report the zero-based index of each completed frame with no controller read.
+    pub lag_frames: bool,
     /// Console RAM addresses ($0000-$07FF) to print at end of run.
     pub peek: Vec<u16>,
     /// Named event splits (`NAME=EVENT`).
@@ -170,6 +172,7 @@ impl Options {
             force: false,
             record: None,
             time: false,
+            lag_frames: false,
             peek: Vec::new(),
             splits: Vec::new(),
             intervals: Vec::new(),
@@ -902,6 +905,10 @@ fn validate_options(options: &Options) -> bool {
             return false;
         }
     }
+    if options.blargg && options.lag_frames {
+        crate::say("ratnes: --lag-frames cannot be used with --blargg\n");
+        return false;
+    }
     if options.blargg
         && (!options.splits.is_empty()
             || !options.intervals.is_empty()
@@ -1295,6 +1302,9 @@ fn finish_frame(
     }
     if !nes.ports.polled {
         state.lag_frames += 1;
+        if options.lag_frames {
+            crate::print(&format!("lag-frame {}\n", state.completed_frames));
+        }
     }
     nes.ports.polled = false;
     state.tracker.on_frame_end(

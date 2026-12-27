@@ -196,6 +196,49 @@ class Timing(unittest.TestCase):
     def _run_movie(self, rom, movie, *extra):
         return ratnes("run", rom, "--movie", movie, "--force", *extra)
 
+    def test_lag_frames_match_independent_prefixes(self):
+        for region in ("ntsc", "pal"):
+            rom = self._save("lag.nes", build_counter_rom(pal=region == "pal"))
+            movie = self._movie("lag.rnm", [".......A"] * 12, region)
+            lags = [0]
+            for n in range(1, 13):
+                done = self._run_movie(rom, movie, "--time", "--frames", n)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                totals = dict(line.split(": ") for line in done.stdout.decode().splitlines())
+                lags.append(int(totals["lag"]))
+            expected = [f"lag-frame {n}" for n in range(12) if lags[n] != lags[n + 1]]
+            self.assertEqual(len(expected), lags[-1])
+            self.assertEqual(expected[0], "lag-frame 0")
+            self.assertLess(len(expected), 12)
+            only = self._run_movie(rom, movie, "--lag-frames")
+            self.assertEqual(only.returncode, 0, only.stderr)
+            self.assertEqual(only.stdout.decode().splitlines(), expected)
+            args = ("--time", "--hash-every", 1, "--split", "a=press:A", "--split", "b=ram:ge:0002:02",
+                    "--interval", "a..b")
+            plain = self._run_movie(rom, movie, *args)
+            added = self._run_movie(rom, movie, *args, "--lag-frames")
+            self.assertEqual(plain.returncode, 0, plain.stderr)
+            self.assertEqual(added.returncode, 0, added.stderr)
+            lines = added.stdout.decode().splitlines(keepends=True)
+            self.assertEqual([s.rstrip() for s in lines if s.startswith("lag-frame ")], expected)
+            self.assertEqual("".join(s for s in lines if not s.startswith("lag-frame ")).encode(), plain.stdout)
+
+    def test_only_completed_lag_frames_are_listed(self):
+        rom = self._save("lag.nes", build_counter_rom())
+        two = ratnes("run", rom, "--time", "--frames", 2)
+        self.assertEqual(two.returncode, 0, two.stderr)
+        totals = dict(line.split(": ") for line in two.stdout.decode().splitlines())
+        self.assertEqual(totals["lag"], "2")
+        cycles = int(totals["cycles"])
+        for n, expected in [(1, b""), (cycles - 1, b"lag-frame 0\n"),
+                            (cycles, b"lag-frame 0\nlag-frame 1\n")]:
+            done = ratnes("run", rom, "--lag-frames", "--cycles", n)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout, expected)
+        done = ratnes("run", rom, "--frames", 1, "--blargg", "--lag-frames")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(b"--lag-frames cannot be used with --blargg", done.stderr)
+
     def test_press_and_ram_splits_and_intervals(self):
         # 20 frames (0..19):
         # - frame 0..3: idle

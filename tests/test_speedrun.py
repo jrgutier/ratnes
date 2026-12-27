@@ -13,6 +13,8 @@ import sys
 import tempfile
 import unittest
 from fractions import Fraction
+from itertools import product
+from pathlib import Path
 
 from harness import RATNES, ines, ratnes
 from test_host import make_rnm
@@ -24,7 +26,8 @@ TOOL = os.path.join(ROOT, "tools", "speedrun")
 sys.path.append(os.path.join(ROOT, "tools"))
 
 from speedrun import category as categories  # noqa: E402
-from speedrun import claims, movies, regions, verdict  # noqa: E402
+from speedrun import checkpoints, claims, lag, movies, regions, retime, splice, verdict  # noqa: E402
+from speedrun.emulator import Unjudged  # noqa: E402
 
 BLANK = "........"
 START = "....T..."
@@ -751,7 +754,1098 @@ class SpeedrunPhases(Speedrun):
         self.assertEqual(report["count"], {"reached": 25, "not reached": 0, "not judged": 1})
 
 
+class SpeedrunLag(Speedrun):
+    def test_lag_and_align_preserve_read_frames(self):
+        rom = self.rom()
+        both = ["f . %s %s" % (v, A if i % 2 else START) for i, v in enumerate(RUN)]
+        movie = self.movie(both, port1="gamepad", alignment=1, extra_headers=["comment both ports"])
+        totals = [0]
+        for n in range(1, len(RUN) + 1):
+            done = ratnes("run", rom, "--movie", movie, "--frames", n, "--time")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            totals.append(int(dict(line.split(": ") for line in done.stdout.decode().splitlines())["lag"]))
+        skipped = [k for k in range(len(RUN)) if totals[k] != totals[k + 1]]
+        self.assertTrue(0 < len(skipped) < len(RUN))
+        pad = Path(self.dir) / "input.pad"
+        code, report = self.judged("lag", rom, movie, "--save-pads", pad)
+        self.assertEqual(code, 0)
+        self.assertEqual(report["lag-frames"], skipped)
+        self.assertEqual(report["lag"], totals[-1])
+        self.assertEqual(report["records"], len(RUN) - totals[-1])
+        self.assertEqual(pad.read_text().splitlines(),
+                         [line[4:].replace(" ", "|") for k, line in enumerate(both) if k not in skipped])
+        self.assertEqual(hashlib.sha256(pad.read_bytes()).hexdigest(), report["pads-sha256"])
+        out = Path(self.dir) / "out.rnm"
+        code, aligned = self.judged("align", rom, movie, "--pads", pad, "--max-lag", len(skipped),
+                                    "--save-movie", out)
+        self.assertEqual((code, aligned["frames"], aligned["lag-frames"]), (0, len(RUN), skipped))
+        self.assertEqual(aligned["pads-sha256"], report["pads-sha256"])
+        self.assertEqual(hashlib.sha256(out.read_bytes()).hexdigest(), aligned["movie-sha256"])
+        lines = out.read_text().splitlines()
+        self.assertIn("comment both ports", lines)
+        self.assertIn("power-on.alignment 1", lines)
+        expected = ["f . ........ ........" if i in skipped else row for i, row in enumerate(both)]
+        self.assertEqual([line for line in lines if line.startswith("f ")], expected)
+        _, replay = self.judged("lag", rom, out)
+        for field in ("movie-sha256", "pads-sha256", "lag-frames", "frames", "records"):
+            self.assertEqual(aligned[field], replay[field])
+
+    def test_align_single_record_and_respect_existing_files(self):
+        rom = self.rom()
+        movie = self.movie([BLANK])
+        pad = self.save("a.pad", ".......A|........")
+        out = Path(self.dir) / "new.rnm"
+        args = ("align", rom, movie, "--pads", pad, "--save-movie", out)
+        self.assertEqual(self.tool(*args, "--max-lag", 0)[0], 2)
+        self.assertFalse(out.exists())
+        code, report = self.judged(*args)
+        self.assertEqual((code, report["records"]), (0, 1))
+        self.assertEqual(report["lag-frames"], list(range(report["frames"] - 1)))
+        self.assertTrue(out.read_text().endswith("f . .......A -\n"))
+        original = out.read_bytes()
+        self.assertEqual(self.tool(*args)[0], 2)
+        self.assertEqual(out.read_bytes(), original)
+        self.assertEqual(self.tool("lag", rom, movie, "--save-pads", pad)[0], 2)
+        self.assertEqual(Path(pad).read_text(), ".......A|........")
+
+    def test_all_lag_stops_at_limit(self):
+        rom = self.rom(race_rom())
+        movie = self.movie(RUN)
+        code, report = self.judged("lag", rom, movie)
+        self.assertEqual((code, report["lag-frames"], report["records"]), (0, list(range(20)), 0))
+        self.assertEqual(report["replays"], 1)
+        pad = self.save("blank.pad", "........|........\n" * 2)
+        out = Path(self.dir) / "out.rnm"
+        code, _, err = self.tool("align", rom, movie, "--pads", pad, "--save-movie", out, "--max-lag", 5)
+        self.assertEqual(code, 2)
+        self.assertIn("--max-lag", err)
+        self.assertFalse(out.exists())
+
+    def test_bad_pad_data_and_commands(self):
+        rom = self.rom()
+        movie = self.movie(RUN)
+        out = Path(self.dir) / "out.rnm"
+        for bad in ("", ".......A|.......B", ".......A|.......A", "........|........x",
+                    "........ ........", "........|........\n\n", b"\xff....A..|........", "-|........"):
+            pad = self.save("bad.pad", bad)
+            code, _, err = self.tool("align", rom, movie, "--pads", pad, "--save-movie", out)
+            self.assertEqual(code, 2, bad)
+            self.assertNotIn("Traceback", err)
+            self.assertFalse(out.exists())
+        for row in ["f r ........ -", "f p ........ -", "f .+04 ........ -"]:
+            self.assertEqual(self.tool("lag", rom, self.movie([row] + RUN))[0], 2)
+        self.assertEqual(self.tool("lag", rom, self.movie(RUN, events=["e 100 . ........ ........"]))[0], 2)
+
+    def test_corrupt_replay_does_not_export(self):
+        rom = self.rom()
+        movie = self.movie(RUN)
+        out = Path(self.dir) / "output.pad"
+        for field in ("lag: 55", "frames: 1", "lag: 3\nlag: 3"):
+            exe = self.false_ratnes("\n".join([
+                "if args[0] == 'run':",
+                "    code, out, err = real(args)",
+                "    key = %r" % field.split(":")[0],
+                "    leave(code, ''.join(%r + '\\n' if s.startswith(key + ':') else s "
+                "for s in out.splitlines(True)), err)" % field,
+            ]))
+            code, _, err = self.tool("lag", rom, movie, "--save-pads", out, executable=exe)
+            self.assertEqual(code, 2)
+            self.assertIn("could not judge", err)
+            self.assertFalse(out.exists())
+
+    def test_invalid_lag_list_does_not_fall_back(self):
+        rom = self.rom()
+        movie = self.movie(RUN)
+        out = Path(self.dir) / "out.pad"
+        for rows in [[], [1, 0], [0, 0], [0, 20], [0, -1], [0, "1?"]]:
+            text = "".join("lag-frame %s\n" % v for v in rows)
+            exe = self.false_ratnes("\n".join([
+                "if '--lag-frames' in args:",
+                "    leave(0, %r + 'frames: 20\\nlag: 2\\ncycles: 3\\nmaster: 36\\n')" % text,
+            ]))
+            code, _, err = self.tool("lag", rom, movie, "--save-pads", out, executable=exe)
+            self.assertEqual(code, 2, rows)
+            self.assertIn("could not judge", err)
+            self.assertFalse(out.exists())
+
+    def test_report_and_older_release_agree(self):
+        rom = self.rom()
+        movie = self.movie(RUN)
+        pad = self.save("new.pad", ".......A|........\n" * 6)
+        older = self.false_ratnes("if '--lag-frames' in args: leave(1, '', 'usage: ratnes --version\\n')",
+                                  "older")
+        # Calculate every lag position independently, even on a release without the flag.
+        recent = self.false_ratnes("\n".join([
+            "if '--lag-frames' in args:",
+            "    args.remove('--lag-frames')",
+            "    code, out, err = real(args)",
+            "    count = int(dict(s.split(': ') for s in out.splitlines())['frames'])",
+            "    prev, text = 0, ''",
+            "    for i in range(count):",
+            "        prefix = real(args + ['--frames', str(i + 1)])[1]",
+            "        total = int(dict(s.split(': ') for s in prefix.splitlines())['lag'])",
+            "        if total > prev: text += 'lag-frame %d\\n' % i",
+            "        prev = total",
+            "    leave(code, text + out, err)",
+        ]), "newer")
+        a, b = Path(self.dir) / "a.rnm", Path(self.dir) / "b.rnm"
+        args = ("align", rom, movie, "--pads", pad, "--save-movie")
+        first, slow = self.judged(*args, a, executable=older)
+        second, fast = self.judged(*args, b, executable=recent)
+        self.assertEqual((first, second), (0, 0))
+        self.assertEqual(a.read_bytes(), b.read_bytes())
+        self.assertGreater(slow.pop("replays"), fast.pop("replays"))
+        self.assertEqual(slow, fast)
+        code, report = self.judged("lag", rom, b, executable=recent)
+        self.assertEqual((code, report.pop("replays"), report), (0, 1, fast))
+
+        hint = self.save("last.json", json.dumps(report))
+        stale = self.save("stale.json", '{"lag-frames":[1,3,4,2000]}')
+        for name, exe, prior in (("first", recent, hint), ("changed", recent, stale), ("old", older, stale)):
+            out = Path(self.dir) / (name + ".rnm")
+            code, retry = self.judged(*args, out, "--lag-hint", prior, executable=exe)
+            self.assertEqual(code, 0)
+            self.assertEqual(out.read_bytes(), a.read_bytes())
+            replays = retry.pop("replays")
+            self.assertEqual(retry, fast)
+            if name == "first":
+                self.assertEqual(replays, 1)
+            else:
+                self.assertGreater(replays, 1)
+
+    def test_bad_lag_hints_do_not_create_a_movie(self):
+        rom = self.rom()
+        movie = self.movie(RUN)
+        pad = self.save("one.pad", ".......A|........\n")
+        out = Path(self.dir) / "out.rnm"
+        args = ("align", rom, movie, "--pads", pad, "--save-movie", out, "--lag-hint")
+        for values in (None, 0, [0, True], [0, 1.0], ["2"], [-1], [2, 2], [3, 1], [1 << 64]):
+            hint = self.save("bad.json", json.dumps({"lag-frames": values}))
+            code, _, err = self.tool(*args, hint)
+            self.assertEqual(code, 2, values)
+            self.assertIn("--lag-hint", err)
+            self.assertFalse(out.exists())
+        for text in ("[", "[]", "{}"):
+            self.assertEqual(self.tool(*args, self.save("bad.json", text))[0], 2)
+            self.assertFalse(out.exists())
+        hint = self.save("long.json", '{"lag-frames":[0,1,2,3,4]}')
+        self.assertEqual(self.tool(*args, hint, "--max-lag", 0)[0], 2)
+        self.assertFalse(out.exists())
+
+    def test_alignment_remeasures_the_suffix(self):
+        # The third provisional gap disappears after the first two moves.
+        # Refuse an excess only after the earlier records have been lined up.
+        class Changing(lag.Timeline):
+            def write_movie(self):
+                pass
+
+            def report(self):
+                return next(self.reports)
+
+        pairs = [(1, 0), (2, 0), (4, 0), (8, 0), (16, 0)]
+        trial = Changing(None, None, None, None, "", [True, True], pairs)
+        trial.limit = 2
+        trial.reports = iter([[0, 1, 4], [0, 3], [0, 3]])
+        self.assertEqual(lag.measure(trial, True), [0, 3])
+        self.assertEqual(trial.frames, [(0, 0), *pairs[:2], (0, 0), *pairs[2:]])
+
+    def test_every_short_lag_pattern_with_and_without_insertions(self):
+        for pattern in product((0, 1), repeat=8):
+            skipped = [i for i, flag in enumerate(pattern) if flag]
+            self.assertEqual(lag.scan(8, lambda end: sum(pattern[:end])), skipped)
+            rows = [i for i, flag in enumerate(pattern) if not flag] + [8]
+
+            def insert(first, count):
+                rows[first:first] = [None] * count
+
+            self.assertEqual(lag.scan(len(rows), lambda end: sum(pattern[:end]), insert), skipped)
+            self.assertEqual(rows, [None if i in skipped else i for i in range(9)])
+
+
+class SpeedrunCheckpoints(Speedrun):
+    def test_shift_shortlist_and_winner_match_full_replays(self):
+        args = ["shift", self.rom(), self.movie(RUN), "--category", self.category(),
+                "--button", "A", "--frame", 11, "--radius", 4]
+        # The preceding hold ends on 9, so moving the isolated press earlier
+        # would join it. Two later positions pass the test at frame 13.
+        _, full = self.judged(*args)
+        out = os.path.join(self.dir, "pick.rnm")
+        code, fast = self.judged(*args, "--screen-at", 13, "end", "--save-best", out, "--jobs", 2)
+        self.assertEqual(code, 0, fast)
+        self.assertEqual([t["offset"] for t in fast["trials"]], [0, 1, 2])
+        self.assertEqual(fast["trials"], full["trials"][:3])
+        self.assertEqual(fast["best"], full["best"])
+        self.assertEqual(fast["best"]["movie-sha256"], hashlib.sha256(Path(out).read_bytes()).hexdigest())
+        self.assertEqual(fast["screen"]["matched"], 2)
+        self.assertEqual(fast["screen"]["edits"], 4)
+        self.assertIn("2 of 4 edits matched end", self.tool(*args, "--screen-at", 13, "end")[1])
+
+    def test_retime_shards_and_cached_winner(self):
+        path = os.path.join(self.dir, "trials")
+        args = ["retime", self.rom(), self.movie(RUN), "--category", self.category(),
+                "--window", 5, 12, "--remove", 1]
+        _, full = self.judged(*args)
+        args += ["--screen-at", 10, "end", "--trial-dir", path]
+        parts = [self.judged(*args, "--shard", i, 2)[1] for i in (1, 2)]
+        code, fast = self.judged(*args)
+        self.assertEqual(code, 0)
+        self.assertEqual(fast["best"], full["best"])
+        self.assertEqual(fast["saved-frames"], 1)
+        self.assertGreater(fast["screen"]["matched"], 0)
+        self.assertEqual(fast["screen"]["matched"], fast["reused"])
+        self.assertEqual({r["movie-sha256"] for p in parts for r in p["trials"]},
+                         {r["movie-sha256"] for r in fast["trials"]})
+        for row in fast["trials"]:
+            self.assertIn(row, full["trials"])
+        _, short = self.judged(*args[:-5], "--screen-at", 19, "end")
+        self.assertEqual(short["screen"]["too-short"], len(full["trials"]) - 1)
+        self.assertEqual(short["trials"], full["trials"][:1])
+
+    def test_splice_can_finish_with_a_rejected_original(self):
+        rom = self.rom()
+        first = self.movie(pads(20, {4: START, 6: A}))
+        donor = self.movie(pads(20, {8: A, 9: A}), name="donor.rnm")
+        args = ["splice", rom, first, donor, "--category", self.category(), "--window", 5, 12]
+        _, full = self.judged(*args)
+        code, fast = self.judged(*args, "--screen-at", 9, "end")
+        self.assertEqual(code, 0)
+        self.assertEqual(fast["best"], full["best"])
+        self.assertEqual([r["begin"] for r in fast["trials"]], [None, 7])
+        self.assertEqual(fast["screen"]["matched"], 1)
+        code, none = self.judged(*args, "--screen-at", 8, "end")
+        self.assertEqual(code, 1)
+        self.assertEqual(none["trials"], full["trials"][:1])
+
+    def test_check_frame_zero_and_multiple_conditions(self):
+        rom = self.rom()
+        category = self.category(splits=dict(SPLITS, zero="ram:eq:0002:00,le:0002:04"))
+        code, report = self.judged("retime", rom, self.movie(RUN), "--category", category,
+                                   "--window", 0, 12, "--remove", 1, "--screen-at", 0, "zero")
+        self.assertEqual(code, 0, report)
+        self.assertGreater(report["screen"]["matched"], 0)
+        self.assertEqual(report["screen"]["matched"], report["screen"]["edits"])
+        tests = checkpoints.conditions("ram:eq:1+2:1234,ne:2+1:1234,ge:1:12,le:2:34")
+        self.assertTrue(checkpoints.matches(bytes.fromhex("001234"), tests))
+        self.assertFalse(checkpoints.matches(bytes.fromhex("003412"), tests))
+
+    def test_batches_preserve_the_original_and_count_every_edit(self):
+        rom = self.rom()
+        run = RUN + [A, BLANK] * 69
+        code, report = self.judged("retime", rom, self.movie(run), "--category", self.category(),
+                                   "--window", 20, len(run) - 1, "--remove", 1,
+                                   "--screen-at", 4, "end")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(report["trials"]), 1)
+        self.assertEqual(report["best"]["frames"], RUN_FRAMES)
+        self.assertEqual(report["screen"]["matched"], 0)
+        self.assertEqual(report["screen"]["edits"], 138)
+        self.assertGreater(report["screen"]["batches"], 1)
+        self.assertLess(report["screen"]["replayed-frames"], 138 * 5)
+
+    def test_pal_checkpoint_and_console_command(self):
+        rom = self.rom(build_counter_rom(pal=True))
+        cat = self.category(region="pal")
+        movie = self.movie(RUN, region="pal")
+        args = ["retime", rom, movie, "--category", cat, "--window", 5, 12, "--remove", 1]
+        _, full = self.judged(*args)
+        code, report = self.judged(*args, "--screen-at", 10, "end")
+        self.assertEqual(code, 0)
+        self.assertGreater(report["screen"]["matched"], 0)
+        self.assertEqual(report["best"], full["best"])
+        self.movie(RUN + ["f r %s -" % BLANK], region="pal")
+        code, _, err = self.tool(*args, "--screen-at", 10, "end")
+        self.assertEqual(code, 2)
+        self.assertIn("console commands", err)
+
+    def test_no_guess_on_a_missing_or_broken_checkpoint(self):
+        args = ["retime", self.rom(), self.movie(RUN), "--category", self.category(),
+                "--window", 5, 10, "--remove", 1]
+        for event in ("ram:eq:800:01", "ram:ge:0002:01@2", "ram:lt:1:00", "ram:ge:0+z:1"):
+            with self.assertRaises(movies.MovieError):
+                checkpoints.conditions(event)
+        for frame, name in ((-1, "end"), (3, "absent"), (5, "start")):
+            self.assertEqual(self.tool(*args, "--screen-at", frame, name)[0], 2)
+        fake = self.false_ratnes("if args[0] == 'pipe': leave(0, 'ok bye\\n')")
+        out = os.path.join(self.dir, "no.rnm")
+        code, _, err = self.tool(*args, "--screen-at", 12, "end", "--save-best", out, executable=fake)
+        self.assertEqual(code, 2)
+        self.assertIn("checkpoint transcript", err)
+        self.assertFalse(os.path.exists(out))
+
+    def test_check_counters_and_restore_against_first_replay(self):
+        ram = b"ok peek 0000 " + b"00" * 2048
+        raw = [b"ok ratnes-pipe 1 ntsc 256 240 48000", b"ok skipped 2 2 2 9", b"ok saved 4",
+               b"ok skipped 1 3 3 11", ram, b"ok loaded 2 9", b"ok skipped 1 4 3 11", ram, b"ok bye"]
+        self.assertEqual(checkpoints.replies(raw, "ntsc", 2, 1, 2), [bytes(2048)])
+        for i, value in [(5, b"ok loaded 2 8"), (6, b"ok skipped 1 3 3 11"),
+                         (6, b"ok skipped 1 4 3 10"), (6, b"ok skipped 1 4 3 " + b"9" * 5000),
+                         (7, ram[:-2] + b"11"), (7, ram[:-2])]:
+            with self.assertRaises(Unjudged):
+                checkpoints.replies(raw[:i] + [value] + raw[i + 1:], "ntsc", 2, 1, 2)
+
+
+class SpeedrunShift(Speedrun):
+    def test_window_tests_each_hold_independently_and_replays_the_original_once(self):
+        rom = self.rom()
+        movie = self.movie(pads(22, {4: START, 8: A, 9: A, 14: A, 18: A}))
+        path = os.path.join(self.dir, "winner.rnm")
+        args = ["shift", rom, movie, "--category", self.category(), "--button", "A",
+                "--window", 8, 14, "--radius", 2]
+        code, report = self.judged(*args, "--save-best", path, "--jobs", 3)
+        self.assertEqual(code, 0, report)
+        self.assertEqual((code, report), self.judged(*args))
+        self.assertEqual(report["holds"], [{"begin": 8, "stop": 10}, {"begin": 14, "stop": 15}])
+        self.assertEqual([(row["begin"], row["offset"]) for row in report["trials"]],
+                         [(8, i) for i in (-2, -1, 0, 1, 2)] + [(14, i) for i in (-2, -1, 1, 2)])
+        best = report["best"]
+        self.assertEqual((best["begin"], best["offset"], report["saved-frames"]), (14, -2, 2))
+        with open(path, encoding="utf-8") as f:
+            frames = movies.parse(f.read()).frames
+        self.assertEqual([i for i, frame in enumerate(frames) if frame.pads[0] & 1], [8, 9, 12, 18])
+        self.assertIn("Best offset -2 for the press at frame 14", self.tool(*args)[1])
+
+    def test_window_selects_only_press_starts_and_refuses_bad_ranges(self):
+        rom = self.rom()
+        args = ["shift", rom, self.movie(RUN), "--category", self.category(),
+                "--button", "A", "--radius", 1]
+        for window in [(9, 10), (11, 8), (0, len(RUN)), (-1, 11)]:
+            self.assertEqual(self.tool(*args, "--window", *window)[0], 2)
+        self.assertEqual(self.tool(*args, "--window", 8, 11, "--frame", 8)[0], 2)
+        code, report = self.judged(*args, "--window", 9, 11)
+        self.assertEqual(code, 0)
+        self.assertEqual(report["holds"], [{"begin": 11, "stop": 12}])
+        self.assertEqual(report["best"]["offset"], 0)
+        self.assertIn("original movie wins", self.tool(*args, "--window", 8, 11)[1])
+
+    def test_move_just_the_press(self):
+        rom = self.rom()
+        path = os.path.join(self.dir, "earlier.rnm")
+        movie = self.movie(pads(19, {4: START, 6: A, 10: A, 11: A, 12: A}))
+        code, report = self.judged("shift", rom, movie, "--category", self.category(),
+                                   "--button", "A", "--frame", 11, "--edge", "press",
+                                   "--radius", 6, "--save-best", path)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["edge"], "press")
+        self.assertEqual([r["offset"] for r in report["trials"]], [-2, -1, 0, 1, 2])
+        self.assertEqual(report["trials"][-1]["verdict"], "REJECTED")
+        self.assertEqual((report["best"]["offset"], report["saved-frames"]), (-2, 2))
+        with open(path, encoding="utf-8") as f:
+            frames = movies.parse(f.read()).frames
+        self.assertEqual([i for i, frame in enumerate(frames) if frame.pads[0] & 1], [6, 8, 9, 10, 11, 12])
+
+    def test_move_just_the_release(self):
+        rom = self.rom()
+        path = os.path.join(self.dir, "longer.rnm")
+        movie = self.movie(pads(20, {4: START, 8: A, 9: A, 13: A}))
+        args = ["shift", rom, movie, "--category", self.category(), "--button", "A",
+                "--frame", 8, "--edge", "release", "--radius", 6]
+        code, report = self.judged(*args, "--save-best", path)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["edge"], "release")
+        self.assertEqual([r["offset"] for r in report["trials"]], [-1, 0, 1, 2])
+        self.assertEqual((report["best"]["offset"], report["saved-frames"]), (1, 3))
+        with open(path, encoding="utf-8") as f:
+            frames = movies.parse(f.read()).frames
+        self.assertEqual([i for i, frame in enumerate(frames) if frame.pads[0] & 1], [8, 9, 10, 13])
+        self.assertIn("Moving only the release", self.tool(*args)[1])
+
+    def test_save_fastest_verified_movie(self):
+        rom = self.rom()
+        category = self.category()
+        original = self.movie(pads(22, {4: START, 8: A, 9: A, 14: A}))
+        path = os.path.join(self.dir, "winner.rnm")
+        args = ["shift", rom, original, "--category", category, "--button", "A",
+                "--frame", "14", "--radius", "5"]
+        code, report = self.judged(*args, "--save-best", path, "--jobs", "2")
+        self.assertEqual(code, 0, report)
+        self.assertEqual((code, report), self.judged(*args))
+        self.assertEqual([r["offset"] for r in report["trials"]], list(range(-3, 6)))
+        self.assertEqual((report["begin"], report["stop"]), (14, 15))
+        best = report["best"]
+        self.assertEqual((best["offset"], best["frames"], report["saved-frames"]), (-3, 8, 3))
+        code, receipt = self.judged("verify", rom, path, "--category", category)
+        self.assertEqual(code, 0)
+        self.assertEqual(receipt["movie-sha256"], best["movie-sha256"])
+        self.assertEqual(receipt["interval"]["master"], best["master"])
+        self.assertEqual(self.tool(*args, "--save-best", original)[0], 2)
+        self.assertEqual(self.judged("verify", rom, original, "--category", category)[1]["interval"]["frames"], 11)
+
+    def test_tie_break_and_press_length(self):
+        rom = self.rom()
+        args = ["shift", rom, self.movie(RUN), "--category", self.category(), "--frame", 9,
+                "--button", "A", "--radius", 2]
+        code, report = self.judged(*args)
+        self.assertEqual(code, 0)
+        self.assertEqual(report["best"]["offset"], 0)
+        self.assertEqual([r["offset"] for r in report["trials"]], [-2, -1, 0])
+        path = os.path.join(self.dir, "first.rnm")
+        code, report = self.judged(*args, "--tie-break", "first", "--save-best", path)
+        self.assertEqual(code, 0)
+        self.assertEqual((report["best"]["offset"], report["saved-master"]), (-2, 0))
+        with open(path, encoding="utf-8") as f:
+            parsed = movies.parse(f.read())
+        self.assertEqual([i for i, frame in enumerate(parsed.frames) if frame.pads[0] & 1], [6, 7, 11])
+        self.assertEqual(self.tool(*args, "--tie-break", "nowhere")[0], 2)
+        code, out, err = self.tool(*args, "--tie-break", "first")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Best offset -2", out)
+
+    def test_pad_two_and_category_rules(self):
+        rom = self.rom()
+        second = pads(len(RUN), {7: "R.......", 8: ".L......"})
+        movie = self.movie(["f . %s %s" % pair for pair in zip(RUN, second)], port1="gamepad")
+        category = self.category(input_rules={"opposite-directions": False})
+        args = ["shift", rom, movie, "--category", category, "--frame", 8,
+                "--button", "L", "--pad", 2, "--radius", 1]
+        code, report = self.judged(*args)
+        self.assertEqual(code, 0, report)
+        self.assertEqual([r["verdict"] for r in report["trials"]], ["REJECTED", "VERIFIED", "VERIFIED"])
+        self.assertEqual(report["best"]["offset"], 0)
+        self.category(input_rules={"controller-2": False})
+        path = os.path.join(self.dir, "none.rnm")
+        code, report = self.judged(*args, "--save-best", path)
+        self.assertEqual((code, report["best"]), (1, None))
+        self.assertFalse(os.path.exists(path))
+
+    def test_unjudged_replay_and_unsupported_inputs(self):
+        rom = self.rom()
+        movie = self.movie(RUN)
+        path = os.path.join(self.dir, "none.rnm")
+        args = ["shift", rom, movie, "--category", self.category(), "--frame", 8, "--button", "A",
+                "--radius", 1, "--save-best", path]
+        faulty = self.false_ratnes("if args[0] == 'run':\n"
+                                   "    with open(args[3]) as f:\n"
+                                   "        if [l for l in f if l.startswith('f ')][7].split()[2].endswith('A'):\n"
+                                   "            leave(1)")
+        code, report = self.judged(*args, executable=faulty)
+        self.assertEqual((code, report["best"]), (2, None))
+        self.assertEqual([r["verdict"] for r in report["trials"]], ["INCONCLUSIVE", "VERIFIED"])
+        self.assertEqual(self.tool(*args, "--frame", 10)[0], 2)
+        self.assertEqual(self.tool(*args, "--frame", 100)[0], 2)
+        self.movie(RUN, events=["e 100 . ........ ........"])
+        code, _, err = self.tool(*args)
+        self.assertEqual(code, 2)
+        self.assertIn("cycle-stamped", err)
+        self.assertFalse(os.path.exists(path))
+
+
+class SpeedrunTrials(Speedrun):
+    def setUp(self):
+        super().setUp()
+        self.romfile = self.rom()
+        self.runfile = self.movie(pads(22, {4: START, 8: A, 9: A, 14: A, 18: A}))
+        self.categoryfile = self.category()
+        self.args = ["shift", self.romfile, self.runfile, "--category", self.categoryfile,
+                     "--button", "A", "--window", 8, 14, "--radius", 2]
+        self.store = Path(self.dir) / "replays"
+        self.output = Path(self.dir) / "winner.rnm"
+
+    def test_missing_endpoint_takes_one_run_for_an_edit_and_two_for_verify(self):
+        trace = Path(self.dir) / "trace"
+        exe = self.false_ratnes("if args[0] == 'run':\n    open(%r, 'a').write('x')" % str(trace))
+        args = ["retime", self.romfile, self.movie(RUN), "--category", self.categoryfile,
+                "--remove", 1, "--window", 11, 11, "--trial-dir", self.store]
+        code, report = self.judged(*args, executable=exe)
+        original, miss = report["trials"]
+        self.assertEqual((code, original["verdict"], miss["verdict"]), (0, "VERIFIED", "REJECTED"))
+        self.assertEqual(trace.read_text(), "xx")
+        record, = self.store.glob("*/%s.json" % miss["movie-sha256"])
+        short = json.loads(record.read_bytes())["receipt"]
+        self.assertEqual((short["format"], short["missing"]), (verdict.MISSED, ["end"]))
+        self.assertEqual(short["replay"]["frames"], 19)
+        self.assertIsNone(short["splits"])
+        with self.assertRaises(ValueError):
+            verdict.read_receipt(self.save("short.json", json.dumps(short)))
+        trace.write_text("")
+        code, again = self.judged(*args, executable=exe)
+        self.assertEqual((code, again["trials"], again["reused"], trace.read_text()),
+                         (0, report["trials"], 1, "x"))
+        edited = self.movie(RUN[:11] + RUN[12:], name="edited.rnm")
+        code, full = self.judged("verify", self.romfile, edited, "--category", self.categoryfile, executable=exe)
+        self.assertEqual((code, trace.read_text(), full["reasons"]), (1, "xxx", miss["reasons"]))
+        self.assertEqual(full["replay"], short["replay"])
+        self.assertEqual(full["splits"]["first"]["frame"], 8)
+        self.assertIsNotNone(full["final-state-sha256"])
+
+    def test_missed_optional_split_still_times_the_edit(self):
+        path = self.category(splits=dict(SPLITS, extra="ram:ge:0002:04"))
+        args = ["retime", self.romfile, self.runfile, "--category", path,
+                "--remove", 1, "--window", 18, 18, "--tie-break", "extra"]
+        code, report = self.judged(*args)
+        original, edit = report["trials"]
+        self.assertEqual((code, edit["verdict"], edit["master"]), (0, "VERIFIED", original["master"]))
+        self.assertIsNone(edit["tie-master"])
+
+    def test_broken_output_with_a_missing_goal_cannot_be_reused(self):
+        exe = self.false_ratnes(
+            "if args[0] == 'run':\n"
+            "    code, out, err = real(args)\n"
+            "    if code == 1: leave(code, out.replace('cycles: ', 'lost: '), err)\n"
+            "    leave(code, out, err)")
+        args = ["retime", self.romfile, self.movie(RUN), "--category", self.categoryfile,
+                "--remove", 1, "--window", 11, 11, "--trial-dir", self.store, "--save-best", self.output]
+        code, report = self.judged(*args, executable=exe)
+        edit = report["trials"][1]
+        self.assertEqual((code, edit["verdict"], report["best"]), (2, "INCONCLUSIVE", None))
+        self.assertFalse(self.output.exists())
+        self.assertFalse(list(self.store.glob("*/%s.json" % edit["movie-sha256"])))
+
+    def test_shards_include_the_original_and_fill_exactly_the_gaps_on_resume(self):
+        code, full = self.judged(*self.args)
+        self.assertEqual(code, 0)
+        edits = [row for row in full["trials"] if row["offset"]]
+        for part in (3, 1):
+            code, report = self.judged(*self.args, "--shard", part, 3, "--trial-dir", self.store, "--jobs", 2)
+            self.assertEqual((code, report["reused"]), (0, 0))
+            self.assertEqual(report["shard"], {"index": part, "count": 3, "total-edits": len(edits)})
+            self.assertEqual([r for r in report["trials"] if r["offset"]], edits[part - 1::3])
+            self.assertEqual([r for r in report["trials"] if not r["offset"]],
+                             [r for r in full["trials"] if not r["offset"]])
+        code, report = self.judged(*self.args, "--trial-dir", self.store, "--save-best", self.output)
+        self.assertEqual(report.pop("reused"), len(edits) - len(edits[1::3]))
+        self.assertEqual((code, report), (0, full))
+        self.assertEqual(hashlib.sha256(self.output.read_bytes()).hexdigest(), full["best"]["movie-sha256"])
+
+    def test_zero_offset_joins_are_edits_and_a_cached_winner_gets_replayed(self):
+        first = self.movie(pads(20, {4: START, 6: A}))
+        donor = self.movie(pads(20, {8: A, 9: A}), name="donor.rnm")
+        args = ["splice", self.romfile, first, donor, "--category", self.categoryfile, "--window", 5, 12,
+                "--trial-dir", self.store]
+        trace = Path(self.dir) / "trace"
+        exe = self.false_ratnes("if args[0] == 'run':\n    open(%r, 'a').write('x')" % str(trace))
+        for part, expected in [(1, [None, 5, 9]), (2, [None, 7])]:
+            code, report = self.judged(*args, "--shard", part, 2, executable=exe)
+            self.assertEqual(code, 2 - part, report)
+            self.assertEqual([r["begin"] for r in report["trials"]], expected)
+        trace.write_text("")
+        code, report = self.judged(*args, "--save-best", self.output, executable=exe)
+        self.assertEqual((code, report["reused"], report["best"]["begin"]), (0, 3, 7))
+        # The original misses the end and takes two runs. The winning join takes one.
+        self.assertEqual(trace.read_text(), "xxx")
+        self.assertEqual(self.judged(*args)[1]["reused"], 0)
+
+    def test_retime_rejects_damaged_receipts_and_separates_categories(self):
+        args = ["retime", self.romfile, self.runfile, "--remove", 1, "--window", 6, 15,
+                "--trial-dir", self.store, "--category"]
+        code, report = self.judged(*args, self.categoryfile)
+        self.assertEqual((code, report["reused"]), (0, 0))
+        winner = report["best"]["movie-sha256"]
+        record, = self.store.glob("*/%s.json" % winner)
+        data = json.loads(record.read_bytes())
+        data["receipt"]["interval"]["master"] -= 1
+        record.write_text(json.dumps(data))
+        code, _, err = self.tool(*args, self.categoryfile, "--save-best", self.output)
+        self.assertEqual(code, 2)
+        self.assertIn("trial record", err)
+        self.assertFalse(self.output.exists())
+        other = self.category(name="other.json", interval="start..first")
+        self.assertEqual(self.judged(*args, other)[1]["reused"], 0)
+
+    def test_unjudged_trials_retry_and_bad_shards_cannot_save(self):
+        for pair in [(0, 2), (3, 2), (1, 0)]:
+            self.assertEqual(self.tool(*self.args, "--shard", *pair, "--save-best", self.output)[0], 2)
+        flag = self.save("block", "1")
+        exe = self.false_ratnes("if args[0] == 'run' and os.path.exists(%r): leave(3)" % flag)
+        args = self.args + ["--trial-dir", self.store, "--shard", 1, 4, "--save-best", self.output]
+        code, report = self.judged(*args, executable=exe)
+        self.assertEqual((code, report["best"]), (2, None))
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.store.glob("*/*.json")), [])
+        os.remove(flag)
+        code, report = self.judged(*args, executable=exe)
+        self.assertEqual((code, report["reused"]), (0, 0))
+
+
+class SpeedrunSplice(Speedrun):
+    def test_empty_movies_are_rejected_before_the_boundary_scan(self):
+        rom = self.rom()
+        empty = self.movie([], name="empty.rnm")
+        full = self.movie(RUN)
+        category = self.category()
+        for first, donor in ((empty, full), (full, empty)):
+            for extra in ([], ["--donor-window", 0, 0, "--match-ram", "0001"]):
+                args = ["splice", rom, first, donor, "--category", category, "--window", 0, 0]
+                self.assertEqual(self.tool(*args, *extra)[0], 2)
+
+    def test_match_ram_extends_a_partial_run_at_its_last_boundary(self):
+        rom = self.rom()
+        first = self.movie(pads(7, {4: START, 6: A}))
+        donor = self.movie(pads(20, {8: A, 9: A, 10: A}), name="later.rnm")
+        path = os.path.join(self.dir, "extended.rnm")
+        category = self.category()
+        args = ["splice", rom, first, donor, "--category", category, "--window", 7, 7]
+        # Before frame 7 the opening has one A counted and A held. Only
+        # donor boundary 9 agrees. The two following presses reach the end.
+        code, joined = self.judged(*args, "--donor-window", 7, 11, "--match-ram", "0001+2",
+                                   "--save-best", path, "--screen-at", 8, "end")
+        self.assertEqual(code, 0)
+        self.assertEqual((joined["pairs"], joined["eligible"], joined["offsets"]), (5, 1, [2]))
+        self.assertEqual(joined["match-ram"], [1, 2])
+        self.assertEqual(joined["screen"]["matched"], 1)
+        self.assertEqual([row["verdict"] for row in joined["trials"]], ["REJECTED", "VERIFIED"])
+        self.assertEqual((joined["best"]["begin"], joined["best"]["stop"]), (7, 9))
+        _, exact = self.judged(*args, "--offset", 2)
+        self.assertEqual(joined["trials"], exact["trials"])
+        code, receipt = self.judged("verify", rom, path, "--category", category)
+        self.assertEqual((code, receipt["interval"]["frames"]), (0, 5))
+        self.assertEqual(joined["best"]["movie-sha256"], receipt["movie-sha256"])
+
+    def test_matching_reduces_only_identical_movies_across_gaps(self):
+        for left, right in product(product(range(2), repeat=4), repeat=2):
+            for a, b in [("01100", "1001"), ("00000", "0000"), ("10101", "1010")]:
+                expected = {left: (None, None, 0)}
+                count = 0
+                for i, x in enumerate(a):
+                    for j, y in enumerate(b):
+                        if x == y:
+                            expected.setdefault(left[:i] + right[j:], (i, j, j - i))
+                            count += 1
+                report = {"eligible": 0}
+                actual = list(splice.matching(left, right, enumerate(a), enumerate(b), report))
+                self.assertEqual(actual, list(expected.values()))
+                self.assertEqual(count, report["eligible"])
+
+    def test_matching_from_power_on_and_no_match(self):
+        rom = self.rom()
+        first = self.movie(RUN)
+        args = ["splice", rom, first, first, "--category", self.category(), "--match-ram", "2"]
+        code, report = self.judged(*args, "--window", 0, 0, "--donor-window", 0, 0)
+        self.assertEqual((code, report["eligible"], len(report["trials"])), (0, 1, 1))
+        args += ["--window", 1, 3, "--donor-window", 12, 14]
+        code, report = self.judged(*args)
+        self.assertEqual((code, report["eligible"], report["pairs"], report["offsets"]), (0, 0, 9, []))
+        self.assertIn("RAM matched at 0 of 9", self.tool(*args)[1])
+
+    def test_matching_rejects_invalid_ranges_inputs_and_transcripts(self):
+        rom = self.rom()
+        first = self.movie(RUN)
+        args = ["splice", rom, first, first, "--category", self.category(), "--window", 4, 11]
+        target = ["--donor-window", 3, 10]
+        for extra in (target, ["--match-ram", "2"], ["--donor-window", 6, 20, "--match-ram", "2"],
+                      target + ["--match-ram", "2", "--offset", 0]):
+            self.assertEqual(self.tool(*args, *extra)[0], 2)
+        for cells in ("", "0x02", "01+1", "0002+", "800", "Z"):
+            self.assertEqual(self.tool(*args, *target, "--match-ram", cells)[0], 2)
+        fake = self.false_ratnes("if args[0] == 'pipe': leave(0, 'ok bye\\n')")
+        code, _, err = self.tool(*args, *target, "--match-ram", "02", executable=fake)
+        self.assertEqual(code, 2)
+        self.assertIn("checkpoint transcript", err)
+
+    def test_join_reduction_agrees_with_enumerating_each_cut(self):
+        inputs = [movies.Frame((i, 0), False, False, False) for i in range(2)]
+        offsets = [-1, 0, 1]
+        for left, right in product(product(inputs, repeat=5), repeat=2):
+            expected = {left: (None, None, 0)}
+            for d in offsets:
+                for i in range(1, 4):
+                    expected.setdefault(left[:i] + right[i + d:], (i, i + d, d))
+            edits = list(splice.changes(left, right, (1, 3), offsets))
+            self.assertEqual(edits, list(expected.values()))
+
+    def test_the_two_movies_can_finish_together_when_neither_can_alone(self):
+        rom = self.rom()
+        first = self.movie(pads(20, {4: START, 6: A}))
+        donor = self.movie(pads(20, {8: A, 9: A}), name="donor.rnm")
+        path = os.path.join(self.dir, "joined.rnm")
+        category = self.category()
+        args = ["splice", rom, first, donor, "--category", category, "--window", 5, 12]
+        for movie in (first, donor):
+            self.assertEqual(self.judged("verify", rom, movie, "--category", category)[0], 1)
+        code, report = self.judged(*args, "--jobs", 2, "--save-best", path)
+        self.assertEqual(code, 0, report)
+        self.assertEqual((code, report), self.judged(*args))
+        self.assertEqual([row["begin"] for row in report["trials"]], [None, 5, 7, 9])
+        self.assertEqual((report["best"]["begin"], report["best"]["stop"]), (7, 7))
+        self.assertIsNone(report["saved-frames"])
+        self.assertIn("Best join at frame 7 with donor frame 7", self.tool(*args)[1])
+        code, receipt = self.judged("verify", rom, path, "--category", category)
+        self.assertEqual((code, receipt["interval"]["frames"]), (0, 6))
+        self.assertEqual(receipt["movie-sha256"], report["best"]["movie-sha256"])
+        self.assertEqual(self.tool(*args, "--save-best", path)[0], 2)
+
+    def test_offset_moves_the_donor_on_both_controllers_and_preserves_the_header(self):
+        rom = self.rom()
+        first = self.movie(["f . %s %s" % (p, BLANK) for p in RUN], port1="gamepad",
+                           extra_headers=["comment first movie"])
+        pads1 = pads(19, {8: A, 9: A, 10: A})
+        pads2 = pads(19, {9: START})
+        donor = self.movie(["f . %s %s" % p for p in zip(pads1, pads2)], port1="gamepad",
+                           name="donor.rnm", extra_headers=["comment second movie"])
+        output = os.path.join(self.dir, "joined.rnm")
+        category = self.category()
+        args = ["splice", rom, first, donor, "--category", category, "--window", 5, 6,
+                "--offset", -1, "--offset", 2, "--offset", 2]
+        code, report = self.judged(*args, "--save-best", output)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["eligible"], 4)
+        self.assertEqual(report["offsets"], [-1, 2])
+        self.assertEqual([r["begin"] for r in report["trials"]], [None, 5, 5])
+        self.assertEqual((report["best"]["offset"], report["saved-frames"]), (2, 3))
+        with open(output, encoding="utf-8") as f:
+            parsed = movies.parse(f.read())
+        self.assertEqual(parsed.header["comment"], "first movie")
+        self.assertEqual(len(parsed.frames), 17)
+        self.assertEqual(parsed.frames[7].pads, (1, 8))
+        self.assertEqual(self.judged("verify", rom, output, "--category", category)[0], 0)
+
+    def test_identical_movies_and_unusable_joins(self):
+        rom = self.rom()
+        first = self.movie(RUN)
+        category = self.category()
+
+        def join(donor, *options):
+            return ["splice", rom, first, donor, "--category", category, "--window", 6, 17, *options]
+
+        code, same = self.judged(*join(first))
+        self.assertEqual(code, 0, same)
+        self.assertEqual(len(same["trials"]), 1)
+        self.assertEqual(self.tool("splice", rom, first, first, "--category", category, "--window", 19, 6)[0], 2)
+        for offset in (-7, 3):
+            self.assertEqual(self.tool(*join(first, "--offset", offset))[0], 2)
+        for donor in (self.movie(RUN, "pal.rnm", region="pal"), self.movie(RUN, "other.rnm", rom=b"other"),
+                      self.movie(RUN + ["f r ........ -"], "reset.rnm")):
+            self.assertEqual(self.tool(*join(donor))[0], 2)
+
+
+class SpeedrunRetime(Speedrun):
+    def test_cut_reduction_keeps_every_distinct_movie_once(self):
+        inputs = [movies.Frame((0, i), False, False, False) for i in range(2)]
+        for frames in product(inputs, repeat=7):
+            for delta, at in product((-3, -2, -1, 1, 2), (None, 5)):
+                reference = {frames: (None, None, 0)}
+                tail = frames
+                if at is not None:
+                    if delta < 0:
+                        tail = frames[:at] + (frames[at],) * -delta + frames[at:]
+                    else:
+                        tail = frames[:at] + frames[at + delta:]
+                width = max(1, -delta)
+                for i in range(1, 6 - width):
+                    if delta < 0:
+                        changed = tail[:i] + tail[i + width:]
+                    else:
+                        changed = tail[:i] + (tail[i],) * delta + tail[i:]
+                    reference.setdefault(changed, (i, i + width, delta))
+                edits, count = retime.changes(frames, (1, 4), delta, at)
+                self.assertEqual(count, 5 - width)
+                self.assertEqual(edits, list(reference.values()))
+
+    def test_remove_frames_and_check_the_saved_result_from_power_on(self):
+        rom = self.rom()
+        movie = self.movie(RUN)
+        category = self.category()
+        path = os.path.join(self.dir, "earlier.rnm")
+        args = ["retime", rom, movie, "--category", category, "--window", 5, 10, "--remove", 2]
+        code, report = self.judged(*args, "--save-best", path, "--jobs", 2)
+        self.assertEqual(code, 0, report)
+        self.assertEqual((code, report), self.judged(*args))
+        self.assertEqual(report["eligible"], 5)
+        # Cuts at 5 and 6 are equivalent. The three remaining edits each lose a press.
+        self.assertEqual([row["begin"] for row in report["trials"]], [None, 5, 7, 8, 9])
+        self.assertEqual([row["verdict"] for row in report["trials"][2:]], ["REJECTED"] * 3)
+        self.assertEqual(report["best"]["begin"], 5)
+        self.assertEqual(report["saved-frames"], 2)
+        self.assertEqual(report["saved-master"], self.after(rom, movie, 12)[1] - self.after(rom, path, 10)[1])
+        code, receipt = self.judged("verify", rom, path, "--category", category)
+        self.assertEqual((code, receipt["interval"]["frames"]), (0, RUN_FRAMES - 2))
+        self.assertEqual(receipt["movie-sha256"], report["best"]["movie-sha256"])
+        self.assertIn("Best change -2 input frames at frame 5", self.tool(*args)[1])
+
+    def test_repeat_copies_both_controllers_and_can_restore_a_missing_goal(self):
+        rom = self.rom()
+        second = pads(len(RUN), {8: START})
+        first = pads(len(RUN), {4: START, 8: A})
+        movie = self.movie(["f . %s %s" % pair for pair in zip(first, second)], port1="gamepad")
+        path = os.path.join(self.dir, "repeated.rnm")
+        args = ["retime", rom, movie, "--category", self.category(), "--window", 7, 10, "--repeat", 2]
+        code, report = self.judged(*args, "--save-best", path)
+        self.assertEqual(code, 0, report)
+        self.assertEqual([r["begin"] for r in report["trials"]], [None, 7, 8, 9])
+        self.assertEqual(report["trials"][0]["verdict"], "REJECTED")
+        self.assertIsNone(report["saved-master"])
+        self.assertEqual(report["best"]["begin"], 8)
+        with open(path, encoding="utf-8") as f:
+            frames = movies.parse(f.read()).frames
+        self.assertEqual(len(frames), len(RUN) + 2)
+        self.assertEqual([f.pads for f in frames[8:11]], [(1, 8)] * 3)
+        self.assertEqual(self.tool(*args, "--save-best", path)[0], 2)
+
+    def test_deduplication_and_protected_rows(self):
+        rom = self.rom()
+        tail = [BLANK, A, BLANK, A, "f r ........ -", "f p ........ -", A, A, A]
+        movie = self.movie(RUN + tail)
+        args = ["retime", rom, movie, "--category", self.category(), "--window", 20, 28]
+        code, report = self.judged(*args, "--remove", 2)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["eligible"], 5)
+        self.assertEqual([r["begin"] for r in report["trials"]], [None, 20, 26])
+        self.assertEqual(report["best"]["offset"], 0)
+        self.assertEqual(report["saved-frames"], 0)
+        self.assertIn("original movie wins", self.tool(*args, "--remove", 2)[1])
+        code, report = self.judged(*args, "--repeat", 1)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["eligible"], 7)
+        self.assertEqual([r["begin"] for r in report["trials"]], [None, 20, 21, 22, 23, 26])
+
+    def test_balance_against_a_later_row_leaves_the_suffix_on_its_frame(self):
+        rom = self.rom()
+        second = pads(len(RUN), {14: A, 15: START, 18: A})
+        movie = self.movie(["f . %s %s" % pair for pair in zip(RUN, second)], port1="gamepad")
+        category = self.category()
+        path = os.path.join(self.dir, "paired.rnm")
+        args = ["retime", rom, movie, "--category", category, "--balance-at", 14]
+        code, report = self.judged(*args, "--window", 5, 7, "--remove", 2, "--save-best", path)
+        self.assertEqual(code, 0, report)
+        self.assertEqual((report["saved-frames"], report["balance-at"]), (2, 14))
+        with open(path, encoding="utf-8") as f:
+            frames = movies.parse(f.read()).frames
+        self.assertEqual(len(frames), len(RUN))
+        self.assertEqual([i for i, f in enumerate(frames) if f.pads[0] & 1], [6, 7, 9])
+        self.assertEqual([i for i, f in enumerate(frames) if f.pads[1] & 1], [12, 13, 14, 18])
+        self.assertEqual(frames[15].pads[1], 8)
+        # Two extra A frames reach the goal early. This time remove the two
+        # distinct controller 2 inputs beginning on original frame 14.
+        path = os.path.join(self.dir, "balanced-repeat.rnm")
+        code, report = self.judged(*args, "--window", 8, 8, "--repeat", 2, "--save-best", path)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["saved-frames"], 1)
+        with open(path, encoding="utf-8") as f:
+            frames = movies.parse(f.read()).frames
+        self.assertEqual(len(frames), len(RUN))
+        self.assertEqual([i for i, f in enumerate(frames) if f.pads[1]], [18])
+
+    def test_identical_balanced_edits_and_bad_anchors(self):
+        rom = self.rom()
+        movie = self.movie(RUN + ["f r ........ -"])
+        args = ["retime", rom, movie, "--category", self.category(), "--window", 12, 16]
+        for edit in ["--remove", "--repeat"]:
+            code, result = self.judged(*args, edit, 2, "--balance-at", 18)
+            self.assertEqual(code, 0, result)
+            self.assertEqual([row["offset"] for row in result["trials"]], [0])
+            for anchor in (15, 20, 21):
+                self.assertEqual(self.tool(*args, edit, 2, "--balance-at", anchor)[0], 2)
+        self.assertEqual(self.tool(*args, "--repeat", 2, "--balance-at", 19)[0], 2)
+
+    def test_invalid_and_inconclusive_edits_do_not_create_a_movie(self):
+        rom = self.rom()
+        movie = self.movie(RUN)
+        path = os.path.join(self.dir, "unjudged.rnm")
+        args = ["retime", rom, movie, "--category", self.category(), "--save-best", path]
+        for changes in [["--remove", 0], ["--repeat", 1, "--remove", 1], ["--remove", 3],
+                        ["--repeat", 1, "--tie-break", "typo"]]:
+            self.assertEqual(self.tool(*args, "--window", 6, 7, *changes)[0], 2)
+        faulty = self.false_ratnes("if args[0] == 'run':\n"
+                                   "    with open(args[3]) as f:\n"
+                                   "        if sum(l.startswith('f ') for l in f) == 19:\n"
+                                   "            leave(1)")
+        code, report = self.judged(*args, "--window", 5, 7, "--remove", 1, executable=faulty)
+        self.assertEqual((code, report["best"]), (2, None))
+        self.assertEqual([r["verdict"] for r in report["trials"]], ["VERIFIED", "INCONCLUSIVE"])
+        self.movie(RUN, events=["e 100 . ........ ........"])
+        self.assertEqual(self.tool(*args, "--window", 5, 7, "--remove", 1)[0], 2)
+        self.assertFalse(os.path.exists(path))
+
+
+class SpeedrunTrim(Speedrun):
+    def test_retry_in_groups_and_preserve_all_split_times(self):
+        rom = self.rom()
+        pads1 = RUN.copy()
+        for i in [5, 6, 7, 8, 13, 14, 15, 16]:
+            pads1[i] = pads1[i][:6] + "B" + pads1[i][7]
+        movie = self.movie(pads1)
+        category = self.category(splits=dict(SPLITS, b="press-any:B"))
+        path = os.path.join(self.dir, "short.rnm")
+        args = ["trim", rom, movie, "--category", category, "--button", "B", "--window", 5, 16, "--radius", 1]
+        code, report = self.judged(*args, "--save-best", path)
+        self.assertEqual(code, 0, report)
+        # Moving the first press would change an optional split. The second can move.
+        self.assertEqual(report["removed"], [8, 13, 16])
+        self.assertEqual(report["trials"], 4)
+        self.assertEqual((0, report["best"]), self.judged("verify", rom, path, "--category", category))
+        with open(path, encoding="utf-8") as f:
+            frames = movies.parse(f.read()).frames
+        self.assertEqual([i for i, frame in enumerate(frames) if frame.pads[0] & 2], [5, 6, 7, 14, 15])
+        self.assertEqual([i for i, frame in enumerate(frames) if frame.pads[0] & 1], [8, 9, 11])
+        self.assertEqual(self.tool(*args, "--save-best", path)[0], 2)
+        self.assertIn("Removed 3 frames", self.tool(*args)[1])
+
+    def test_only_shorten_complete_holds_and_keep_the_last_frame_held(self):
+        rom = self.rom()
+        frames = ["f . %s %s" % (pad, A if i in (4, 5, 10, 11, 12, 13, 16) else BLANK)
+                  for i, pad in enumerate(RUN)]
+        movie = self.movie(frames, port1="gamepad")
+        args = ["trim", rom, movie, "--category", self.category(), "--button", "A",
+                "--pad", 2, "--window", 5, 16, "--radius", 10]
+        for edge, dropped in [("press", [10, 11, 12]), ("release", [11, 12, 13]), ("both", [11, 12, 13])]:
+            code, report = self.judged(*args, "--edge", edge)
+            self.assertEqual(code, 0, report)
+            self.assertEqual(report["removed"], dropped)
+        self.assertEqual(self.tool(*args, "--window", 10, 11)[0], 2)
+
+    def test_a_change_after_the_goal_still_has_to_match_the_final_state(self):
+        rom = self.rom()
+        pads1 = RUN.copy()
+        pads1[14:17] = [A] * 3
+        movie = self.movie(pads1)
+        args = ["trim", rom, movie, "--category", self.category(), "--button", "A",
+                "--edge", "release", "--window", 14, 16]
+        code, report = self.judged(*args)
+        self.assertEqual(code, 0, report)
+        self.assertEqual((report["removed"], report["trials"]), ([], 2))
+        self.assertEqual(report["original"], report["best"]["movie-sha256"])
+
+    def test_do_not_save_if_the_original_fails_or_a_trial_cannot_be_judged(self):
+        rom = self.rom()
+        movie = self.movie(RUN)
+        path = os.path.join(self.dir, "none.rnm")
+        args = ["trim", rom, movie, "--category", self.category(), "--button", "A",
+                "--window", 8, 9, "--save-best", path]
+        faulty = self.false_ratnes("""
+if args[0] == 'run':
+    with open(args[3]) as f:
+        if not [l for l in f if l.startswith('f ')][9].split()[2].endswith('A'):
+            leave(1)
+""")
+        code, report = self.judged(*args, executable=faulty)
+        self.assertEqual((code, report["best"], report["trials"]), (2, None, 1))
+        self.movie(RUN[:11])
+        code, report = self.judged(*args)
+        self.assertEqual((code, report["best"], report["trials"]), (1, None, 0))
+        self.assertFalse(os.path.exists(path))
+
+
 class SpeedrunCompare(Speedrun):
+    def test_saved_state_on_both_kinds_of_boundary(self):
+        rom = self.rom()
+        first = self.movie(RUN)
+        alt = pads(20, {4: START, 8: A, 9: A, 11: "R......A"})
+        paths = [first, self.movie(alt, "right.rnm"), first]
+        args = ["compare", rom, *paths, "--category", self.category()]
+        self.assertNotIn("states", self.judged(*args)[1]["movies"][0])
+        args += ["--state-at", "start", "--state-at", "end", "--breakdown"]
+        code, data = self.judged(*args, "--jobs", "2")
+        self.assertEqual(code, 0, data)
+        self.assertEqual((code, data), self.judged(*args))
+        ref, changed, same = (row["states"] for row in data["movies"])
+        for name, count in [("start", 4), ("end", 12)]:
+            path = os.path.join(self.dir, name + ".state")
+            done = ratnes("run", rom, "--movie", first, "--frames", count, "--save-state", path)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            with open(path, "rb") as f:
+                self.assertEqual(ref[name]["sha256"], hashlib.sha256(f.read()).hexdigest())
+            self.assertEqual(ref[name]["boundary"], count)
+            self.assertIsNone(ref[name]["different-sections"])
+            self.assertEqual(same[name]["different-sections"], [])
+            self.assertEqual(same[name]["ram-differences"], [])
+        self.assertEqual(changed["start"]["different-sections"], [])
+        self.assertIn("CONS", changed["end"]["different-sections"])
+        self.assertIn({"address": 1, "first": 1, "this": 129}, changed["end"]["ram-differences"])
+        code, text, err = self.tool(*args)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Same state as movie 1.", text)
+        self.assertIn("$0001  $01 -> $81", text)
+
+    def test_missing_state_and_wrong_boundary(self):
+        rom = self.rom()
+        paths = [self.movie(RUN[:10]), self.movie(RUN, "full.rnm")]
+        args = ["compare", rom, *paths, "--category", self.category(), "--state-at", "end"]
+        code, report = self.judged(*args)
+        self.assertEqual(code, 0)
+        short, full = report["movies"]
+        self.assertIsNone(short["states"]["end"])
+        self.assertIsNone(full["states"]["end"]["ram-differences"])
+        self.assertEqual(full["states"]["end"]["boundary"], 12)
+        self.assertEqual(self.tool(*args, "--state-at", "unknown")[0], 2)
+        false = self.false_ratnes("if '--frames' in args: args[args.index('--frames') + 1] = '13'")
+        code, report = self.judged(*args, executable=false)
+        self.assertEqual(code, 2)
+        full = report["movies"][1]
+        self.assertIn("requested split", full["state-problem"])
+        self.assertEqual(full["interval"]["frames"], RUN_FRAMES)
+        self.assertIsNone(full["states"]["end"])
+
+    def test_damaged_save_and_zero_frame_do_not_report_state_equality(self):
+        rom = self.rom()
+        movie = self.movie(RUN)
+        args = ["compare", rom, movie, movie, "--category", self.category(), "--state-at", "start"]
+        false = self.false_ratnes("""
+if '--save-state' in args:
+    done = real(args)
+    with open(args[args.index('--save-state') + 1], 'r+b') as f:
+        f.truncate(35)
+    leave(*done)
+""")
+        code, report = self.judged(*args, executable=false)
+        self.assertEqual(code, 2)
+        self.assertIn("truncated", report["movies"][1]["state-problem"])
+        self.movie([START] + RUN)
+        code, report = self.judged(*args)
+        self.assertEqual(code, 2)
+        self.assertIn("first frame", report["movies"][0]["state-problem"])
+        self.assertIsNone(report["movies"][1]["states"]["start"])
+
+    def test_segment_boundaries_and_realigned_inputs(self):
+        rom = self.rom()
+        shifted = [BLANK, BLANK] + RUN
+        # Start two frames later, gain one frame in segment one, lose one in segment two.
+        swapped = pads(22, {6: START, 9: A, 11: A, 13: A})
+        paths = [self.movie(RUN), self.movie(shifted, "shift.rnm"), self.movie(swapped, "swap.rnm")]
+        args = ["compare", rom, *paths, "--category", self.category()]
+        code, plain = self.judged(*args)
+        self.assertEqual(code, 0)
+        self.assertNotIn("segments", plain["movies"][0])
+        args.append("--breakdown")
+        code, data = self.judged(*args, "--jobs", "2")
+        self.assertEqual((code, data), self.judged(*args))
+        self.assertEqual(code, 0)
+        one, two, three = data["movies"]
+        self.assertEqual([(r["begin"], r["stop"], r["frames"]) for r in one["segments"]], [(4, 9, 5), (9, 12, 3)])
+        self.assertEqual([r["input-ranges"] for r in two["segments"]], [[], []])
+        self.assertEqual([r["difference"]["frames"] for r in three["segments"]], [-1, 1])
+        for row in one, two, three:
+            for key in "frames", "master":
+                self.assertEqual(sum(s[key] for s in row["segments"]), row["interval"][key])
+        a, b = three["segments"]
+        self.assertEqual(a["input-ranges"][-1], {"offset": 4, "frames": 1, "first": 8, "this": None})
+        self.assertEqual(b["input-ranges"][-1], {"offset": 3, "frames": 1, "first": None, "this": 13})
+        self.assertEqual(b["input-ranges"][0]["frames"], 3)
+        self.assertEqual(b["input-ranges"][0]["first-input"], A + " " + BLANK)
+        code, text, err = self.tool(*args, "--jobs", "4")
+        self.assertEqual(code, 0, err)
+        self.assertIn("first -> end  4f", text)
+        self.assertIn("movie 1 frames 9-11, here 10-12", text)
+        self.assertEqual(self.tool(*args, "--jobs", "0")[0], 2)
+
+    def test_segment_missing_backwards_and_bad_reference(self):
+        rom = self.rom()
+        paths = [self.movie(RUN[:10]), self.movie(RUN, "full.rnm")]
+        category = self.category(splits={"first": SPLITS["first"], "start": SPLITS["start"], "end": SPLITS["end"]})
+        args = ["--category", category, "--breakdown", "--jobs", "2"]
+        code, report = self.judged("compare", rom, *paths, *args)
+        self.assertEqual(code, 0)
+        a, b = [r["segments"] for r in report["movies"]]
+        self.assertEqual([s["problem"] for s in a], ["splits out of order", "missing split"])
+        self.assertIsNone(b[1]["difference"])
+        self.assertIsNone(b[1]["input-ranges"])
+        bad = self.movie(RUN, "bad.rnm", extra_headers=["savestate abc"])
+        code, report = self.judged("compare", rom, bad, *paths, *args)
+        self.assertEqual(code, 2)
+        self.assertIsNone(report["movies"][0]["segments"])
+        self.assertIsNone(report["movies"][2]["segments"][1]["difference"])
+
+    def test_segment_accounts_for_both_pads_and_event_offsets(self):
+        rom = self.rom()
+        begins = self.after(rom, self.movie(RUN), 7)[0]
+        frames = ["f . %s %s" % (pad, BLANK) for pad in RUN]
+        paths = [self.movie(frames, "at%d.rnm" % n, port1="gamepad",
+                            events=["e %d . %s %s" % (begins + n, BLANK, START)]) for n in (100, 101)]
+        code, report = self.judged("compare", rom, *paths, "--category", self.category(), "--breakdown")
+        self.assertEqual(code, 0, report)
+        change, = report["movies"][1]["segments"][0]["input-ranges"]
+        self.assertEqual((change["offset"], change["first"], change["frames"]), (3, 7, 1))
+        self.assertIn(START + " at cycle +100", change["first-input"])
+        self.assertIn(START + " at cycle +101", change["this-input"])
+
     def test_split_times_and_the_first_different_input(self):
         rom = self.rom()
         slow = pads(25, {4: START, 8: A, 9: A, 14: A})
@@ -804,6 +1898,16 @@ class SpeedrunCompare(Speedrun):
 
 
 class SpeedrunInputs(Speedrun):
+    def test_press_frames_use_the_same_indices_as_shift(self):
+        self.rom()
+        movie = self.movie(RUN)
+        code, report = self.judged("inputs", movie, "--presses")
+        self.assertEqual(code, 0)
+        self.assertEqual(report["buttons"]["1A"]["press-frames"], [8, 11])
+        self.assertEqual(report["buttons"]["1T"]["press-frames"], [4])
+        self.assertIn("frames 8, 11", self.tool("inputs", movie, "--presses")[1])
+        self.assertNotIn("press-frames", self.judged("inputs", movie)[1]["buttons"]["1A"])
+
     def test_statistics(self):
         self.rom()
         frames = ["f . %s %s" % (A if k % 2 else BLANK, BLANK) for k in range(130)]

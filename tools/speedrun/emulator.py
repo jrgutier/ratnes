@@ -6,7 +6,8 @@ together: a `Replay` with `refused` set. Anything else, a crash, a message that
 is not known, output that doesn't add up, is an `Unjudged`, which no caller may
 take for a verdict on the run.
 """
-from collections import namedtuple
+from collections import deque, namedtuple
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 import hashlib
 import os
@@ -40,6 +41,22 @@ class Unjudged(Exception):
     """`ratnes` could not say what the movie does."""
 
 
+def ordered_replays(attempt, items, jobs):
+    """Keep command-line order and at most jobs pending or completed replays in memory."""
+    if jobs == 1:
+        for item in items:
+            yield attempt(item)
+        return
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        pending = deque()
+        for item in items:
+            pending.append(pool.submit(attempt, item))
+            if len(pending) == jobs:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+
+
 class Replay:
     """What one replay showed.
 
@@ -57,6 +74,7 @@ class Replay:
         self.refused = None
         self.splits = {}
         self.missing = []
+        self.omitted_splits = False
         self.interval = None
         self.backwards = False
         self.totals = None
@@ -134,12 +152,15 @@ class Emulator:
         except (OSError, ValueError):
             raise Unjudged("ratnes movie convert left no movie")
 
-    def replay(self, rom, movie, region, splits, start, end, state_file=None, frame_starts=False):
+    def replay(self, rom, movie, region, splits, start, end, state_file=None, frame_starts=False,
+               *, stop_on_miss=False):
         """Replays the movie from `start` to `end`. `splits` maps names to events.
 
         `ratnes` prints no split at all if one is missing or if the interval runs
         backwards. The movie is then replayed once more without what was wrong, to
-        learn the rest.
+        learn the rest. A movie edit that already missed a required endpoint
+        can skip that second replay if it needs neither the other splits nor
+        the saved state.
         """
         found = Replay()
         wanted = dict(splits)
@@ -168,6 +189,10 @@ class Emulator:
             backwards = lines == ["ratnes: interval '%s..%s' ends before it starts" % (start, end)]
             if code == 1 and missing and len(missing) == len(lines) and not found.missing:
                 found.missing = missing
+                if stop_on_miss and not frame_starts and timed and (start in missing or end in missing):
+                    read_replay(found, out, region, [], None, False)
+                    found.omitted_splits = True
+                    return found
                 for name in missing:
                     del wanted[name]
                 timed = timed and start in wanted and end in wanted

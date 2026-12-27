@@ -121,6 +121,34 @@ class MaskPlan(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid conflict"):
                 next(stream)
 
+    def test_shared_prefix_keeps_the_cached_counts_private(self):
+        n = plans.BLOCK_CELLS
+        prefix = [(i, (1, 4, 2)[i % 3]) for i in range(3 * n)]
+        rows = [(k, 7, prefix + [(i, k) for i in range(3 * n, 4 * n + k)])
+                for k in (1, 2, 3)]
+        plan = plans.Plan(build(rows))
+        expected = [(k, pc, [(i, len(v)) for i, v in cells.items()])
+                    for k, pc, cells in plan.queries()]
+        actual = []
+        for k, pc, groups in plan.weights():
+            actual.append((k, pc, list(groups.items())))
+            groups.clear()
+        self.assertEqual(actual, expected)
+
+    def test_cached_prefix_rechecks_the_join_and_mutable_input(self):
+        n = plans.BLOCK_CELLS
+        cells = [(i, 1) for i in range(4 * n)]
+        for pos in (1, 3 * n):
+            with self.subTest(position=pos):
+                data = build([(0, 7, cells), (1, 7, cells)])
+                stream = plans.Plan(data).weights()
+                next(stream)
+                # Repeat the preceding cell inside the prefix or at the join.
+                start = len(data) - (len(cells) - pos) * plans.CELL.size
+                struct.pack_into("<H", data, start, pos - 1)
+                with self.assertRaisesRegex(ValueError, "invalid conflict"):
+                    next(stream)
+
     def test_unrelated_blocks_and_short_rows_match_cell_lists(self):
         rng = random.Random(22)
         rows = [(key, 7, [(c, rng.randrange(1, 8)) for c in range(size)])

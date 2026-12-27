@@ -85,11 +85,11 @@ def _decode(data, kinds, counts):
     return prev, groups
 
 
-def _weights(data, kinds, decode):
-    """Reuse identical runs within a sweep, including a short final block."""
+def _blocks(data, kinds, decode, prev=-1, groups=None):
+    """Extend the counts, checking order across every block boundary."""
     size = BLOCK_CELLS * CELL.size
-    groups = {}
-    prev = -1
+    if groups is None:
+        groups = {}
     for start in range(0, len(data), size):
         # A Plan can be backed by a mutable buffer. Keep immutable cache keys
         # and check the boundary against this row even on a cache hit.
@@ -99,7 +99,19 @@ def _weights(data, kinds, decode):
         prev, partial = decode(block, kinds, True)
         for index, n in partial.items():
             groups[index] = groups.get(index, 0) + n
-    return groups
+    return prev, groups
+
+
+def _weights(data, kinds, decode, prefix):
+    """Share a long prefix when the last conflicts vary between rows."""
+    size = BLOCK_CELLS * CELL.size
+    split = (len(data) // size - 1) * size
+    if split < 2 * size:
+        return _blocks(data, kinds, decode)[1]
+    # Retain immutable bytes and counts only within this sweep. Even a hit
+    # has to validate the first suffix cell against the last prefix cell.
+    prev, counts = prefix(bytes(data[:split]), kinds, decode)
+    return _blocks(data[split:], kinds, decode, prev, counts.copy())[1]
 
 
 class Plan:
@@ -129,6 +141,10 @@ class Plan:
         position = 0
         seen = set()
         decode = lru_cache(maxsize=512)(_decode) if counts and self.count > 1 else None
+        if decode is not None:
+            # Each histogram contains at most one entry per mask or cell.
+            capacity = min(128, 32768 // max(1, min(2051, len(self.masks))))
+            prefix = lru_cache(maxsize=capacity)(_blocks)
         for _ in range(self.count):
             kinds = len(self.masks)
             key, pc, n = QUERY.unpack_from(self.body, position)
@@ -138,10 +154,11 @@ class Plan:
             position += QUERY.size
             data = take(self.body, position, n * CELL.size)
             if decode is not None and n >= 2 * BLOCK_CELLS:
-                groups = _weights(data, kinds, decode)
+                groups = _weights(data, kinds, decode, prefix)
                 # Unrelated rows rarely share work. Fall back to one pass.
                 info = decode.cache_info()
                 if info.misses >= 64 and info.hits * 4 < info.misses:
+                    prefix.cache_clear()
                     decode = None
             else:
                 _, groups = _decode(data, kinds, counts)

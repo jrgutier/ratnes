@@ -77,6 +77,11 @@ def measure(report, start, end):
         result["clock_audit"] = timing(report["clock_audit"], pictures, start - first, end - first)
         result["scope"] = ("Assumes the marked pictures are the first to show each event. "
                            "Clock alternatives keep this movie and the image limits fixed.")
+    if "cue_audit" in report:
+        from .onset import recorded
+        cues = recorded(report, a, b)
+        if cues is not None:
+            result["cue_audit"] = cues
     edits = report.get("search", {}).get("clock_edits")
     if edits:
         between = [e["shift"] for e in edits if start < e["video_frame"] <= end]
@@ -157,6 +162,9 @@ def describe(result):
         for point in (a, b):
             if "warning" in point:
                 lines.append(f"Cannot bracket picture {point['video_frame']}, {point['warning']}.")
+    if "cue_audit" in result:
+        from .onset import describe as describe_cues
+        lines.append("Saved cue check. " + describe_cues(result["cue_audit"]))
     return "\n".join([*lines, result["scope"]])
 
 

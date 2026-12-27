@@ -14,11 +14,13 @@ def chunk(tag, data):
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
 
-def png(rgb):
-    """Fixed-size, unfiltered RGB8 PNG for embedding. No imaging library required."""
-    header = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
-    stride = WIDTH * 3
-    rows = b"".join(b"\0" + rgb[i:i + stride] for i in range(0, RGB_SIZE, stride))
+def png(rgb, width=WIDTH, height=HEIGHT):
+    """Unfiltered RGB8 PNG for embedding. No imaging library required."""
+    if len(rgb) != width * height * 3 or not (0 < width <= WIDTH and 0 < height <= HEIGHT):
+        raise ValueError("invalid review image dimensions")
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    stride = width * 3
+    rows = b"".join(b"\0" + rgb[i:i + stride] for i in range(0, len(rgb), stride))
     data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
     return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
@@ -146,6 +148,8 @@ def page(report, gallery):
     model = {key: report[key] for key in fields}
     if "timing" in report:
         model["timing"] = report["timing"]
+    if "cue_audit" in report:
+        model.update(cue_audit=report["cue_audit"], cue_patches=report["cue_patches"])
     if "clock_audit" in report:
         model["clock_audit"] = {k: v for k, v in report["clock_audit"].items() if k != "alternatives"}
     if "edge_audit" in report:

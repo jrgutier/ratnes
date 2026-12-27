@@ -110,6 +110,10 @@ def remeasure(source, reference, info, data, opts, review):
         report["timing"] = measure(report, *data["marks"])
         if not opts.raw:
             source_times(report["timing"], opts.video)
+        if getattr(opts, "cues", None):
+            from .onset import check as check_cues
+            patches = report.setdefault("cue_patches", []) if review else None
+            report["cue_audit"] = check_cues(capture, reference, opts, data, report["timing"], patches)
     return report, gallery.encode(matcher, capture) if gallery else None
 
 
@@ -131,6 +135,33 @@ def check(options, data, opts):
             return remeasure(capture, ref, info, data, opts, options.review)
 
 
+def checks(parser, options, data):
+    opts = parameters(parser, options, data)
+    opts.progress = options.progress
+    data.pop("clock_audit", None)
+    data.pop("cue_audit", None)
+    opts.audit_clock = options.audit_clock
+    cli.check_clock(parser, opts)
+    if options.time:
+        data["marks"] = options.time
+        validate(data)
+    opts.cues = options.cues
+    if options.cues:
+        from .onset import area
+        if not data["marks"] or not data["marks"][0]:
+            parser.error("--cues requires --time or saved marks, with a preceding picture for each")
+        if opts.track is None and opts.backtrack is None:
+            parser.error("--cues needs a recorded --track or --backtrack tile limit")
+        opts.cue_window = 8 if options.cue_window is None else options.cue_window
+        if not 1 <= opts.cue_window <= 120:
+            parser.error("--cue-window must be between 1 and 120 rows")
+        for box in opts.cues:
+            area(opts, box)
+    elif options.cue_window is not None:
+        parser.error("--cue-window needs --cues")
+    return opts
+
+
 def verify_main(argv):
     parser = argparse.ArgumentParser(prog="sentar verify", description=(
         "Recheck an RNM and image measurements without rerunning the input search."))
@@ -144,6 +175,10 @@ def verify_main(argv):
                         help="check all ordered placements within N rows under recorded image limits (1..16)")
     parser.add_argument("--time", type=int, nargs=2, metavar=("FIRST", "LAST"),
                         help="replace any marks with two source picture numbers")
+    parser.add_argument("--cues", type=cli.coordinates, nargs=2, metavar=("X,Y,W,H", "X,Y,W,H"),
+                        help="check the two marked transitions in explicit rectangles, even inside masks")
+    parser.add_argument("--cue-window", type=int, metavar="N",
+                        help="search up to N rows either side of each mapped mark, default 8 (1..120)")
     parser.add_argument("--builder", action="store_true", help="replay on the builder, measure video here")
     parser.add_argument("--send-rom", action="store_true", help="use a local ROM with the builder")
     parser.add_argument("--send-movie", dest="send_candidate", action="store_true", help="use a local RNM with the builder")
@@ -155,18 +190,15 @@ def verify_main(argv):
         parser.error("use nonnegative --progress and only send files with --builder")
     cli.check_paths(parser, options, [options.output] if options.output else [])
     data = read(options.record or Path(options.candidate).with_suffix(".json"))
-    opts = parameters(parser, options, data)
-    opts.progress = options.progress
-    data.pop("clock_audit", None)
-    opts.audit_clock = options.audit_clock
-    cli.check_clock(parser, opts)
-    if options.time:
-        data["marks"] = options.time
-        validate(data)
+    opts = checks(parser, options, data)
     report, gallery = check(options, data, opts)
     if "clock_audit" in report:
         data["clock_audit"] = report["clock_audit"]
         print(describe_clock(report["clock_audit"]))
+    if "cue_audit" in report:
+        from .onset import describe as describe_cues
+        data["cue_audit"] = report["cue_audit"]
+        print(describe_cues(report["cue_audit"]))
     if options.review:
         with options.review.open("x", encoding="utf-8") as out:
             out.write(page(report, gallery))

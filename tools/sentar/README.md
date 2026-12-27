@@ -23,6 +23,7 @@ power-on state, palette, camera or a search that discarded the right branch.
 | A successful or partial tracking pass | [`--extend run.json`](#resume-a-partial-search) | Reopen the tail and continue with the previous geometry and controls |
 | A previously aligned recording | Add [`--map prior.json`](#repeat-a-comparison-on-the-same-clock) | A new search or candidate check on the same picture schedule |
 | A movie and its sentar report | [`python3 tools/sentar verify game.nes capture.mp4 guess.rnm`](#independently-check-a-reconstruction) | A fresh replay and comparison against the original measurements |
+| A timer or finish cue outside the search area | [`verify --cues`](#independently-test-two-visible-events) with two rectangles | A second timing measurement from adjacent pictures, plus before and after crops |
 | Two movies from one video | [`python3 tools/sentar inputs one.rnm two.rnm`](#compare-two-recovered-movies) | Agreement on the video clock, including missed presses and extra releases |
 | A known opening somewhere in a stream | `python3 tools/sentar sync game.nes video.mp4 --prefix opening.rnm -o times.json` | Candidate video and movie rows and presentation times |
 | A good opening with the wrong animation phase | [Fit the Start press](#fit-the-start-press) with `--candidate opening.rnm --start 195 --fit-menu 24` | A retimed movie and alternative waits, with the gameplay held fixed |
@@ -956,6 +957,40 @@ an untrusted recording or record, establish which inputs were unique,
 or repeat a button audit. Read the full report for those search results.
 The regenerated review shows one candidate. Use `--map` with the compact
 record or the full report for new searches or different error settings.
+
+### Independently test two visible events
+
+`verify --cues` compares the picture before each mark with the first
+picture showing the event. Choose two rectangles in normalized NES
+coordinates. For these comparisons only, they **override the masks**.
+This lets you check the timer after recovering gameplay with the HUD
+hidden. Anyone receiving the HTML can see those crops.
+
+```sh
+python3 tools/sentar verify 'Super Mario Bros. + Duck Hunt (USA).nes' '4 57.mp4' \
+    tools/sentar/examples/kryisu-hidden.rnm --time 664 18542 \
+    --cues 204,22,30,12 205,96,47,64 --review transitions.html -o transitions.json
+python3 tools/sentar time transitions.json 664 18542
+```
+
+For each mark, inspect up to eight RNM rows on either side of the
+assigned row. Change the radius with `--cue-window N` (1–120). Apply
+the recorded tile and pixel limits to just the rectangle. A row is a
+match when its predecessor matches only the earlier observation and
+the row itself matches only the later one, using one registration for
+both. The review shows those four crops for each unique match. The
+result keeps every match and counts ordered pairs. The interval is
+unique only when there is one such pair. A cropped opening or a mark
+at the end of a movie can limit the window.
+
+This check needs a recorded `--track` or `--backtrack` bound, and a
+video picture before each mark. If the first mark starts the selected
+clip within a longer file, sentar reads the preceding picture separately.
+An edit, a dropped picture or an overlay can leave no adjacent pair.
+The cue check cannot prove that no pictures were dropped. It makes no
+change to the recorded clock or inputs. A plain `verify` discards
+previous cue results. Supply the rectangles again to recompute them.
+The compact JSON stores the measurements, never the images.
 
 ### Compare two recovered movies
 

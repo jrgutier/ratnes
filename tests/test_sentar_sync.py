@@ -24,7 +24,7 @@ from tools.sentar.input_chart import chart
 from tools.sentar.calibrate import Registered, estimate, excluded, mapping
 from tools.sentar.capture import Capture, RGB_SIZE
 from tools.sentar.cli import arguments, validate
-from tools.sentar import clock_audit, history, late_clock
+from tools.sentar import clock_audit, history, late_clock, onset
 from tools.sentar.clockfit import candidates, fit_counter, smooth
 from tools.sentar.continuation import controls, seam
 from tools.sentar.challenge import measure, replacements, windows
@@ -86,6 +86,41 @@ def defaults():
 
 
 class SentarVideoSync(unittest.TestCase):
+    def test_cues_see_explicit_masked_areas_and_require_distinguishable_transitions(self):
+        opts = defaults()
+        opts.track, opts.ignore = 3, [(20, 20, 16, 16)]
+        view = onset.area(opts, (20, 20, 16, 16))
+        self.assertEqual((view.pixels, opts.ignore), (256, [(20, 20, 16, 16)]))
+        off, on = bytes(RGB_SIZE), bytes([168]) * RGB_SIZE
+        rows = [(i, view.project(p)) for i, p in enumerate([off, on, on, off, on], 20)]
+        self.assertEqual(onset.candidates(view, rows, off, on), {21: (0, 0), 24: (0, 0)})
+        self.assertEqual(onset.candidates(view, rows, off, off), {})
+        opts.track = 255
+        self.assertEqual(onset.candidates(onset.area(opts, (20, 20, 16, 16)), rows, off, on), {})
+        opts.shift = 2
+        for invalid in [(1, 10, 50, 8), (10, 10, 0, 10), (20, 12, 10), (90, 200, 20, 44)]:
+            with self.assertRaises(ValueError):
+                onset.area(opts, invalid)
+
+    def test_cue_pair_order_and_timing_uniqueness(self):
+        def span(a, b):
+            return onset.interval(dict(rows=a), dict(rows=b), "ntsc")
+        self.assertEqual(span([10, 11], [9, 10])["status"], "unresolved")
+        self.assertEqual(span([], [20])["pairs"], 0)
+        self.assertEqual(span([10, 11], [11, 12]), dict(status="ambiguous", pairs=3, range=[1, 2]))
+        only = span([2, 100], [99])
+        self.assertEqual((only["status"], only["frames"], only["elapsed"]), ("unique", 97, "0:01.614"))
+        first = dict(video_frame=1, movie_frame=2, rows=[2])
+        last = dict(video_frame=98, movie_frame=99, rows=[99])
+        audit = onset.result(first, last, 8, "ntsc")
+        report = dict(cue_audit=audit, movie_frames=100, region="ntsc")
+        audit["interval"]["frames"] = 0
+        self.assertEqual(onset.recorded(report, first, last)["interval"]["frames"], 97)
+        self.assertIsNone(onset.recorded(report, first, dict(last, video_frame=99)))
+        audit["end"]["rows"] = [100]
+        with self.assertRaises(ValueError):
+            onset.recorded(report, first, last)
+
     def test_clock_bounds_match_every_ordered_assignment_in_short_sequences(self):
         rng = random.Random(8713)
         for _ in range(300):
@@ -2210,6 +2245,30 @@ class SentarSyncReplay(unittest.TestCase):
             self.assertEqual(replay["clock_audit"]["ambiguous"], 0)
             self.assertEqual(replay["timing"]["clock_audit"]["mapped_range"], [4, 4])
             self.assertNotIn("same_raw", replay["mapping"])
+
+    def test_verify_cues_also_check_the_unselected_predecessor_and_masked_pixels(self):
+        pictures = frames(self.game, [0, 0, 1, 1, 0, 2, 2, 1])
+        result = self.invoke("cue", pictures, "--skip", 2, "--start", 9, "--track", 0,
+                             "--pads", ".,A,B", "--time", 2, 6, "--ignore", "0,152,256,32")
+        self.assertIsNone(result["timing"]["frame_range"])
+        output = self.root / "validation.json"
+        review = self.root / "validation.html"
+        cmd = [sys.executable, "-B", str(SENTAR), "verify", str(self.game), str(self.raw),
+               str(self.root / "cue.rnm"), "--ratnes", RATNES, "--cues", "0,152,256,32", "0,152,256,32"]
+        bad = subprocess.run(cmd + ["--cue-window", "0"], timeout=90, capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("--cue-window", bad.stderr)
+        check = subprocess.run(cmd + ["-o", str(output), "--review", str(review)], timeout=90,
+                               capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        saved = json.loads(output.read_text())
+        self.assertEqual(saved["cue_audit"]["start"]["rows"], [9])
+        self.assertEqual(saved["cue_audit"]["end"]["rows"], [13])
+        self.assertEqual(saved["cue_audit"]["interval"]["frames"], 4)
+        self.assertEqual(interval(saved, 2, 6)["cue_audit"]["interval"]["frames"], 4)
+        self.assertNotIn("cue_audit", interval(saved, 3, 6))
+        self.assertIn("cue_patches", review.read_text())
+        self.assertNotIn("data:image", output.read_text())
 
     def test_verify_recomputes_a_retimed_replay_and_checks_the_record(self):
         clean = frames(self.game, [1] * 4 + [2] * 4 + [0] * 4)

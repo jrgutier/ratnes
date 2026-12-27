@@ -5,6 +5,7 @@ observations and stages so the entire search can be repeated with --plan.
 """
 from __future__ import annotations
 
+from copy import copy
 from statistics import median
 
 from .smb_beam import camera, coins, points
@@ -40,6 +41,25 @@ class Planner:
 
     def add(self, *args, **kwargs):
         self.choose(self.attempt(*args, **kwargs))
+
+    def chain(self, first, middle, last):
+        """Try neighbouring picture times without repeating the expensive first search."""
+        fork = copy(self)
+        wall = fork.attempt(**first)
+        for delta in (0, -1, 1):
+            fork.cursor = wall[2]
+            approach = fork.attempt(**dict(middle, offset=middle["offset"]+delta))
+            fork.cursor = approach[2]
+            try:
+                pipe = fork.attempt(**last)
+            except ValueError as error:
+                if not delta:
+                    original = error
+                continue
+            for choice in (wall, approach, pipe):
+                self.choose(choice)
+            return
+        raise original
 
     def room(self, group, shift=0):
         cursor = self.cursor
@@ -170,15 +190,15 @@ def ceiling(planner, group):
     target = exit_pose[1]
     xs = [p[2] for p in rows if abs(p[1]-target) <= 12 and p[8] >= 750]
     planner.add("beam", "4-2 underground", rows, width=84, end=take+5)
-    planner.add("clip", "4-2 low ceiling", through=take-8, take=[take-3, take+3],
-                reverse=[brake-5, brake+3], end=target, scroll=exit_pose[4],
-                min_x=plateau+112, coins=exit_pose[5], screen_x=round(median(xs)))
-    return rows
+    return rows, dict(method="clip", name="4-2 low ceiling", through=take-8,
+                      take=[take-3, take+3], reverse=[brake-5, brake+3], end=target,
+                      scroll=exit_pose[4], min_x=plateau+112, coins=exit_pose[5],
+                      screen_x=round(median(xs)))
 
 
 def climb(planner, group):
     """Identify the last two jumps before the down pipe into the upper warp."""
-    rows = ceiling(planner, group)
+    rows, clip = ceiling(planner, group)
     scroll = rows[-1][4]
     entry = next(p[1] for p in rows if p[4] >= scroll) + 2
     last = [p for p in rows if entry-150 < p[1] < entry and p[8] >= 800]
@@ -188,10 +208,21 @@ def climb(planner, group):
     high = max((p for p in last if low+30 < p[1] < entry-42), key=lambda p: p[3])[1]
     turns = [[t-6, t+8, "ACCEL"] for t in (low, high)]
     expect = [[t+2, t+11, "face", 2, 26] for t in (low, high)]
-    planner.add("beam", "4-2 approach", rows, width=96, end=entry-24, windows=turns,
-                facing=6, destination=47, offset=1, expect=expect)
+    approach = dict(method="beam", name="4-2 approach", targets=rows, width=96, end=entry-24,
+                    windows=turns, facing=6, destination=47, offset=1, expect=expect)
     timer = group["events"]["timer"][-1][1]
-    planner.add("pipe", "4-2 pipe", end=entry, scroll=scroll, destination=47, timer=timer)
+    exit_job = dict(method="pipe", name="4-2 pipe", end=entry, scroll=scroll, destination=47, timer=timer)
+    # Rounding a detected sprite a pixel differently can change the exit
+    # subpixel and miss the pipe hundreds of ticks later. Keep the measured
+    # scroll, timer and destination fixed while testing the neighbours.
+    for shift in (0, -1, 1, -2, 2):
+        try:
+            planner.chain(dict(clip, screen_x=clip["screen_x"]+shift), approach, exit_job)
+            return
+        except ValueError as error:
+            if not shift:
+                original = error
+    raise original
 
 
 def platforms(planner, group, world):

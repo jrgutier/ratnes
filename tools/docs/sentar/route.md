@@ -120,6 +120,31 @@ colour match within four rows for each opening picture. Tied screen hashes
 mean the rendered opening cannot distinguish those starts. Inspect both
 passes and the original frames before interpreting any discrepancy.
 
+### Check timing separately
+
+Use the same trimmed clip with the saved pictures and the camera calibration.
+
+```sh
+python3 tools/sentar continuity attempt.mkv --route attempt -o timing
+```
+
+This check uses no controller inputs or fitted frame pairings. It compares
+playfield contrast against every replay row within 120 frames of the
+nominal clock, then compares soundtrack peaks on a separate clock.
+`pictures.csv` preserves timestamps, decoded YUV420p hashes and local
+matches. `contrast.u16.gz` contains 241 little-endian 16-bit scores per
+picture, scaled by 10,000 in increasing row order. The center is the
+nearest nominal row. Scores of at least 0.45 with a margin of 0.02 over
+rows six or more frames away qualify unless at the search boundary.
+
+`windows.json` compares the two and five seconds on either side of
+each tested boundary. `continuity.json` records coverage and observations
+for review. A missing signal can mean an ambiguous or silent window.
+The clocks share the same proposed replay. They cannot certify authenticity.
+Omit `--route` to inspect a video alone. Add `--region hand=X,Y,W,H`
+to measure movement in an inset. `--first-picture N` labels a trimmed
+clip with original picture numbers. It does not seek.
+
 ### Limits of this search
 
 This is an experimental, hand-designed search for one fast small-Mario

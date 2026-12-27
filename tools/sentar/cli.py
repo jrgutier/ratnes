@@ -118,7 +118,7 @@ def arguments():
         "Infer controller inputs from video using ratnes. A replay cannot establish cheating."),
         epilog="Other commands: sync (opening), splits (transfer marks), time (marked events), "
                "scan (known TAS), compare (two recordings), tally (counter changes), verify (fresh replay), "
-               "inputs (two RNMs), route (SMB from power-on without a reference movie).",
+               "inputs (two RNMs), route (SMB from power-on), continuity (picture and sound timing).",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     recording_options(parser)
     result_options(parser)
@@ -804,6 +804,9 @@ def extract_main(argv):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
+        if argv and argv[0] == "continuity":
+            from .continuity import continuity_main
+            return continuity_main(argv[1:])
         if argv and argv[0] == "route":
             from .route import route_main
             return route_main(argv[1:])

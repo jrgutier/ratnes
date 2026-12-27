@@ -75,7 +75,12 @@ def transitions(row, i, shifts):
     running = nearby.count(5) + nearby.count(10) >= 10 and nearby.count(4) + nearby.count(3) < 4
     repeats = preceding[-5:].count(0) if running else 0
     # Three repeated images can hide a 20 px advance that aliases to 4.
-    return [motion_cost(row, j, running, repeats) for j in range(21 if repeats >= 3 else 17)]
+    costs = [motion_cost(row, j, running, repeats) for j in range(21 if repeats >= 3 else 17)]
+    # A flash on an otherwise stationary floor can make a full tile
+    # displacement marginally cheaper than zero. Both have the same phase.
+    if nearby.count(0) >= max(4, len(nearby) * .8):
+        costs[16] += 1.
+    return costs
 
 
 def scroll(rows):

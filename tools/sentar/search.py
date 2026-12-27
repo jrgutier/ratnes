@@ -137,6 +137,7 @@ class Search:
                     video = self.machine.step(pad)[0]
                     self.insert(table, parent, i, pad, 2, video, extend(chain, video))
                 if self.exhaustive and len(table) > self.options.max_states:
+                    self.stats["peak_states"] = len(table)
                     self.failure = "state_limit"
                     return []
         return list(table.values())
@@ -169,6 +170,7 @@ class Search:
             if not children:
                 self.failure = self.failure or "no_match"
                 self.stats["stopped_at_step"] = i
+                self.stats["video_frames"] = [n + self.options.skip for n in self.matcher.groups[i]]
                 return []
             self.stats["peak_states"] = max(self.stats["peak_states"], len(children))
             frontier = self.prune(children, i)
@@ -176,3 +178,24 @@ class Search:
                 print(f"sentar {i + 1}/{total} steps, {len(frontier)} states, "
                       f"{self.stats['trials']} trials", file=sys.stderr, flush=True)
         return sorted(frontier, key=Node.rank)
+
+
+@dataclass
+class Solution:
+    pads: list
+    alignment: list
+    possible: list
+    histories: int
+    state: bytes
+    chain: bytes
+    loss: int
+    slips: int
+    scope: str
+
+    @classmethod
+    def extract(cls, frontier, exhaustive):
+        winner = frontier[0]
+        pads, alignment = witness(winner)
+        possible, ways = support(frontier, winner)
+        return cls(pads, alignment, possible, ways, winner.state, winner.chain, winner.loss,
+                   winner.slips, "all_matches" if exhaustive else "retained_ties")

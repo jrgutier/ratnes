@@ -12,6 +12,10 @@ A mismatch can come from timing, an unmodelled button combination, a different R
 power-on state, palette, camera or a search that discarded the right branch.
 **Never use a match or a mismatch alone to accuse a player.**
 
+[Experiments and reproduction commands](experiments.md) include a 270-frame
+recovery from power-on, a simulated off-axis recording and an exhaustive test
+of whether a specific pair of pictures requires opposing directions.
+
 ## Start with a short clip
 
 Run from the repository root with Python 3.9+, FFmpeg and ffprobe. No Python packages
@@ -61,7 +65,9 @@ python3 tools/sentar game.nes clip.mkv --prefix opening.fm2 --start 190 \
 - `--pads` is the alphabet of allowed controller bytes. Use `.` for idle and
   combinations of `RLDUTSBA` for Right, Left, Down, Up, Start, Select, B, A.
   The default tries 20 common choices. `--pads all` includes all 256 bytes,
-  even opposing directions. The second controller stays released in the inferred
+  even opposing directions. `--pads no-opposites` tries all 144 bytes without
+  Left+Right or Up+Down. This is a search restriction, not a judgment about a
+  controller or a category. The second controller stays released in the inferred
   segment. No resets, subframe inputs or game-specific RAM rules are inferred.
 
 ### Handle a recording
@@ -72,7 +78,9 @@ python3 tools/sentar game.nes phone.mp4 --skip 15 --frames 90 \
     --ignore 0,0,256,24 --jitter 1 -o attempt.rnm
 ```
 
-- Use `--crop X,Y,W,H` for borders, or `--corners` for the four fixed corners of
+- `--crop auto` asks FFmpeg to detect black bars over up to 300 pictures.
+  Inspect the resulting `settings.crop`. A dark game can fool the detector.
+  Use `--crop X,Y,W,H` for known borders, or `--corners` for the four fixed corners of
   a TV, in source pixels ordered top left, top right, bottom left, bottom right.
   FFmpeg rectifies and area-resamples the screen to 256×240.
 - `--overscan 8` maps a 224-line picture to rows 8–231. Repeat `--ignore X,Y,W,H`
@@ -107,6 +115,22 @@ Expect roughly pictures × beam × pad choices × (1 + lookahead) frame evaluati
 at native rate. A wider beam and a more focused pad list can help. The best result
 may still be a poor fit. Even one surviving history does not imply uniqueness.
 
+**Looking back.** `--refine N` can fix a choice whose effect first appeared long
+after the beam discarded it. Holding the timing map and all other inputs fixed, try
+every allowed substitution in every inferred movie row. Replay its suffix until it
+rejoins the original savestate, reaches the end or cannot beat the best loss even
+with a perfect remaining suffix. Apply the best strict improvement and repeat up to
+N changes. This is a local search. It can miss fixes requiring several changes at
+once. Each pass takes up to a quadratic number of frame steps in the clip length,
+times the number of pad choices. Use short clips.
+
+`--audit` checks each single-row substitution against **every raw emulated frame**
+through the end of the clip, including unobserved frames. It stops on a different
+raw picture or exact state reconvergence. This runs automatically after refinement.
+Each alternative in this mode is a witness for one change to the chosen movie.
+The test is stricter than looking alike after capture. The last input of a game
+with delayed reactions can remain completely unknown.
+
 **Exhaustive mode** is for short, well-aligned clips.
 
 ```sh
@@ -116,7 +140,9 @@ python3 tools/sentar game.nes lossless.mkv --start 7 --frames 5 \
 
 `--exhaustive T` retains every history satisfying a hard bound of T on **each**
 unmasked 8-bit RGB channel on every picture. Zero means exact normalized RGB.
-Every allowed shift is checked. Timing and start must be fixed. Equal complete
+`--outliers N` allows up to N pixels per picture to exceed T. A pixel counts once
+even if all three channels differ. The first shift within bounds is accepted, and
+each pad history is counted once regardless of how many shifts fit. Timing and start must be fixed. Equal complete
 savestates share all future trials, with a graph of incoming edges for counting and
 finding alternatives. A picture alone never identifies a state. This can grow
 exponentially. Exceeding `--max-states` stops the run as inconclusive. This is a
@@ -139,7 +165,9 @@ finite search in Python, outside the formal proofs of the emulator.
   These are marginal sets. Mixing choices from separate histories may fail.
   `histories` counts matching input strings in exhaustive mode. In beam mode it
   counts retained histories tied in loss, slip count and length, including distinct
-  alignments. Counts are decimal strings or hexadecimal for very large counts.
+  alignments. With `--audit` or `--refine` it instead counts the chosen movie plus
+  individual substitutions preserving its raw pictures. Check `history_scope`
+  for the distinction. Counts are decimal strings or hexadecimal for very large counts.
 - The report also records the search limits, input alphabet, screen geometry and
   SHA-256 hashes of the video, ROM, prefix if any, executable and resulting movie.
 

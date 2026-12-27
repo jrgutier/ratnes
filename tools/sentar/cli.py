@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from tools.video.movie_util import PAD_ORDER
+from tools.video.movie_util import PAD_ORDER, parse_pad_str
 from tools.video.pipe_client import PipeClientError
 from .capture import Capture, HEIGHT, WIDTH, decode, digest
 from .replay import ROOT, solve
@@ -21,6 +21,9 @@ DEFAULT_PADS = ".,A,B,BA,T,S,U,D,L,R,LA,RA,LB,RB,LBA,RBA,UL,UR,DL,DR"
 def pads(text):
     if text.lower() == "all":
         return list(range(256))
+    if text.lower() == "no-opposites":
+        forbidden = (parse_pad_str("RL"), parse_pad_str("UD"))
+        return [p for p in range(256) if all(p & pair != pair for pair in forbidden)]
     result = []
     for token in text.upper().split(","):
         token = token.strip()
@@ -36,6 +39,10 @@ def pads(text):
 
 def coordinates(text):
     return tuple(int(v) for v in text.split(","))
+
+
+def viewport(text):
+    return "auto" if text == "auto" else coordinates(text)
 
 
 def rate(text):
@@ -67,7 +74,8 @@ def arguments():
     source.add_argument("--fps", type=rate, help="override timestamps with a rate or native (one per step)")
     source.add_argument("--raw", action="store_true", help="packed 256x240 RGB24 file, default native rate")
     box = source.add_mutually_exclusive_group()
-    box.add_argument("--crop", type=coordinates, metavar="X,Y,W,H", help="source viewport")
+    box.add_argument("--crop", type=viewport, metavar="X,Y,W,H|auto",
+                     help="source viewport or auto to detect black bars")
     box.add_argument("--corners", type=coordinates, metavar="X0,Y0,...,X3,Y3",
                      help="screen corners in source pixels, TL TR BL BR")
     source.add_argument("--overscan", type=int, default=0, help="NES rows absent at both top and bottom")
@@ -78,17 +86,23 @@ def arguments():
     search.add_argument("--prefix", help="known .rnm or .fm2 opening, on the same host as the ROM")
     search.add_argument("--start", type=int, help="known movie rows or idle frames before picture 0")
     search.add_argument("--find-start", type=int, default=0, metavar="N", help="try 0..N additional idle frames")
-    search.add_argument("--pads", type=pads, default=DEFAULT_PADS, help="candidate pad combinations or all")
+    search.add_argument("--pads", type=pads, default=DEFAULT_PADS,
+                        help="comma-separated combinations, no-opposites or all")
     search.add_argument("--beam", type=int, default=8, help="surviving branches per step")
     search.add_argument("--lookahead", type=int, default=1, help="future held-input frames for ranking")
     search.add_argument("--jitter", type=int, default=0, help="allow up to N frames of accumulated drift")
+    search.add_argument("--refine", type=int, default=0, metavar="N",
+                        help="try up to N single-input corrections with full suffix replay, then audit")
+    search.add_argument("--audit", action="store_true", help="check all single-input changes for identical video")
     search.add_argument("--exhaustive", type=int, metavar="T", help="keep all paths within T per RGB channel")
+    search.add_argument("--outliers", type=int, default=0, metavar="N",
+                        help="allow N pixels per picture to exceed --exhaustive T")
     search.add_argument("--max-states", type=int, default=4096, help="exhaustive frontier limit")
     return parser
 
 
 def validate(parser, opts):
-    for name in ("skip", "start", "progress", "find_start", "lookahead", "jitter"):
+    for name in ("skip", "start", "progress", "find_start", "lookahead", "jitter", "refine"):
         if (getattr(opts, name) or 0) < 0:
             parser.error(f"--{name.replace('_', '-')} must be nonnegative")
     for name in ("frames", "beam", "max_states"):
@@ -97,7 +111,8 @@ def validate(parser, opts):
             parser.error(f"--{name.replace('_', '-')} must be positive")
     if not 0 <= opts.shift <= 4 or not 0 <= opts.overscan < HEIGHT // 2 - opts.shift:
         parser.error("invalid --shift or --overscan")
-    for box in opts.ignore + ([opts.crop] if opts.crop is not None else []):
+    opts.auto_crop = opts.crop == "auto"
+    for box in opts.ignore + ([opts.crop] if opts.crop and not opts.auto_crop else []):
         if len(box) != 4 or min(box[:2]) < 0 or min(box[2:]) <= 0:
             parser.error("rectangles need X,Y,W,H with nonnegative origin and positive size")
     if any(x + w > WIDTH or y + h > HEIGHT for x, y, w, h in opts.ignore):
@@ -106,9 +121,13 @@ def validate(parser, opts):
         parser.error("--corners needs four X,Y pairs")
     if opts.raw and (opts.crop or opts.corners or opts.overscan):
         parser.error("--raw already has NES dimensions, use --ignore to mask borders")
+    if opts.outliers < 0 or (opts.outliers and opts.exhaustive is None):
+        parser.error("--outliers must be nonnegative and requires --exhaustive")
     if opts.exhaustive is not None:
         if not 0 <= opts.exhaustive <= 255:
             parser.error("--exhaustive tolerance must be in 0..255")
+        if opts.audit or opts.refine:
+            parser.error("--audit and --refine apply only to beam search")
         if opts.jitter or opts.find_start:
             parser.error("--exhaustive requires fixed timing and start")
     if opts.output.suffix != ".rnm":
@@ -145,19 +164,23 @@ def publish(options, report, text):
         json.dump(report, file, indent=2, allow_nan=False)
         file.write("\n")
     if text is None:
-        at = report["search"]["stopped_at_step"]
+        at = report["search"]["movie_frame"]
         if report["status"] == "state_limit":
-            print(f"Inconclusive at step {at}, state limit exceeded. See {options.report}")
+            print(f"Inconclusive at movie frame {at}, state limit exceeded. See {options.report}")
             return 3
-        print(f"No match under the specified constraints at step {at}. See {options.report}")
+        print(f"No match under the specified constraints at movie frame {at}. See {options.report}")
         return 1
     info = report["summary"]
     print(f"Replayed {options.output} from power-on. Report in {options.report}")
     print(f"{info['exact_pictures']}/{report['picture_count']} exact pictures, "
           f"mean RGB error {info['mean_mae']}, worst 8x8 error {info['worst_tile_mae']} "
           f"at video frame {info['worst_video_frame']}")
-    label = "matching histories" if report["mode"] == "exhaustive" else "retained ties (heuristic)"
-    print(f"{report['histories']} {label}, {info['ambiguous_inputs']}/{len(report['inputs'])} "
+    label = {"all_matches": "matching histories", "retained_ties": "retained ties (heuristic)",
+             "single_edits": "replays including single-input alternatives"}[report["history_scope"]]
+    count = report["histories"]
+    if len(count) > 18:
+        count = (f"{len(count)}-digit count of" if count.isdecimal() else "Large number of")
+    print(f"{count} {label}, {info['ambiguous_inputs']}/{len(report['inputs'])} "
           "inputs with alternatives. No cheating verdict.")
     return 0
 
@@ -173,6 +196,9 @@ def main(argv=None):
             decode(capture, options)
             report, text = (remote if options.builder else solve)(capture, options)
         return publish(options, report, text)
-    except (OSError, PipeClientError, ValueError, subprocess.CalledProcessError) as exc:
+    except subprocess.CalledProcessError as exc:
+        print(f"sentar: {exc.cmd[0]} exited with status {exc.returncode}", file=sys.stderr)
+        return 2
+    except (OSError, PipeClientError, ValueError) as exc:
         print(f"sentar: {exc}", file=sys.stderr)
         return 2

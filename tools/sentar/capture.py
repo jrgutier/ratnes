@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -98,6 +99,21 @@ def timestamps(path, skip, limit):
     return [t - pts[0] for t in pts]
 
 
+def detect_crop(path, skip, limit):
+    """Ask FFmpeg for the union of active areas in up to 300 selected pictures."""
+    chain = f"trim=start_frame={skip},cropdetect=limit=28:round=2:reset=0:skip=0"
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", path, "-map", "0:v:0",
+           "-vf", chain, "-frames:v", str(min(limit or 300, 300)), "-f", "null", "-"]
+    proc = subprocess.run(cmd, stderr=subprocess.PIPE, check=True)
+    rectangles = re.findall(rb"crop=(\d+):(\d+):(\d+):(\d+)", proc.stderr)
+    if not rectangles:
+        raise ValueError("no active screen detected, set --crop X,Y,W,H manually")
+    w, h, x, y = map(int, rectangles[-1])
+    if min(w, h) < 16:
+        raise ValueError("detected crop too small, set --crop X,Y,W,H manually")
+    return x, y, w, h
+
+
 def filters(options):
     chain = []
     if options.skip:
@@ -148,6 +164,8 @@ def decode(capture, options):
         with open(path, "rb") as stream:
             read_frames(capture, stream, options, None)
         return
+    if options.crop == "auto":
+        options.crop = detect_crop(path, options.skip, options.frames)
     pts = None if options.fps is not None else timestamps(path, options.skip, options.frames)
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-map", "0:v:0",
            "-vf", filters(options), "-fps_mode", "passthrough"]

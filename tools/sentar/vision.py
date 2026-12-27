@@ -43,10 +43,19 @@ def loss(rendered, observed, size):
     return sum(delta.translate(_LOSS))
 
 
-def within(a, b, tolerance):
+def within(a, b, tolerance, outliers):
+    """One bad pixel counts once, even if all three of its channels disagree."""
     if a == b:
         return True
-    return tolerance > 0 and all(abs(x - y) <= tolerance for x, y in zip(a, b))
+    if not outliers:
+        return tolerance > 0 and all(abs(x - y) <= tolerance for x, y in zip(a, b))
+    for i in range(0, len(a), 3):
+        if (abs(a[i] - b[i]) > tolerance or abs(a[i + 1] - b[i + 1]) > tolerance
+                or abs(a[i + 2] - b[i + 2]) > tolerance):
+            outliers -= 1
+            if outliers < 0:
+                return False
+    return True
 
 
 class View:
@@ -66,6 +75,9 @@ class View:
         self.pixels = sum(mask)
         if not self.pixels:
             raise ValueError("no screen pixels left to compare")
+        self.outliers = options.outliers
+        if self.outliers >= self.pixels:
+            raise ValueError("--outliers must leave at least one pixel to compare")
         self.mask = mask
         self.spans = []
         start = mask.find(1)
@@ -85,12 +97,12 @@ class View:
         offset = (dx + dy * WIDTH) * 3
         return b"".join(rgb[a + offset:b + offset] for a, b in self.spans)
 
-    def metrics(self, actual, observation, shift):
+    def metrics(self, actual, observation, shift, tolerance=None):
         """Full precision, independently of search quantization and clipping."""
         offset = (shift[0] + shift[1] * WIDTH) * 3
         totals = [0] * (WIDTH * HEIGHT // 64)
         counts = [0] * len(totals)
-        total = peak = different = 0
+        total = peak = different = outside = 0
         for i, keep in enumerate(self.mask):
             if not keep:
                 continue
@@ -102,6 +114,8 @@ class View:
             total += r + g + b
             peak = max(peak, r, g, b)
             different += (r + g + b > 0)
+            if tolerance is not None and max(r, g, b) > tolerance:
+                outside += 1
             block = (i // (WIDTH * 8)) * (WIDTH // 8) + (i % WIDTH) // 8
             totals[block] += r + g + b
             counts[block] += 3
@@ -109,7 +123,7 @@ class View:
         return dict(mae=round(total / (self.pixels * 3), 5), max_error=peak,
                     different_pixels=different, worst_tile_mae=round(worst, 5),
                     worst_tile_xy=[at % (WIDTH // 8) * 8, at // (WIDTH // 8) * 8] if worst else None,
-                    shift=list(shift))
+                    shift=list(shift), outliers=None if tolerance is None else outside)
 
 
 class Observation:
@@ -130,7 +144,7 @@ class Observation:
         if tolerance is not None:
             # Exhaustive runs check all channels and all allowed offsets exactly.
             for shift in self.view.shifts:
-                if within(pixels, self.view.extract(self.rgb, *shift), tolerance):
+                if within(pixels, self.view.extract(self.rgb, *shift), tolerance, self.view.outliers):
                     return 0, shift
             return None, None
         shift = (0, 0)
@@ -188,4 +202,4 @@ class Matcher:
         score, shift = observation.compare(pixels, packed(pixels, _HIGH), self.tolerance)
         if score is None:
             raise ValueError("fresh replay violates the requested pixel tolerance")
-        return score, self.view.metrics(actual, observation.rgb, shift)
+        return score, self.view.metrics(actual, observation.rgb, shift, self.tolerance)

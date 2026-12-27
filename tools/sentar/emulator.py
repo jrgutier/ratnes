@@ -53,7 +53,9 @@ class Machine(PipeSession):
         self.source = Path(folder, "parent")
         self.target = Path(folder, "child")
         self.written = None
+        self.opening = (command, rom, str(movie))
         super().__init__(command, rom, movie=str(movie))
+        self.cold = self.save()
 
     def save(self):
         self._send(f"save {self.target}")
@@ -66,6 +68,14 @@ class Machine(PipeSession):
         return state
 
     def restore(self, state):
+        # Output is deliberately absent from savestates (docs/design.md). The
+        # partial power-on frame can leave pixels in the host buffer untouched.
+        # A clean pipe gives exactly the same initial picture as movie replay.
+        if state == self.cold:
+            self.close()
+            command, rom, movie = self.opening
+            super().__init__(command, rom, movie=movie)
+            return
         if state is not self.written:
             self.source.write_bytes(state)
             self.written = state

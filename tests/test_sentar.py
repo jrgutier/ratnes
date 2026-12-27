@@ -121,6 +121,38 @@ class SentarReplay(unittest.TestCase):
         report = self.run_clip(frames(self.rom, [0, 1]), "--pads", ".", "--exhaustive", 0, code=1)
         self.assertEqual(report["status"], "no_match")
         self.assertEqual(report["search"]["stopped_at_step"], 1)
+        self.assertEqual(report["search"]["movie_frame"], 8)
+        self.assertEqual(report["search"]["video_frames"], [1])
+
+    def test_repair_looks_beyond_a_pruned_choice_and_checks_alternatives(self):
+        self.rom.write_bytes(sprite_rom(delayed=True))
+        keys = [1, 0, 0, 2, 0, 0]
+        report = self.run_clip(frames(self.rom, keys), "--pads", ".,A,B", "--beam", 1,
+                               "--lookahead", 0, "--refine", 3)
+        repair = report["refinement"]
+        self.assertGreater(repair["loss_before"], 0)
+        self.assertEqual(repair["loss_after"], 0)
+        self.assertEqual([(row["frame"], row["first_changed_frame"]) for row in repair["edits"]],
+                         [(7, 8), (10, 11)])
+        self.assertEqual([r["pad"] for r in report["inputs"]], [format_pad_str(k) for k in keys])
+        self.assertEqual(report["histories"], "3")
+        self.assertEqual(report["history_scope"], "single_edits")
+        self.assertEqual(report["summary"]["ambiguous_inputs"], 1)
+
+    def test_audit_from_cold_start_after_a_bright_picture(self):
+        self.rom.write_bytes(solid_color_rom(0x22))
+        pictures = frames(self.rom, [0] * 6, start=0)
+        self.assertNotEqual(pictures[0][:3], pictures[-1][:3])
+        report = self.run_clip(pictures, "--pads", ".,A", "--audit", start=0)
+        self.assertEqual(report["summary"]["exact_pictures"], 6)
+        self.assertEqual(report["histories"], "7")
+
+    def test_audit_counts_individual_substitutions(self):
+        self.rom.write_bytes(solid_color_rom(0x22))
+        report = self.run_clip(frames(self.rom, [0] * 4), "--pads", ".,A,B", "--audit")
+        self.assertEqual(report["histories"], "9")
+        self.assertEqual(report["summary"]["ambiguous_inputs"], 4)
+        self.assertEqual(report["refinement"]["edits"], [])
 
     def test_state_limit_is_inconclusive(self):
         self.rom.write_bytes(sprite_rom(delayed=True))
@@ -167,6 +199,23 @@ class SentarReplay(unittest.TestCase):
         self.assertEqual([r["shift"] for r in report["pictures"]], [[1, 0]] * len(keys))
         self.assertEqual([r["max_error"] for r in report["pictures"]], [4] * len(keys))
 
+    def test_three_changed_channels_count_as_one_outlier(self):
+        pictures = [b"\x90\x90\x90" + p[3:] for p in frames(self.rom, [0, 1, 0])]
+        report = self.run_clip(pictures, "--pads", ".,A", "--exhaustive", 0, "--outliers", 1)
+        self.assertEqual(report["histories"], "1")
+        self.assertEqual([p["outliers"] for p in report["pictures"]], [1, 1, 1])
+
+    def test_prefix_is_cut_before_the_unknown_rows(self):
+        prefix = self.folder / "opening.rnm"
+        header = ("rnm 1\nregion ntsc\npower-on.ram fill:00\npower-on.alignment 0\n"
+                  "port0 gamepad\nport1 gamepad\nport2 none\n")
+        prefix.write_text(header + "f . ........ ........\n" * 7 + "f . ......B. ........\n" * 5)
+        report = self.run_clip(frames(self.rom, [1, 0]), "--prefix", prefix, "--exhaustive", 0,
+                               "--pads", ".,A,B")
+        self.assertEqual(report["start_frame"], 7)
+        self.assertEqual([r["pad"] for r in report["inputs"]], [".......A", "........"])
+        self.assertNotIn("......B.", (self.folder / "out.rnm").read_text())
+
     def test_search_for_idle_opening(self):
         report = self.run_clip(frames(self.rom, [0] * 10), "--pads", ".", "--find-start", 10, start=0)
         self.assertEqual(report["start_frame"], 7)
@@ -207,6 +256,9 @@ class SentarVideo(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "truncated"):
             Capture(io.BytesIO()).receive(io.BytesIO(capture.file.getvalue()[:-1]))
         self.assertEqual(pads(".,A,RA,T,S,AB"), [0, 1, 129, 8, 4, 3])
+        self.assertEqual(len(pads("no-opposites")), 144)
+        self.assertTrue({0, 3, 0xAF}.issubset(pads("no-opposites")))
+        self.assertTrue({0xC0, 0x30, 0xFF}.isdisjoint(pads("no-opposites")))
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
     def test_lossless_recording_crop_timestamps_and_skip(self):
@@ -223,4 +275,9 @@ class SentarVideo(unittest.TestCase):
             capture = Capture(io.BytesIO())
             decode(capture, options)
             self.assertEqual(capture.timeline("ntsc"), [[0], [], [1]])
+            self.assertEqual([capture.picture(i) for i in range(2)], data[1:3])
+            options.crop = "auto"
+            capture = Capture(io.BytesIO())
+            decode(capture, options)
+            self.assertEqual(options.crop, (44, 10, 512, 480))
             self.assertEqual([capture.picture(i) for i in range(2)], data[1:3])

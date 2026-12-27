@@ -1,0 +1,153 @@
+# What can sentar recover?
+
+These are small, reproducible experiments on a **known** source movie.
+They measure recovery on this run, with a tuned pad alphabet and ratnes rendering
+both the source and candidates. They are not an accuracy estimate for other games,
+emulators, speedruns or real cameras. Every test here used the development build.
+
+## From power-on
+
+On the first 270 frames of [the repository's Mario movie](../../runs/mario-3416.fm2),
+a padded, noisy, H.264-encoded recording was enough to recover a movie producing
+all 270 original raw PPU pictures in order. The search was given the ROM, recording
+and 12 candidate pad values. No movie prefix was given.
+
+| Measurement | Result |
+| --- | ---: |
+| Source pictures reproduced before capture degradation | 270/270 |
+| Chosen bytes equal to original bytes | 245/270 |
+| Chosen bytes equal to original bytes, rows 195–269 only | 51/75 |
+| Rows with at least one individually invisible substitution | 258/270 |
+| Rows with original byte among reported choices | 270/270 |
+| Mean absolute RGB channel error against decoded H.264 | 1.67543 |
+| Largest 8×8 tile mean error against decoded H.264 | 22.11979 |
+
+The high overall button match includes the wait before play starts. Each one of
+2,386 individual substitutions left every emulated picture through row 269
+unchanged. They might change a later picture, change sound, or interact if combined.
+The candidate first presses Start at row 40. The first beam pass lost a change
+on row 216. Correcting Right+B to B first affected picture 225. Testing the complete
+suffix found the correction. This took about 96 seconds including the audit on the
+shared development builder. The numbers depend on the build, machine and encoder.
+
+The commands below use the project's builder and a ROM already available to it.
+Use an empty scratch directory outside the repository, with room for media. The
+development build is only for trusted inputs.
+
+```sh
+tools/builder.sh dev
+export TMPDIR="$(mktemp -d "$HOME/nas/mini/scratch/sentar.XXXXXXXX")"
+rom='/games/Super Mario Bros. (World).nes'
+movie=runs/mario-3416.fm2
+pipe='tools/builder.sh run /work/build/ratnes-dev'
+python3 -B tools/video export "$rom" -m "$movie" -o "$TMPDIR/intro.mkv" \
+    -p lossless --scale 1 --aspect square --no-audio --start 0 --duration 270f --ratnes-cmd "$pipe"
+ffmpeg -loglevel error -i "$TMPDIR/intro.mkv" \
+    -vf 'scale=640:480:flags=neighbor,pad=800:520:80:20,noise=alls=8:allf=t+u' \
+    -pix_fmt yuv420p -c:v libx264 -crf 24 "$TMPDIR/intro.mp4"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/intro.mp4" --crop auto --refine 1 \
+    --pads .,T,A,B,BA,R,RB,RBA,L,LB,LBA,RLB --beam 6 --lookahead 2 --progress 50 \
+    -o "$TMPDIR/power.rnm"
+```
+
+Compare the independent digest below with `replay_chain_sha256` in `power.json`.
+It covers every inferred frame's little-endian 9-bit pixels. The observed value
+was `c9a63353e953f271c8589a33fa520f09e38ca5447d819c188370798fc4c13340`.
+The ROM's whole-file SHA-256 was
+`0b3d9e1f01ed1668205bab34d6c82b0e281456e137352e4f36a9b2cfa3b66dea`.
+
+```sh
+tools/builder.sh run python3 -B -c '
+import hashlib
+from tools.video.pipe_client import PipeSession
+with PipeSession(["/work/build/ratnes-dev"],"/games/Super Mario Bros. (World).nes",movie="runs/mario-3416.fm2") as p:
+    chain=b""
+    for i in range(270):
+        picture=p.step_movie()[0]
+        chain=hashlib.sha256(chain+hashlib.sha256(picture).digest()).digest()
+    print("Ground truth hash chain:",chain.hex())
+'
+python3 -B - "$TMPDIR/power.json" <<'PY'
+import json, sys
+from tools.video.movie_util import inspect_movie, format_pad_str
+with open(sys.argv[1]) as f:
+    result = json.load(f)
+print(result["replay_chain_sha256"])
+source = inspect_movie("runs/mario-3416.fm2").pads
+for rows in (result["inputs"], result["inputs"][195:]):
+    expected = [format_pad_str(source[r["frame"]][0]) for r in rows]
+    print(len(rows), "rows,", sum(k == r["pad"] for k, r in zip(expected, rows)), "equal,",
+          sum(k in r["possible"] for k, r in zip(expected, rows)), "among alternatives")
+PY
+```
+
+## Simulated off-axis capture
+
+Here the first 190 movie rows were supplied to reconstruct the starting state.
+The next 75 were held out. The clip lost eight rows at each edge, was skewed,
+blurred, color-adjusted, given noise and encoded with H.264. The four screen
+corners were supplied. The recovered movie gave 75/75 original raw pictures,
+56/75 of the original pad bytes and a mean absolute RGB error of 10.66422 against
+the decoded recording. The raw picture chain, starting with an empty digest after
+the prefix, was `6fe7b311c69a7581988a626f6d98750885726b85eff7cabff886da683488f2ed`.
+This was a synthetic distortion of rendered frames. No physical TV was tested.
+
+```sh
+python3 -B tools/video export "$rom" -m "$movie" -o "$TMPDIR/play.mkv" \
+    -p lossless --scale 1 --aspect square --no-audio --start 190 --duration 120f --ratnes-cmd "$pipe"
+ffmpeg -nostdin -v error -i "$TMPDIR/play.mkv" \
+    -vf 'crop=256:224:0:8,scale=768:540:flags=neighbor,perspective=58:24:724:40:42:510:731:497:sense=destination:interpolation=cubic,gblur=sigma=0.8,eq=brightness=0.025:contrast=0.94:saturation=0.85,noise=alls=10:allf=t+u' \
+    -pix_fmt yuv420p -c:v libx264 -crf 23 "$TMPDIR/oblique.mp4"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/oblique.mp4" \
+    --corners 58,24,724,40,42,510,731,497 --overscan 8 --prefix "$movie" --start 190 \
+    --frames 75 --pads .,A,B,BA,R,RB,RBA,L,LB,LBA,RLB --beam 8 --lookahead 2 \
+    --progress 20 --refine 2 -o "$TMPDIR/tv.rnm"
+```
+
+## Testing a specific input restriction
+
+Fix the exact state after playing the first 195 rows of the source. Take **only**
+pictures 195 and 196 of the lossless clip. Try every pair of player-one bytes,
+with player two idle and inputs held for whole frames.
+
+```sh
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/play.mkv" --prefix "$movie" \
+    --start 195 --skip 5 --frames 2 --exhaustive 0 --progress 1 \
+    --pads no-opposites -o "$TMPDIR/noopp.rnm"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/play.mkv" --prefix "$movie" \
+    --start 195 --skip 5 --frames 2 --exhaustive 0 --progress 1 \
+    --pads all --max-states 16384 -o "$TMPDIR/alltwo.rnm"
+```
+
+The first command intentionally exits 1. None of the 144 × 144 pairs without
+opposing directions matched both pictures. With all 256 × 256 pairs, **2,048**
+matched. The possible values in row 195 were `c0 c2 c4 c6 d0 d2 d4 d6` in hex.
+Every one has both Left and Right set. Row 196 still allowed every byte.
+The 65,792 trials include the 256 first steps and 65,536 second steps.
+This tested a consequence of the supplied opening, player and timing model for
+a published tool-assisted movie. Changing any of those assumptions requires a
+new search. This does not establish the provenance or category of a recording.
+
+### Does it survive the encoder?
+
+Repeat on the noisy H.264 intro. This time the image comparison budget permits
+an absolute difference of 72 in each 8-bit channel, with up to 200 pixels outside
+that bound in each picture. These values were chosen **after measuring** this
+clip against its source, including the two test pictures. The original had 179 and
+183 such pixels. This demonstrates separability at this tolerance. It does not
+calibrate a general detector. A new investigation should set the tolerance on
+independent footage from the same capture setup before testing the disputed clip.
+
+```sh
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/intro.mp4" --crop auto --prefix "$movie" \
+    --start 195 --skip 195 --frames 2 --exhaustive 72 --outliers 200 --progress 1 \
+    --pads no-opposites -o "$TMPDIR/noisy-noopp.rnm"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/intro.mp4" --crop auto --prefix "$movie" \
+    --start 195 --skip 195 --frames 2 --exhaustive 72 --outliers 200 --progress 1 \
+    --pads all --max-states 16384 -o "$TMPDIR/noisy-all.rnm"
+```
+
+With this budget the restriction again had no match at row 196. Without it the
+search returned the same 2,048 pairs and the same eight possibilities on row 195.
+The two decoded pictures each differed at 61,018 of 61,440 pixels from the
+replay, so requiring exact RGB equality would have missed the source too.

@@ -264,6 +264,34 @@ The 195 shared presses, 146 shared releases and measured interval were
 unchanged. Use the included movies and `verify` to reproduce the exact
 measurements of the earlier solution.
 
+### What happens if we remove the extra jump?
+
+We tested the newer solution again with the same clip, crop and
+alignment. The [press audit](README.md#remove-one-press-at-a-time)
+knew nothing about the controller display. The last command checks
+the alternative against the display after the search.
+
+```sh
+python3 tools/sentar "$combo" "$src/4 57.mp4" --preset smb-combo --frames 18854 \
+    -o "$out/repeat.rnm"
+python3 tools/sentar "$combo" "$src/4 57.mp4" --preset smb-combo --track 38 \
+    --candidate "$out/repeat.rnm" --map "$out/repeat.json" --audit-presses A \
+    --save-fewer --max-trials 250000 -o "$out/test.rnm" --review "$out/holds.html"
+python3 tools/sentar inputs "$out/kryisu.rnm" "$out/test.fewer.rnm"
+```
+
+The audit ran 1,320 alternate frame steps. Of 197 holds, deleting 196
+individually made the video fail within two movie rows. For example,
+deleting the press at row 725 produced a conflict at row 726, picture
+788. Its worst 8×8 patch had mean luma error 52.55 against a limit of 38.
+
+Removing the **220 rows of A at 3,950–4,169** changed some raw pictures,
+yet all 18,854 recorded pictures still passed. Sentar replayed that second
+movie from power-on. **All 195 remaining A presses** occurred on the same
+pictures as displayed presses. Two displayed presses were missing and
+only 146 releases agreed. Whole-pad agreement increased from 9,776 to
+9,996 pictures. A plausible jump can still be an artifact of the fit.
+
 ### Could Start have been 21 frames later?
 
 **A wrong opening matched more than three minutes of gameplay.** Seven

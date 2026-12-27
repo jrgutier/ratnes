@@ -1,0 +1,130 @@
+//! Optional sentar observer, run inside the same sandbox as the pipe.
+//! Only uses savestates produced by this invocation. The pipe remains
+//! authoritative for both pictures and state. This executable is unproved.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+mod port_trace;
+
+use nes::{Input, Nes, Output, PowerOn};
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+const VIDEO_BYTES: usize = 61_440 * 2;
+const MAX_STATE: usize = 16 * 1024 * 1024;
+
+struct Query {
+    input: Input,
+    another: bool,
+    parent: Vec<u8>,
+    child: Vec<u8>,
+    picture: Vec<u8>,
+}
+
+fn same_state(nes: &Nes, expected: &[u8]) -> bool {
+    let mut saved = Vec::new();
+    nes.save(&mut saved);
+    &saved[..] == expected
+}
+
+fn same_picture(out: &Output, expected: &[u8]) -> bool {
+    let mut i: usize = 0;
+    while i < 61_440 {
+        let pixel = out.video.pixels[i] & 0x01FF;
+        if pixel != u16::from_le_bytes([expected[2 * i], expected[2 * i + 1]]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn probe(nes: &mut Nes, query: &Query) -> String {
+    if nes.restore(&query.parent).is_err() || nes.cart.one_bus() || !same_state(nes, &query.parent) {
+        return String::from("skip origin\n");
+    }
+    let mut out = Output::new();
+    let mut trace = port_trace::Trace::new(nes);
+    if !trace.collect(nes, query.input, &mut out) {
+        return String::from("skip observer\n");
+    }
+    if !same_state(nes, &query.child) || !same_picture(&out, &query.picture) {
+        return String::from("skip replay\n");
+    }
+    let mut read: u16 = 0;
+    let mut full: u16 = 0;
+    let mut i: usize = 0;
+    while i < 2 {
+        match trace.masks(i as u8, query.input.pads[i], nes.ports.shift[i]) {
+            Some((bits, stable)) => {
+                read |= (bits as u16) << (i * 8);
+                full |= (stable as u16) << (i * 8);
+            }
+            None => return String::from("skip abstraction\n"),
+        }
+        i += 1;
+    }
+    let erased = query.another && read != full && port_trace::overwritten(nes, &mut out);
+    format!("ok {} {} {} {} {} {}\n", read, full, erased as u8, trace.reads, trace.latches, trace.direct)
+}
+
+fn fill<R: Read>(input: &mut R, data: &mut [u8]) -> io::Result<bool> {
+    let mut i: usize = 0;
+    while i < data.len() {
+        let n = input.read(&mut data[i..])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        i += n;
+    }
+    Ok(true)
+}
+
+fn serve(nes: &mut Nes) -> io::Result<()> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut input = stdin.lock();
+    let mut output = stdout.lock();
+    let mut head = [0u8; 11];
+    while fill(&mut input, &mut head)? {
+        let a = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let b = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        if a == 0 || b == 0 || a > MAX_STATE || b > MAX_STATE {
+            break;
+        }
+        let mut q = Query {
+            input: Input { pads: [head[8], head[9]], reset: false },
+            another: head[10] != 0,
+            parent: vec![0; a],
+            child: vec![0; b],
+            picture: vec![0; VIDEO_BYTES],
+        };
+        if !fill(&mut input, &mut q.parent)? || !fill(&mut input, &mut q.child)? || !fill(&mut input, &mut q.picture)? {
+            break;
+        }
+        let reply = probe(nes, &q);
+        output.write_all(reply.as_bytes())?;
+        output.flush()?;
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 2 {
+        return ExitCode::FAILURE;
+    }
+    let bytes = match std::fs::read(&args[1]) {
+        Ok(data) => data,
+        Err(_) => return ExitCode::FAILURE,
+    };
+    let rom = match cart::parse(&bytes) {
+        Ok(parsed) => cart::one_space(parsed),
+        Err(_) => return ExitCode::FAILURE,
+    };
+    let mut nes = match Nes::power_on(rom, PowerOn::default()) {
+        Ok(n) => n,
+        Err(_) => return ExitCode::FAILURE,
+    };
+    if serve(&mut nes).is_err() { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}

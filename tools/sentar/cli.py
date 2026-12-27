@@ -234,6 +234,8 @@ def bounded_options(search):
                         help="allow N pixels per picture to exceed --exhaustive T")
     search.add_argument("--fold-final", action="store_true",
                         help="count exhaustive final trials without retaining all final savestates")
+    search.add_argument("--lift", action="store_true",
+                        help="group equivalent controller actions using the Ratnes bus trace in exhaustive or backtracking search")
     search.add_argument("--max-states", type=int, default=4096,
                         help="frontier, backtracking state limit or beam batch size")
 
@@ -322,6 +324,8 @@ def validate(parser, opts):
         parser.error("--outliers must be nonnegative and requires --exhaustive")
     if opts.fold_final and opts.exhaustive is None:
         parser.error("--fold-final requires --exhaustive")
+    if opts.lift and (opts.candidate or opts.display or (opts.exhaustive is None and opts.backtrack is None)):
+        parser.error("--lift requires --exhaustive or --backtrack on standard gamepads")
     if opts.keep_prefix and opts.track is None:
         parser.error("--keep-prefix requires --track")
     if opts.rescue < 0 or (opts.rescue and opts.track is None):
@@ -496,6 +500,10 @@ def publish(options, report, text, gallery):
     with options.report.open("x", encoding="utf-8") as file:
         json.dump(report, file, indent=2, allow_nan=False)
         file.write("\n")
+    if "lift" in report["search"]:
+        data = report["search"]["lift"]
+        print(f"Lift checked {data['probes']} representatives. {report['search']['trials']} frame trials "
+              f"covered {data['logical_trials']} actions. {sum(data['fallbacks'].values())} probes declined.")
     if text is None:
         at = report["search"]["movie_frame"]
         if report["status"] in ("trial_limit", "state_limit", "tracking_lost"):

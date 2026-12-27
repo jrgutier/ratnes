@@ -1,4 +1,4 @@
-"""Search frame inputs. Only identical saved bytes may share an emulated future."""
+"""Search frame inputs. Merge equal saved bytes, optionally group equivalent inputs before expanding."""
 from __future__ import annotations
 
 from bisect import insort
@@ -44,6 +44,12 @@ class Directions:
         return Directions(min(self.minimum, other.minimum), max(self.maximum, other.maximum),
                           self.without + other.without, min(budgets, default=None))
 
+    def append_group(self, pads, outliers):
+        ordinary = sum(not opposing(pad) for pad in pads)
+        ways = self.without * ordinary
+        return Directions(self.minimum + (ordinary == 0), self.maximum + (ordinary < len(pads)),
+                          ways, max(self.budget_without, outliers) if ways else None)
+
 
 @dataclass(eq=False)
 class Trace:
@@ -51,6 +57,9 @@ class Trace:
     # (previous trace, pad). A difference in end of 0/1/2 means repeat picture,
     # ordinary step, or the same pad held across a missing picture, respectively.
     parents: list = field(default_factory=list)
+    # Additional incoming labels grouped by the port observer. The best
+    # predecessor always stays at parents[0], including folded leaves.
+    aliases: list = field(default_factory=list)
 
 
 @dataclass
@@ -91,6 +100,7 @@ def merge(table, node):
     # reach these same bytes needing more outliers than the representative.
     if node.directions is not None or (node.loss, node.slips) == (old.loss, old.slips):
         node.trace.parents.extend(old.trace.parents)
+        node.trace.aliases.extend(old.trace.aliases)
         node.ways += old.ways
         if node.directions is not None:
             node.directions = node.directions.union(old.directions)
@@ -116,6 +126,9 @@ def support(tails, length):
     while layer:
         earlier = set()
         for trace in layer:
+            for prev, labels in trace.aliases:
+                possible[prev.end].update(labels)
+                earlier.add(prev)
             for prev, pad in trace.parents:
                 for i in range(prev.end, trace.end):
                     possible[i].add(pad)
@@ -149,6 +162,7 @@ class Search:
         self.failure = None
         self.terminal = False
         self.schedule = None
+        self.probe = None
 
     def finish_leaf(self, table, node):
         """Count a complete history. No successor will ever read its savestate."""
@@ -166,6 +180,7 @@ class Search:
             node, prior = prior, node
         else:
             prior.trace.parents.extend(node.trace.parents)
+        prior.trace.aliases.extend(node.trace.aliases)
         prior.ways += node.ways
         prior.directions = prior.directions.union(node.directions)
 
@@ -175,21 +190,38 @@ class Search:
         if value is None:
             return
         state = self.machine.save() if count and not self.terminal else parent.state
+        self.accept(table, parent, (pad,), count, video, chain, state, value)
+
+    def accept(self, table, parent, pads, count, video, chain, state, value):
+        pad = pads[0]
         trace = Trace(parent.trace.end + count, [(parent.trace, pad)])
+        if len(pads) > 1:
+            trace.aliases.append((parent.trace, pads[1:]))
         # In exhaustive mode rank representatives by the smallest sufficient
         # per-picture budget. Every continuation takes max(prefix, suffix).
         loss = max(parent.loss, value) if self.exhaustive else parent.loss + value
         node = Node(state, trace, video if self.options.jitter else b"", chain, pad,
                     loss, parent.slips + abs(count - 1),
                     parent.changes + bin(parent.pad ^ pad).count("1"),
-                    parent.pressed + count * bin(pad).count("1"), parent.ways,
+                    parent.pressed + count * bin(pad).count("1"), parent.ways * len(pads),
                     opposed=parent.opposed + count * opposing(pad))
         if self.exhaustive:
-            node.directions = parent.directions.append(pad, value)
+            node.directions = (parent.directions.append(pad, value) if len(pads) == 1
+                               else parent.directions.append_group(pads, value))
         if self.terminal:
             self.finish_leaf(table, node)
         else:
             merge(table, node)
+
+    def lifted(self, table, parent, i):
+        from .lift import branches
+        for pads, video, state, score in branches(self, parent, i, self.options.pads):
+            self.accept(table, parent, pads, 1, video, extend(parent.chain, video), state, score)
+            if len(table) > self.options.max_states:
+                self.stats["peak_states"] = len(table)
+                self.failure = "state_limit"
+                return False
+        return True
 
     def expand(self, frontier, i):
         table = {}
@@ -197,6 +229,10 @@ class Search:
                          i == len(self.matcher.groups) - 1)
         batch = max(self.options.max_states, 2 * self.options.beam)
         for parent in frontier:
+            if self.probe:
+                if not self.lifted(table, parent, i):
+                    return []
+                continue
             drift = parent.trace.end - i
             slack = self.options.jitter if i > getattr(self.options, "lead", 0) and self.matcher.groups[i] else 0
             if slack and drift > -slack:

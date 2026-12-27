@@ -1,0 +1,165 @@
+//! Lift a concrete row to the set of frame-held pairs giving the same
+//! effective port responses. This observer is tested, not a new theorem.
+//! See docs/semantics-search.md (Wiring, BusPort, TwoPorts).
+//! https://www.nesdev.org/wiki/Standard_controller
+//! https://www.nesdev.org/wiki/Controller_reading
+//! https://www.nesdev.org/wiki/DMA
+#![dialect(Rust)]
+
+use nes::{Input, Nes, Output};
+use nes::ports::Ports;
+use exact::inputs::{Sample, sample};
+use lift::abs::AbsByte;
+use lift::state::port_shift_val;
+use lift::bus::release_oe;
+
+struct Event {
+    high: bool,
+    next: bool,
+    prior: u8,
+    oe: u8,
+    response: u8,
+}
+
+pub struct Trace {
+    begin: [u8; 2],
+    events: Vec<Event>,
+    pub reads: usize,
+    pub latches: usize,
+    pub direct: usize,
+}
+
+fn event(mut old: Ports, new: Ports, input: Input) -> Event {
+    let bit = if new.oe == 1 {
+        old.read_port(0, input.pads)
+    } else if new.oe == 2 {
+        old.read_port(1, input.pads)
+    } else {
+        0
+    };
+    Event { high: old.out_strobe, next: new.out_strobe, prior: old.oe, oe: new.oe, response: bit }
+}
+
+impl Trace {
+    pub fn new(nes: &Nes) -> Trace {
+        Trace { begin: nes.ports.shift, events: Vec::new(), reads: 0, latches: 0, direct: 0 }
+    }
+
+    /// Observe the bus *after* arbitration, including stalled reads and DMA.
+    /// Compress steady OUT0 runs with neither /OE asserted. Keep the first
+    /// cycle even when the strobe was already high on entry to this row.
+    pub fn collect(&mut self, nes: &mut Nes, input: Input, out: &mut Output) -> bool {
+        let frame = nes.frames();
+        let mut first = true;
+        while nes.frames() == frame {
+            let old = nes.ports;
+            if !nes::watch::cycle(nes, input, out) {
+                return false;
+            }
+            let new = nes.ports;
+            if old.oe > 2 || new.oe > 2 {
+                return false;
+            }
+            if new.oe != 0 || old.oe != 0 || old.out_strobe != new.out_strobe || (first && old.out_strobe) {
+                // A work limit for unusual polling loops. Fail closed.
+                if self.events.len() >= 512 {
+                    return false;
+                }
+                let e = event(old, new, input);
+                if e.oe != 0 {
+                    self.reads += 1;
+                }
+                match sample(e.high, e.next, e.oe) {
+                    Sample::Silent => {}
+                    Sample::FirstA => self.direct += 1,
+                    Sample::SecondA => self.direct += 1,
+                    Sample::Latch => self.latches += 1,
+                }
+                self.events.push(e);
+            }
+            first = false;
+        }
+        true
+    }
+
+    /// Result 0: different effective bit. 1: same responses. 2: also the
+    /// same final shift byte on this port. /OE 3 is rejected in collect.
+    fn classify(&self, port: u8, byte: u8, end: u8) -> u8 {
+        let mut p = lift::Ports { shift0: self.begin[0], shift1: self.begin[1], strobe: false };
+        let pads = lift::Pads { pad0: byte, pad1: byte };
+        let mut i = 0;
+        while i < self.events.len() {
+            let e = &self.events[i];
+            p.strobe = e.high;
+            if e.oe == port + 1 && (port_shift_val(p, port, pads) & 1) != e.response {
+                return 0;
+            }
+            p = release_oe(p, e.prior, e.oe, pads);
+            // finish_bus reloads while high, tick also reloads on a
+            // rising edge. Use the observed external lines, not $4016 writes.
+            if e.next && !e.high {
+                p.shift0 = byte;
+                p.shift1 = byte;
+            }
+            i += 1;
+        }
+        let result = if port == 0 { p.shift0 } else { p.shift1 };
+        if result == end { 2 } else { 1 }
+    }
+
+    /// The two shift registers are independent conditional on the concrete
+    /// trace. Represent all byte values with AbsByte. Never rely on join's
+    /// overapproximation alone: check membership in both sets exhaustively.
+    pub fn masks(&self, port: u8, base: u8, end: u8) -> Option<(u8, u8)> {
+        if self.classify(port, base, end) != 2 {
+            return None;
+        }
+        if self.events.len() == 0 {
+            return Some((0, 0));
+        }
+        let mut status = [0u8; 256];
+        let mut bits = AbsByte::exact(base);
+        let mut full = bits;
+        let mut i: usize = 0;
+        while i < 256 {
+            let code = self.classify(port, i as u8, end);
+            status[i] = code;
+            if code >= 1 {
+                bits = bits.join(AbsByte::exact(i as u8));
+            }
+            if code == 2 {
+                full = full.join(AbsByte::exact(i as u8));
+            }
+            i += 1;
+        }
+        i = 0;
+        while i < 256 {
+            if bits.contains(i as u8) != (status[i] >= 1) || full.contains(i as u8) != (status[i] == 2) {
+                return None;
+            }
+            i += 1;
+        }
+        Some((bits.mask, full.mask))
+    }
+}
+
+/// Differences left in unread shift bits may disappear *before* their
+/// first use on the next row. Both pads are held fixed for each row.
+/// Run only on a disposable copy. A rising edge with a simultaneous read
+/// still reads the old value, so test /OE before accepting the overwrite.
+pub fn overwritten(nes: &mut Nes, out: &mut Output) -> bool {
+    let frame = nes.frames();
+    if nes.ports.out_strobe {
+        // read_port and finish_bus both load the new row's pads immediately.
+        return true;
+    }
+    while nes.frames() == frame {
+        if !nes::watch::cycle(nes, Input::none(), out) || nes.ports.oe != 0 {
+            return false;
+        }
+        if nes.ports.out_strobe {
+            return true;
+        }
+    }
+    false
+}

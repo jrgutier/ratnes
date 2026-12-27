@@ -282,11 +282,18 @@ def rejection(search, start, options):
 
 
 def infer(pipe, matcher, options, report, choices):
+    from .lift import observer
     engine = {"track": Track, "backtrack": Backtrack}.get(report["mode"], Search)
     search = engine(pipe, matcher, options)
     if choices:
         search.schedule = choices
-    frontier = search.run()
+    with observer(pipe, options) as probe:
+        if probe:
+            search.probe = probe
+        frontier = search.run()
+        if probe:
+            probe.account(search.stats["trials"])
+            search.stats["lift"] = probe.stats
     report["search"] = search.stats
     if getattr(options, "through", None):
         event = search.stats.pop("finish", None)

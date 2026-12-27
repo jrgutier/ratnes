@@ -18,6 +18,7 @@ power-on state, palette, camera or a search that discarded the right branch.
 |---|---|---|
 | An untrimmed 60 Hz [Mario stream](#mario-recording-presets) | `python3 tools/sentar game.nes stream.webm --preset smb --frames 600 -o run.rnm` | Locate gameplay, fit the opening and infer a checked segment |
 | A recording and matching ROM | `python3 tools/sentar game.nes capture.mp4 --frames 120 -o guess.rnm` | A beam-search hypothesis checked by fresh replay |
+| A short clip with many possible controllers | [Group unobserved buttons](#reduce-the-search-with-lifted-controller-reads) with `--exhaustive 0 --lift` | Counts and alternatives for every surviving path |
 | A clean, long emulator capture | Add `--track 0 --keep-prefix --fps native` | A movie matching the measured pixels up to the first unresolved mismatch |
 | Extra footage after the finish | Add [`--through`](#stop-at-a-finish-cue) with a replay cue reference | Stop at the finish and time the run when both cues agree with the replay |
 | A recording with missing or extra frames | Add [`--track 20 --jitter 2`](#repair-the-capture-clock) after calibrating the error limit | A checked RNM and the clock adjustments, with every picture retained |
@@ -1539,6 +1540,62 @@ finite search in Python, outside the formal proofs of the emulator.
 It preserves the representative movie, history counts, alternatives and
 opposing-direction bounds. Earlier levels still need room for every distinct
 state. This is useful for a 30 Hz observation spanning two controller rows.
+
+### Reduce the search with lifted controller reads
+
+For fixed-clock `--exhaustive` or `--backtrack` searches add `--lift`.
+This is most useful with two controllers, unpolled rows, or games that
+only read some buttons. For example, start at power-on with a lossless
+RGB recording, one picture per emulated frame.
+
+```sh
+python3 tools/sentar game.nes boot.mkv --fps native --frames 3 \
+    --pads all --pads2 all --exhaustive 0 --lift --fold-final -o boot.rnm
+```
+
+On the first three pictures of the [3416 replay](../../runs/mario-3416.fm2),
+the game never sampled either pad. Sentar ran **3 frame trials instead of
+196,608**, plus three observer replays. The JSON lists every allowed
+button pair for each row, including Start and opposing directions.
+There were **281,474,976,710,656** matching histories. Even rejecting
+opposite directions leaves 8,916,100,448,256. A movie that starts with
+three neutral rows is only one witness. This reduction depends on the
+actual trace. The same game often reads both pads completely.
+
+The optional helper needs the matching Rattle sources and a Linux
+toolchain. `--builder` builds it in the sandbox for one invocation.
+On a Linux checkout set `RATTLE` as for `make dev`, or set
+`SENTAR_PROBE` to a trusted matching binary built as follows.
+
+```sh
+make -f Makefile -f tools/sentar/probe.mk SENTAR_PROBE="$PWD/build/sentar-probe" sentar-probe
+export SENTAR_PROBE="$PWD/build/sentar-probe"
+```
+
+The [observer](port_trace.rt) runs the real machine and collects the
+effective strobe and read signals, including reads during DMA. It uses
+[the controller sampling result](../../docs/semantics-search.md#controller-timing),
+the [lifted port operations](../../crates/lift/src/bus.rt) and the
+[abstract byte domain](../../crates/lift/src/abs.rt). For each port
+it tests all 256 values and checks the resulting mask against the full
+membership table. Each new branch gets its own trace. Reading A can
+change whether the game asks for B.
+
+Matching responses suffice to reject siblings that have the same
+picture. To share a future, the ending shift registers must also
+match or the observer must see the next row replace their contents
+before use. The search retains every represented label and history
+in exhaustive mode. It still checks the selected RNM from power-on.
+
+The observer checks both the full saved state and the raw 9-bit picture
+against the pipe. Unsupported opcodes, an excessive trace, unusual
+wiring or disagreement disable grouping or stop the command. Look at
+`search.lift` for the helper digest, checks, fallbacks and the number
+of logical actions covered by the reported frame trials. The helper
+adds work, so a game that reads every button can run more slowly.
+The new driver and search are tested runtime code. The existing proofs
+cover primitives and simulation lemmas. They establish no end-to-end
+proof of the reported history count or video match.
 
 ### Check a proposed restriction
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 from fractions import Fraction
 import json
+import math
 from pathlib import Path
 import random
 import shutil
@@ -16,6 +17,7 @@ import unittest
 from test_sentar import RATNES, SENTAR, frames, sprite_rom
 from tools.sentar.align import Index, area, steady_path
 from tools.sentar import pace
+from tools.sentar import record as records, verify
 from tools.sentar.calibrate import Registered, estimate, excluded, mapping
 from tools.sentar.capture import Capture, RGB_SIZE
 from tools.sentar.cli import arguments
@@ -27,13 +29,15 @@ from tools.sentar.emulator import append_inputs
 from tools.sentar.events import events, introduces_opposition
 from tools.sentar.opposition import Removal, variants
 from tools.sentar.rescue import axes, axis_choices, drift, reopen, turns
-from tools.sentar.retime import delayed_change
+from tools.sentar.retime import Edit, delayed_change, retry_burst, undo_gap
+from tools.sentar.long_hold import after_tap, combined, pauses, simplified, two_edges
+from tools.sentar.menu import Menu, pulse
 from tools.sentar.search import extend
 from tools.sentar.scan import scan, summarize
 from tools.sentar.scan_review import page
 from tools.sentar.splits import chains, find_marks
 from tools.sentar.sync import locate
-from tools.sentar.timing import describe, measure as interval, timestamp
+from tools.sentar.timing import describe, measure as interval, presentation, timestamp
 from tools.sentar.track import Track
 from tools.sentar.viewport import Transition, bounds, changes, discover, transform
 from tools.sentar.vision import Edges, View, absolute, count_outliers, luma, population
@@ -74,6 +78,351 @@ def defaults():
 
 
 class SentarVideoSync(unittest.TestCase):
+    def test_presentation_windows_stay_independent_of_movie_and_search_clocks(self):
+        pts = [15.0, 15.025, 15.041, 15.072]
+        timing = presentation(301, 303, pts, 300)
+        self.assertEqual(timing["start_window"], [15.0, 15.025])
+        self.assertEqual(timing["end_window"], [15.041, 15.072])
+        self.assertEqual((timing["seconds"], timing["range_seconds"]), (.047, [.016, .072]))
+        self.assertIsNone(presentation(0, 3, pts, 0)["range_seconds"])
+        self.assertIsNone(presentation(1, 3, [1, 1, 2, 3], 0)["range_seconds"])
+        for broken in ([], [1, 2, 3], [1, 4, 3, 5], [0, math.nan, 1, 2]):
+            with self.assertRaises(ValueError):
+                presentation(1, 3, broken, 0)
+
+    def test_compact_check_keeps_skips_repeats_and_rejects_untrusted_options(self):
+        record = dict(tool="sentar", format="check-v1", start_frame=40, movie_frames=48,
+                      picture_count=6, changes=[[59, 41], [61, 42], [63, 46]],
+                      settings={}, offsets=None, marks=[60, 64], region="ntsc",
+                      measurements_sha256="a" * 64, capture_sha256=None)
+        record.update({name: "1" * 64 for name in records.BINDINGS})
+        self.assertEqual(list(records.positions(records.validate(record))),
+                         [(59, 41), (60, 42), (61, 42), (62, 43), (63, 46), (64, 47)])
+        result = interval(record, 60, 63)
+        self.assertEqual(result["frame_range"], [2, 4])
+        self.assertEqual(result["movie_frames"], 4)
+        self.assertIsNone(result["video_seconds"])
+        for invalid in ([], [[-1, 42]], [[59, 42], [61, 41]], [[59, 42], [59, 43]],
+                        [[59, 43]], [[59, 41], [65, 47]], [[59, True]]):
+            with self.assertRaises(ValueError):
+                records.validate(dict(record, changes=invalid))
+        for invalid in (dict(ratnes="test"), dict(crop=[0, 0, "42", 11]), dict(fps=1e-322),
+                        dict(fps=-2), dict(metric="invalid"), dict(track=2, exhaustive=0)):
+            with self.assertRaises(ValueError):
+                verify.parameters(None, SimpleNamespace(video="test"), dict(record, settings=invalid))
+
+    def test_clock_burst_can_really_be_a_missed_hold(self):
+        class Machine:
+            state = b""
+
+            def save(self):
+                return self.state
+
+            def restore(self, state):
+                self.state = state
+
+            def play(self, pad):
+                j = len(self.state)
+                self.state += bytes([pad])
+                if j < 6:
+                    return bytes([j])
+                if self.state[:3] == bytes([0, 0, 1]):
+                    return bytes([j if j != 7 else 6])
+                return bytes([j - 1 if j <= 9 else 99])
+
+        class Match:
+            def compare(self, step, video):
+                return 0 if all(video[0] == (i if i != 7 else 6) for i in self.groups[step]) else None
+
+        for budget in (11, 300):
+            opts = defaults()
+            opts.pads, opts.previous_pad, opts.jitter, opts.max_trials = [0, 1], 0, 4, budget
+            match = Match()
+            match.groups = [[i] for i in range(12)]
+            track = Track(Machine(), match, opts)
+            match.groups[6:9] = [[], [6, 7], [], [8]]
+            track.stats["clock_edits"] = [dict(video_frame=k, shift=d, step=s, drift=u) for k, d, s, u in
+                                          [(6, 1, 6, 1), (7, -1, 7, 0), (8, 1, 8, 1)]]
+            track.n, track.drift_steps, track.slips = 13, 1, 3
+            track.checkpoints[0] = b"", b""
+            for i in range(10):
+                track.accept(0, track.try_step(i, 0))
+            if budget == 11:
+                self.assertFalse(retry_burst(track, 10))
+                self.assertEqual((track.n, track.drift_steps, track.slips), (13, 1, 3))
+                self.assertEqual(match.groups[6:10], [[], [6, 7], [], [8]])
+                self.assertEqual(track.failure, "trial_limit")
+            else:
+                self.assertTrue(retry_burst(track, 10))
+                self.assertEqual(track.pads, [0, 0] + [1] * 8)
+                self.assertEqual(track.stats["withdrawn_edits"], 3)
+                self.assertEqual(match.groups, [[i] for i in range(12)])
+                self.assertEqual((track.n, track.drift_steps, track.slips), (12, 0, 0))
+
+    def test_simplifications_keep_buttons_and_the_other_port_intact(self):
+        opts = defaults()
+        opts.pads = [(1 << 8) | p for p in (2, 3, 66, 67, 130, 131)]
+        opts.previous_pad = 130 | (1 << 8)
+        track = Track(None, SimpleNamespace(groups=[]), opts)
+        track.checkpoints[4] = (b"", b"")
+        noisy = [130] * 16 + [66] * 9 + [2, 66, 66] + [3] * 9 + [131, 67] + [3] * 7 + [131] * 6 + [66] * 3
+        track.pads = [p | 256 for p in noisy]
+        goal = [130] * 12 + [2] * 5 + [66] * 11 + [3] * 18 + [131] * 6 + [130] * 4
+        original = track.pads + [track.held()]
+        found = False
+        for start, trial in simplified(track, len(track.pads)):
+            self.assertGreaterEqual(start, 4)
+            combined_path = track.pads[:start] + trial
+            self.assertEqual(len(combined_path), len(original))
+            self.assertTrue(all((a ^ b) & ~192 == 0 for a, b in zip(original, combined_path)))
+            self.assertTrue(set(trial) <= set(opts.pads))
+            if combined_path == [p | 256 for p in goal]:
+                found = True
+        self.assertTrue(found)
+
+    def test_interacting_coasts_move_both_earlier_edges_on_one_axis(self):
+        opts = defaults()
+        opts.pads = [p | 512 for p in (1, 65, 129, 3, 67, 131)]
+        opts.previous_pad = 0
+        track = Track(None, SimpleNamespace(groups=[]), opts)
+        track.checkpoints[2] = (b"", b"")
+        before = [65] * 7 + [1] * 5 + [129] * 9 + [131] * 11 + [3] * 3 + [67] * 5 + [3] + [67] * 7
+        expected = [65] * 7 + [1] * 3 + [129] * 11 + [131] * 7 + [3] * 7 + [67] * 14
+        track.pads = [p | 512 for p in before]
+        found = False
+        for i, moves in pauses(track, len(before)):
+            self.assertGreaterEqual(i, 2)
+            revised = track.pads[:i] + moves
+            self.assertEqual(len(revised), len(before) + 1)
+            self.assertTrue(set(moves) <= track.allowed)
+            self.assertTrue(all((x ^ y) & ~192 == 0 for x, y in zip(revised, track.pads)))
+            if revised == [p | 512 for p in expected]:
+                found = True
+        self.assertTrue(found)
+
+    def test_matching_images_do_not_license_skipping_different_states_or_clocks(self):
+        class Machine:
+            state = b""
+
+            def restore(self, state):
+                self.state = state
+
+            def save(self):
+                return self.state
+
+            def play(self, pad):
+                self.state = bytes([pad])
+                return b"indistinguishable"
+
+        opts = defaults()
+        opts.pads, opts.previous_pad, opts.rescue, opts.rewind = [0, 1], 0, 2, 32
+        matcher = SimpleNamespace(groups=[[i] for i in range(26)], compare=lambda i, x: 0)
+        track = Track(Machine(), matcher, opts)
+        track.checkpoints[0] = (b"", b"")
+        for _ in range(24):
+            track.accept(0, track.draw(0))
+        pads = [1] + [0] * 23 + [1]
+        self.assertEqual(track.evaluate(0, pads, 25, 12, [], 24), 25)
+        self.assertEqual(track.stats["rejoined_steps"], 22)
+        self.assertEqual(track.machine.state, b"\1")
+        matcher.compare = lambda i, x: None if i == 7 else 0
+        self.assertEqual(track.evaluate(0, pads, 25, 12, [], 7), 7)
+        self.assertEqual(track.stats["rejoined_steps"], 22)
+
+    def test_menu_press_relocates_transition_and_reports_other_equivalent_waits(self):
+        class Machine:
+            cold = (0, None)
+
+            def save(self):
+                return self.state
+
+            def restore(self, state):
+                self.state = state
+
+            def step_n(self, count, pad, other):
+                t, last = self.state
+                self.state = t + count, t if pad == 8 else last
+
+            def play(self, pad):
+                t, last = self.state
+                self.step_n(1, pad, 0)
+                # The same visible transition follows the menu. Actual
+                # gameplay then depends on the phase of the earlier press.
+                if pad:
+                    return bytes([last % 4])
+                return bytes([232 if t - last >= 6 else 0])
+
+        opts = defaults()
+        opts.fit_menu = 4
+        view = View(opts)
+        renderer = SimpleNamespace(rgb=lambda video: video * RGB_SIZE)
+        matcher = SimpleNamespace(renderer=renderer, view=view, compare=lambda i, p: p[0])
+        menu = Menu(Machine(), matcher, opts)
+        opening = [0] * 9 + [8] * 2 + [0] * 10
+        selected, result = menu.run(opening, [2, 2], None)
+        self.assertEqual(result["tied_presses"], [8, 12])
+        self.assertEqual(result["press"], 8)
+        self.assertEqual(result["anchor"], 14)
+        self.assertEqual(result["start_frame"], 20)
+        self.assertEqual([r["press"] for r in result["attempts"] if r["same_raw"]], [8, 12])
+        self.assertEqual(selected, [0] * 8 + [8] * 2 + [0] * 10)
+        self.assertEqual(pulse([1, 0, 0, 8, 0, 0]), (1, 3, 4))
+        for pads in ([], [0, 8, 1, 0, 0], [0, 8, 0], [8, 2]):
+            with self.assertRaisesRegex(ValueError, "Start alone"):
+                pulse(pads)
+        opts.max_trials = 4
+        with self.assertRaisesRegex(ValueError, "max-trials"):
+            Menu(Machine(), matcher, opts).run(opening, [2, 2], None)
+
+    def test_shifting_an_early_turn_can_also_require_a_later_release(self):
+        opts = defaults()
+        opts.pads, opts.previous_pad = [2, 3, 66, 130, 131], 130
+        track = Track(None, SimpleNamespace(groups=[]), opts)
+        track.pads = [130] * 16 + [66] * 3 + [3] * 3 + [131] * 10
+        track.checkpoints[13] = (b"", b"")
+        possible = list(two_edges(track, 32))
+        self.assertIn((21, [131] * 8 + [130] * 4), possible)
+        self.assertIn((21, [131] * 9 + [130] * 3), possible)
+        for index, presses in possible:
+            self.assertGreaterEqual(index, 13)
+            self.assertEqual(index + len(presses), 33)
+            self.assertTrue(set(presses) <= set(opts.pads))
+
+    def test_long_hold_and_later_reversal_can_need_one_joint_change(self):
+        class Machine:
+            state = b""
+
+            def save(self):
+                return self.state
+
+            def restore(self, state):
+                self.state = state
+
+            def play(self, pad):
+                self.state += bytes([pad])
+                return self.state
+
+        class Match:
+            groups = [[i] for i in range(66)]
+
+            def compare(self, step, video):
+                if step < 65 or video == bytes([130] * 59 + [2] * 4 + [66] * 3):
+                    return 0
+                return None
+
+        opts = defaults()
+        opts.pads, opts.previous_pad, opts.rewind = [2, 66, 130], 130, 100
+        track = Track(Machine(), Match(), opts)
+        track.checkpoints[0] = (b"", b"")
+        for pad in [130] * 8 + [2] * 3 + [130] * 52 + [66] * 2:
+            track.accept(pad, track.draw(pad))
+        self.assertIsNone(track.repair(65, turns(track, 65)))
+        revised = track.repair(65, combined(track, 65))
+        self.assertIsNotNone(revised)
+        track.replace(*revised)
+        self.assertEqual(track.pads, [130] * 59 + [2] * 4 + [66] * 3)
+        self.assertGreater(track.stats["reused_steps"], 50)
+
+    def test_withdraw_a_false_gap_or_keep_the_original_clock_if_it_fails(self):
+        class Machine:
+            state = b""
+
+            def save(self):
+                return self.state
+
+            def restore(self, state):
+                self.state = state
+
+            def play(self, pad):
+                self.state += bytes([pad])
+                return bytes([len(self.state) - 1])
+
+        class Match:
+            def compare(self, step, video):
+                return 0 if self.groups[step] == list(video) else None
+
+        opts = defaults()
+        opts.pads, opts.previous_pad, opts.jitter, opts.rewind = [0], 0, 1, 20
+        for budget in (6, 60):
+            opts.max_trials = budget
+            matcher = Match()
+            matcher.groups = [[0], [1], [], [2], [3], [4], [5]]
+            track = Track(Machine(), matcher, opts)
+            track.checkpoints[0] = (b"", b"")
+            for j in range(5):
+                track.accept(0, track.draw(0))
+            track.drift_steps = track.slips = 1
+            track.stats["clock_edits"] = [dict(step=2, shift=1, video_frame=2)]
+            if budget == 6:
+                self.assertFalse(undo_gap(track, 5))
+                self.assertEqual((track.slips, track.n, len(track.pads)), (1, 7, 5))
+                self.assertEqual(matcher.groups, [[0], [1], [], [2], [3], [4], [5]])
+            else:
+                self.assertTrue(undo_gap(track, 5))
+                self.assertEqual((track.slips, track.drift_steps, track.n), (0, 0, 6))
+                self.assertEqual(track.stats["clock_edits"], [])
+                self.assertEqual(matcher.groups, [[i] for i in range(6)])
+                self.assertEqual(track.checkpoints[5][0], bytes(5))
+
+        # Use the real event writer. The reported step is the picture
+        # after two skipped rows. The first failure comes one row later.
+        matcher = Match()
+        matcher.groups = [[i] for i in range(7)]
+        opts.jitter = 2
+        track = Track(Machine(), matcher, opts)
+        track.checkpoints[0] = (b"", b"")
+        Edit([], [[], [], [2]]).apply(track, 2, 1)
+        self.assertEqual(track.stats["clock_edits"][0]["step"], 4)
+        for j in range(5):
+            track.accept(0, track.draw(0))
+        self.assertTrue(undo_gap(track, 5))
+        self.assertEqual(track.n, 7)
+        self.assertEqual(matcher.groups, [[i] for i in range(7)])
+        self.assertEqual(track.pads, [0] * 4)
+
+    def test_press_release_and_later_direction_move_together(self):
+        opts = defaults()
+        opts.pads = [130, 131, 162, 163, 2]
+        opts.previous_pad = 130
+        track = Track(None, SimpleNamespace(groups=[]), opts)
+        track.checkpoints[6] = (b"", b"")
+        track.pads = [130] * 10 + [131] * 10 + [130] * 4 + [2] * 5
+        repairs = list(after_tap(track, len(track.pads)))
+        for i, pads in repairs:
+            self.assertGreaterEqual(i, 6)
+            self.assertEqual(i + len(pads), len(track.pads) + 1)
+            self.assertTrue(set(pads) <= track.allowed)
+        self.assertIn((10, [131]*4 + [130]*3 + [162]*13), repairs)
+        self.assertIn((10, [131]*6 + [163]*4 + [162]*10), repairs)
+
+    def test_line_allowance_counts_visible_rows_only_and_keeps_tile_bound(self):
+        opts = defaults()
+        opts.ignore = [(0, 0, 256, 16), (20, 21, 40, 1), (0, 22, 256, 8)]
+        opts.track, opts.pixel_limit, opts.bad_lines = 40, 48, 1
+        for opts.metric in ("rgb", "luma"):
+            view = View(opts)
+            empty = view.project(bytes(RGB_SIZE))
+            rgb = bytearray(RGB_SIZE)
+            for y in (2, 21, 24):
+                i = 3 * y * 256
+                rgb[i:i + 768] = bytes([240]) * 768
+            data = view.project(rgb)
+            self.assertEqual(view.lines.rows(data), [21])
+            self.assertTrue(view.lines.accepts(data))
+            # Check the pixel limit independently of a permissive tile test.
+            view.tile_limit = 255
+            self.assertTrue(view.tiles_fit(data, empty))
+            for intensity, rows in [(48, [21]), (49, [21, 30])]:
+                k = 3 * 256 * 30
+                rgb[k:k+3] = bytes([intensity] * 3)
+                self.assertEqual(view.lines.rows(view.project(rgb)), rows)
+                self.assertEqual(view.tiles_fit(view.project(rgb), empty), len(rows) == 1)
+            view.tile_limit = 1
+            self.assertFalse(view.tiles_fit(data, empty))
+        opts.bad_lines = 240 - 16 - 8
+        with self.assertRaisesRegex(ValueError, "one visible scanline"):
+            View(opts)
+
     def test_turns_release_the_direction_before_a_reversal(self):
         opts = defaults()
         opts.pads, opts.previous_pad = [2, 3, 66, 130, 131], 131
@@ -946,6 +1295,49 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         return json.loads(out.with_suffix(".json").read_text())
 
+    def test_verify_recomputes_a_retimed_replay_and_checks_the_record(self):
+        clean = frames(self.game, [1] * 4 + [2] * 4 + [0] * 4)
+        pictures = [bytes(RGB_SIZE)] + [clean[j] for j in (0, 1, 2, 2, 3, 4, 6, 7, 8, 9, 10, 11)]
+        self.invoke("source", pictures, "--start", 7, "--skip", 1, "--pads", ".,A,B", "--jitter", 1,
+                    "--metric", "luma", "--track", 0, "--pixel-limit", 0, "--time", 2, 6)
+        copy = self.root / "check.json"
+        review = self.root / "check.html"
+        movie = self.root / "source.rnm"
+
+        def check(*args, error=None):
+            cmd = [sys.executable, "-B", str(SENTAR), "verify", str(self.game), str(self.raw),
+                   str(movie), "--ratnes", RATNES, *map(str, args)]
+            done = subprocess.run(cmd, timeout=90, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 2 if error else 0, done.stdout + done.stderr)
+            self.assertIn(error or "Verified 19 movie rows and 12 video measurements", done.stderr + done.stdout)
+            return done.stdout
+
+        self.assertIn("4 source picture intervals", check("-o", copy))
+        original = json.loads(copy.read_text())
+        self.assertEqual(original["changes"], [[1, 7], [4, 9], [7, 13]])
+        self.assertEqual(original["marks"], [2, 6])
+        trial = self.root / "tampered.json"
+        for key, error in (("replay_chain_sha256", "replay_chain_sha256"), ("rom_sha256", "rom_sha256"),
+                           ("capture_sha256", "decoded RGB"), ("measurements_sha256", "measurements")):
+            trial.write_text(json.dumps(dict(original, **{key: "f"*64})))
+            check("--record", trial, "--review", review, error=error)
+            self.assertFalse(review.exists())
+        trial.write_text(json.dumps(dict(original, changes=[[1, 7]])))
+        check("--record", trial, error="fresh replay")
+        check("--record", copy, "--review", review)
+        self.assertIn("timing", review.read_text())
+        replay = self.invoke("from_compact", pictures, "--map", copy, "--candidate", movie)
+        self.assertTrue(replay["mapping"]["same_raw"])
+        short = self.invoke("within_compact", pictures, "--map", copy, "--candidate", movie,
+                            "--skip", 3, "--frames", 6)
+        self.assertEqual(replay["pictures"][2:8], short["pictures"])
+        lines = movie.read_bytes().splitlines(keepends=True)
+        lines[-7] = b"f . ........ ........\n"
+        movie.write_bytes(b"".join(lines))
+        check("--record", copy, error="tas_sha256")
+        self.raw.write_bytes(self.raw.read_bytes() + bytes(RGB_SIZE))
+        check("--record", copy, error="different video")
+
     def test_automatic_sync_and_independent_rnm_replay(self):
         keys = [0]*16 + [1, 2, 1, 2, 0]
         take = [bytes(RGB_SIZE)]*5 + frames(self.game, keys, start=0)
@@ -968,6 +1360,38 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(edges["summary"]["exact_pictures"], 5)
         self.assertEqual(edges["movie_sha256"], result["movie_sha256"])
 
+    def test_menu_fit_and_sync_replay_actual_prefix_and_leave_the_source_unchanged(self):
+        opening = [0] * 10 + [8] + [0] * 9
+        keys = [1, 1, 2, 2, 0]
+        take = frames(self.game, opening + keys, start=0)
+        self.invoke("pilot", take[20:], "--boot", ".:10,T,.:9", "--track", 0, "--pads", ".,A,B")
+        movie = self.root / "pilot.rnm"
+        original = movie.read_bytes()
+        result = self.invoke("fit-menu", take, "--candidate", movie, "--start", 20, "--anchor", 16,
+                             "--fit-menu", 2, "--sync", 25, "--frames", 5, "--review", self.root / "menu.html")
+        self.assertEqual(movie.read_bytes(), original)
+        self.assertEqual((self.root / "fit-menu.rnm").read_bytes(), original)
+        self.assertEqual(result["pictures"][0]["video_frame"], 20)
+        self.assertEqual(result["summary"]["exact_pictures"], 5)
+        self.assertEqual(result["menu_fit"]["tied_presses"], [8, 9, 10, 11, 12])
+        self.assertEqual(result["menu_fit"]["press"], 10)
+        self.assertTrue(all(q["same_raw"] for q in result["menu_fit"]["attempts"]))
+        self.assertIn("tied_presses", (self.root / "menu.html").read_text())
+
+    def test_menu_pilot_hypothesis_is_fitted_without_an_input_movie_and_can_be_revised(self):
+        opening = [0] * 10 + [8] + [0] * 9
+        keys = [1] * 15 + [2, 2, 0]
+        take = frames(self.game, opening + keys, start=0)
+        result = self.invoke("pilot-fit", take, "--boot", ".:10,T,.:9", "--sync", 38,
+                             "--anchor", 16, "--frames", 18, "--fit-menu", 2,
+                             "--metric", "luma", "--pixel-limit", 0, "--pads", ".,A,B", "--track", 0)
+        self.assertEqual(result["menu_fit"]["pilot"],
+                         dict(steps=18, hold=".......A", tied=[".......A"], tested=3))
+        self.assertEqual(result["menu_fit"]["press"], 10)
+        self.assertEqual(result["summary"]["exact_pictures"], 18)
+        self.assertEqual(result["inputs"][-2]["pad"], "......B.")
+        self.assertEqual(result["inputs"][-1]["pad"], "........")
+
     def test_luma_tracking_replays_color_distortion_with_independent_rgb_metrics(self):
         keys = [0, 1, 1, 2, 2, 0]
         take = [bytearray(frame) for frame in frames(self.game, keys)]
@@ -981,6 +1405,25 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual([r["pad"] for r in recovered["inputs"]],
                          ["........", ".......A", ".......A", "......B.", "......B.", "........"])
         self.assertIn("worst_luma_mae", (self.root / "luma.html").read_text())
+
+    def test_one_damaged_line_replays_but_two_stop_the_search(self):
+        take = [bytearray(frame) for frame in frames(self.game, [0, 1, 1, 2, 2, 0])]
+        take[1][0:48] = b"\xff" * 48
+        take[4][3:54] = b"\xff" * 51
+        common = ["--start", 7, "--metric", "luma", "--pixel-limit", 48, "--bad-lines", 1]
+        opts = [*common, "--track", 40, "--pads", ".,A,B"]
+        result = self.invoke("lines", take, *opts, "--review", self.root / "lines.html")
+        check = dict(limit=48, allowed=1, affected=2, maximum=1, violations=0)
+        self.assertEqual(result["summary"]["line_check"], check)
+        self.assertEqual(result["summary"]["exact_pictures"], 4)
+        self.assertEqual(result["pictures"][1]["over_limit_lines"], [0])
+        self.assertIn("over_limit_lines", (self.root / "lines.html").read_text())
+        take[4][768*8:768*8+3] = b"\xff" * 3
+        result = self.invoke("two", take, *opts, "--keep-prefix", code=3)
+        self.assertEqual(result["picture_count"], 4)
+        checked = self.invoke("diagnose", take, *common, "--candidate", self.root / "lines.rnm")
+        self.assertEqual(checked["summary"]["line_check"], dict(check, maximum=2, violations=1))
+        self.assertEqual(checked["pictures"][4]["over_limit_lines"], [0, 8])
 
     def test_direction_audit_replays_the_companion_and_withholds_it_on_cutoff(self):
         from hashlib import sha256

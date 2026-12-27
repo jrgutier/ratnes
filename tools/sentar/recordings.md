@@ -44,6 +44,27 @@ path and add `--send-tas` for a local reference or `--send-candidate` for a
 local input hypothesis. The `compare` command needs only the two videos.
 Use new output names on every run.
 
+### Replay the examples without repeating the search
+
+Each example movie has a compact [verification record](README.md#independently-check-a-reconstruction)
+beside it. Given the source encode, these commands check the ROM, RNM,
+replayed frame chain, picture schedule and image measurements. They can
+also regenerate a local visual comparison.
+
+```sh
+ex=tools/sentar/examples
+python3 tools/sentar verify "$combo" "$src/4 57.mp4" "$ex/kryisu-reconstruction.rnm" \
+    --review "$out/whole.html"
+python3 tools/sentar verify "$smb" "$src/gWerwfLe-MU.webm" "$ex/niftski-opening.rnm"
+python3 tools/sentar verify "$smb" "$src/c8mZMi1FyU0.webm" "$ex/lekukie-opening.rnm"
+python3 tools/sentar verify "$smb" "$src/hDitYMLZ1QU.mkv" "$ex/kosmic-crt.rnm"
+python3 tools/sentar verify "$smb" "$src/hDitYMLZ1QU.mkv" "$ex/kosmic-direct.rnm"
+```
+
+All five checks reproduced the recorded measurements. Source encodes are
+identified by [file hashes](#source-fingerprints) below. A different
+transcode of the same run needs a fresh comparison.
+
 ## A complete game with a visible controller
 
 Watch [Kryisu’s 4:57.976, November 2026](https://archive.org/details/4-57_20261130).
@@ -161,11 +182,15 @@ emulator again.
 
 ```sh
 python3 tools/sentar time "$out/kryisu.json" 664 18542
+python3 tools/sentar time tools/sentar/examples/kryisu-reconstruction.json 664 18542 \
+    --video "$src/4 57.mp4"
 ```
 
 The difference is **17,908 console frames**, or 297.97593 seconds at
 60.0988139 Hz. That rounds to the posted 4:57.976. The MP4 advanced 17,878
-pictures in 297.966666 seconds. Both events had a preceding observation
+pictures from 11.071680 to 309.038346 seconds. The two presentation times
+are 297.966666 seconds apart. Accounting for when the pictures were
+sampled gives 297.950000–297.983333 seconds. Both events had a preceding observation
 one movie row earlier. This agreement checks the time between
 two events. It does not resolve the exact input history.
 
@@ -253,6 +278,42 @@ worst 8×8 error from 62.55 to 112.56 or 118.00. The timing matters under
 that test. The single-row audit still found a visually silent alternative
 on **129 of 130 rows** in each clip. A silent alternative can change only
 one bit of the pad.
+
+### Four different starts for the same gameplay
+
+Keep the 130 Niftski gameplay inputs fixed. Allow the Start press in the
+menu and the following wait to move by up to 60 rows. The video still
+includes the intro. We use the opening movie above as a first estimate.
+
+```sh
+python3 tools/sentar "$smb" "$src/gWerwfLe-MU.webm" \
+    --candidate tools/sentar/examples/niftski-opening.rnm --start 195 \
+    --sync 1800 --crop sync --overscan 8 --ignore 0,0,256,64 \
+    --fps native --frames 130 --metric luma --scale-filter neighbor \
+    --fit-menu 60 --max-trials 90000 --pixel-limit 48 \
+    -o "$out/niftski-menu.rnm" --review "$out/niftski-menu.html"
+```
+
+The game appeared at video picture 1,510 and the comparison started at
+1,515 (25.250 s). Of 101 possible press times, 69 had a matching
+transition. After 46,815 trial frames, **four press timings tied**.
+The raw picture sequences in all four 130-row comparisons were identical.
+
+| Start button row | Level transition | First gameplay row |
+| ---: | ---: | ---: |
+| 34 | 190 | 195 |
+| 55 | 211 | 216 |
+| 76 | 232 | 237 |
+| 97 | 253 | 258 |
+
+The selected opening, `.:34,T,.:160`, is the closest to the original
+press at 40. The worst 8×8 brightness error fell from 65.30 to 16.78
+under the same nearest-neighbor sampling. To measure the original, run
+the command again without `--fit-menu 60`, with new output paths. No
+visible pixel in the retimed replay exceeded 48 levels of brightness
+error. None of its RGB pictures matched the compressed video exactly.
+The picture sequence places a precise mark in the recording while
+leaving the amount of time spent on the menu unresolved.
 
 ### Transfer the start and finish
 

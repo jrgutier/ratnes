@@ -7,14 +7,15 @@ from pathlib import Path
 import re
 
 from tools.video.presets import REGION_FPS
+from .record import Clock, positions, with_clock
 
 
 def read_report(options, path):
     source = Path(path).read_bytes()
-    report = json.loads(source)
+    report = with_clock(json.loads(source))
     if (not isinstance(report, dict) or report.get("tool") != "sentar" or
             report.get("status") not in ("replayed", "partial") or
-            not isinstance(report.get("pictures"), list) or not report["pictures"]):
+            not isinstance(report.get("pictures"), (list, Clock)) or not report["pictures"]):
         raise ValueError("--map needs a sentar report with a replayed movie")
     if report.get("video_sha256") != options.video_sha256:
         raise ValueError("--map needs an extraction from this exact recording")
@@ -49,6 +50,8 @@ def compose(options):
                 raise ValueError("resumed map does not follow the preceding movie")
         previous = next_report.get("movie_sha256")
         added = next_report["pictures"]
+        if isinstance(frames, Clock) or isinstance(added, Clock):
+            raise ValueError("join full reports so resumed movie hashes can be checked")
         offset = added[0]["video_frame"] - origin
         if offset < 0 or offset > len(frames) or offset + len(added) <= len(frames):
             raise ValueError("each successive map must extend the previous coverage without a gap")
@@ -57,7 +60,7 @@ def compose(options):
     return first, hashes
 
 
-def select(report, options):
+def selection(report, options):
     pictures = report["pictures"]
     first = pictures[0]["video_frame"]
     options.skip = options.skip or first
@@ -65,6 +68,12 @@ def select(report, options):
     options.frames = options.frames or len(pictures) - index
     if index < 0 or options.frames < 1 or index + options.frames > len(pictures):
         raise ValueError("choose --skip and --frames within the pictures covered by --map")
+    return index
+
+
+def select(report, options):
+    pictures = report["pictures"]
+    index = selection(report, options)
     rows = []
     for n, picture in enumerate(pictures[index:index + options.frames], options.skip):
         if (not isinstance(picture, dict) or type(picture.get("video_frame")) is not int or
@@ -80,24 +89,34 @@ def select(report, options):
 def prepare(options):
     """Keep the full report local. Transfer just the row numbers and provenance."""
     report, fingerprints = compose(options)
-    rows = select(report, options)
-    first = options.skip == report["pictures"][0]["video_frame"]
-    start = report["start_frame"] if first else rows[0]
+    pictures = report["pictures"]
+    if isinstance(pictures, Clock):
+        index = selection(report, options)
+        rows = dict(changes=pictures.segment(index, options.frames), picture_count=options.frames,
+                    movie_frames=report["movie_frames"], start_frame=report["start_frame"])
+        a = pictures[index]["movie_frame"]
+        b = pictures[index + options.frames - 1]["movie_frame"]
+        length = report["movie_frames"] - report["start_frame"]
+    else:
+        rows = select(report, options)
+        a, b = rows[0], rows[-1]
+        length = len(report["inputs"]) if isinstance(report.get("inputs"), list) else None
+    first = options.skip == pictures[0]["video_frame"]
+    start = report["start_frame"] if first else a
     if options.start is None:
         if start and not (options.candidate or options.prefix or options.boot):
             raise ValueError(f"--map begins at movie row {start}. Supply an opening or explicit --start {start}")
         options.start = start
     if options.start != start:
         raise ValueError(f"--start disagrees with --map. Expected row {start}")
-    if rows[0] - start > 100000:
+    if a - start > 100000:
         raise ValueError("excessive unseen lead in --map")
     table = json.dumps(rows, separators=(",", ":")).encode("ascii")
     options.map_table = table
     options.mapping = dict(report_sha256=fingerprints, table_sha256=hashlib.sha256(table).hexdigest(),
-                           table_bytes=len(table), steps=rows[-1] - start + 1,
+                           table_bytes=len(table), steps=b - start + 1,
                            region=report.get("region"), rom_sha256=report.get("rom_sha256"))
-    if (len(fingerprints) == 1 and first and len(rows) == len(report["pictures"]) and isinstance(report.get("inputs"), list)
-            and len(report["inputs"]) == options.mapping["steps"]):
+    if len(fingerprints) == 1 and first and options.frames == len(pictures) and length == options.mapping["steps"]:
         options.mapping["source_chain"] = report.get("replay_chain_sha256")
 
 
@@ -110,9 +129,12 @@ def groups(capture, region, options):
     if hashlib.sha256(options.map_table).hexdigest() != info["table_sha256"]:
         raise ValueError("picture mapping changed during transfer")
     rows = json.loads(options.map_table)
-    if len(rows) != len(capture.index):
+    compact = isinstance(rows, dict)
+    if (rows["picture_count"] if compact else len(rows)) != len(capture.index):
         raise ValueError("picture count differs from --map")
     result = [[] for _ in range(info["steps"])]
+    if compact:
+        rows = (row for _, row in positions(rows))
     for index, row in enumerate(rows):
         result[row - options.start].append(index)
     return result

@@ -75,6 +75,7 @@ class Gallery:
         self.total = total
         self.samples = [None] * min(total, 16)
         self.marked = {j: None for i in marks for j in (i - 1, i) if 0 <= j < total}
+        self.line_samples = 0
 
     def consider(self, index, video, metrics):
         slot = index * len(self.samples) // self.total
@@ -82,7 +83,10 @@ class Gallery:
         current = self.samples[slot]
         if current is None or peak > current[0]:
             self.samples[slot] = peak, index, video, metrics["shift"]
-        if index in self.marked:
+        if self.line_samples < 12 and metrics.get("over_limit_lines"):
+            self.line_samples += 1
+            self.marked[index] = peak, index, video, metrics["shift"]
+        elif index in self.marked:
             self.marked[index] = peak, index, video, metrics["shift"]
 
     def encode(self, matcher, capture):
@@ -117,6 +121,8 @@ def page(report, gallery):
         model["clock_edits"] = report["search"]["clock_edits"]
     if "mapping" in report:
         model["mapping"] = report["mapping"]
+    if "menu_fit" in report:
+        model["menu_fit"] = report["menu_fit"]
     if "synchronization" in report:
         sync = report["synchronization"]
         model.update(anchor=sync["anchor_movie_frame"], start=sync["alternatives"][0])

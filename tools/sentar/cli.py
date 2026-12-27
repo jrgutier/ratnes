@@ -125,6 +125,8 @@ def arguments():
     search = parser.add_argument_group("input search")
     movie = opening_options(search)
     movie.add_argument("--candidate", help="check a supplied movie from --start instead of running the beam")
+    search.add_argument("--fit-menu", type=int, metavar="N",
+                        help="vary the last Start press and wait by up to N rows using --candidate or --track")
     timing = search.add_mutually_exclusive_group()
     timing.add_argument("--sync", type=int, metavar="N",
                         help="find the end of the opening in up to N pictures, then take --frames")
@@ -168,6 +170,10 @@ def bounded_options(search):
     mode.add_argument("--exhaustive", type=int, metavar="T", help="keep all paths within T per RGB channel")
     mode.add_argument("--backtrack", type=int, metavar="T", help="find one path with every 8x8 tile MAE at most T")
     mode.add_argument("--track", type=int, metavar="T", help="follow holds and repair recent rows within tile MAE T")
+    search.add_argument("--pixel-limit", type=int, metavar="T",
+                        help="also bound individual RGB or luma errors in --track or --backtrack, measure for --candidate")
+    search.add_argument("--bad-lines", type=int, default=0, metavar="N",
+                        help="let up to N scanlines per picture exceed --pixel-limit, still subject to the tile limit")
     search.add_argument("--rewind", type=int, default=16, metavar="N", help="recent inputs to try changing in --track")
     search.add_argument("--rescue", type=int, default=0, metavar="N",
                         help="with --track, reopen recent rows with a beam of up to N states")
@@ -201,8 +207,8 @@ def opening_options(group):
 
 
 def check_opening(parser, opts):
-    if opts.anchor is not None and not opts.sync:
-        parser.error("--anchor requires synchronization")
+    if opts.anchor is not None and not (opts.sync or getattr(opts, "fit_menu", None)):
+        parser.error("--anchor requires synchronization or --fit-menu")
     if opts.calibrate is not None and (not opts.sync or not 1 <= opts.calibrate <= 24):
         parser.error("--calibrate requires synchronization and a radius in 1..24")
     if opts.send_prefix and not (opts.builder and opts.prefix):
@@ -300,6 +306,19 @@ def validate(parser, opts):
 
 
 def check_mode(parser, opts):
+    if opts.fit_menu is not None:
+        fixed = opts.candidate and opts.start
+        tracking = opts.track is not None and (opts.prefix or opts.boot) and not opts.resume
+        if not (fixed or tracking) or opts.fit_menu <= 0 or opts.mapping:
+            parser.error("--fit-menu needs a positive radius and --candidate with --start or "
+                         "--track with an opening, without --map or --resume")
+    if opts.bad_lines < 0 or (opts.bad_lines and opts.pixel_limit is None):
+        parser.error("--bad-lines needs --pixel-limit and a nonnegative count")
+    if opts.pixel_limit is not None:
+        if not 0 <= opts.pixel_limit <= 255 or opts.metric == "edges":
+            parser.error("--pixel-limit needs a value in 0..255 and RGB or luma")
+        if not (opts.candidate or opts.track is not None or opts.backtrack is not None):
+            parser.error("--pixel-limit requires --track, --backtrack or --candidate")
     if opts.mapping and (opts.jitter or opts.find_start or opts.resume or opts.display):
         parser.error("--map fixes the timing and cannot use --jitter, --find-start, --resume or --display")
     if opts.metric == "edges" and any(v is not None for v in (opts.track, opts.exhaustive, opts.backtrack)):
@@ -396,6 +415,19 @@ def publish(options, report, text, gallery):
         with options.review.open("x", encoding="utf-8") as file:
             file.write(page(report, gallery))
         print(f"Visual review in {options.review}")
+    print_replay(options, report)
+    if "direction_audit" in report:
+        publish_directions(options.output, text, report["direction_audit"])
+        if report["direction_audit"]["status"] != "complete":
+            return 3
+    if report["status"] == "partial":
+        print(f"Verified prefix only. Tracking stopped at movie frame {report['search']['movie_frame']} "
+              f"({report['search']['reason']}). No cheating verdict.")
+        return 3
+    return report_scope(report)
+
+
+def print_replay(options, report):
     info = report["summary"]
     print(f"Replayed {options.output} from power-on. Report in {options.report}")
     print(f"{info['exact_pictures']}/{report['picture_count']} exact pictures, "
@@ -404,9 +436,21 @@ def publish(options, report, text, gallery):
     if "worst_luma_mae" in info:
         print(f"Brightness scoring, worst 8x8 luma error {info['worst_luma_mae']} "
               f"at video frame {info['worst_luma_frame']}.")
+    if "line_check" in info:
+        lines = info["line_check"]
+        print(f"{lines['affected']} pictures have pixels over {lines['limit']}. "
+              f"{lines['violations']} exceed the allowance of {lines['allowed']} scanlines.")
     if "resumed" in report["search"]:
         stats = report["search"]
         print(f"Rechecked {stats['resumed']} prior inputs and revised {stats['revised']}.")
+    if "menu_fit" in report:
+        menu = report["menu_fit"]
+        print(f"Selected Start at movie row {menu['press']}, comparison begins at {menu['start_frame']}. "
+              f"{len(menu['tied_presses'])} press timings tied.")
+        if "pilot" in menu:
+            pilot = menu["pilot"]
+            print(f"Initial hold estimate {pilot['hold']} from {pilot['steps']} steps. "
+                  f"{len(pilot['tied'])} of {pilot['tested']} holds tied.")
     if report["search"].get("clock_edits"):
         edits = report["search"]["clock_edits"]
         print(f"Adjusted the observation clock {len(edits)} times, final offset {edits[-1]['drift']:+d} rows.")
@@ -425,15 +469,6 @@ def publish(options, report, text, gallery):
         audit = report["edge_audit"]
         print(f"{audit['alternatives']}/{audit['tested']} tested button events can move within "
               f"±{audit['radius']} rows without changing sampled console pictures.")
-    if "direction_audit" in report:
-        publish_directions(options.output, text, report["direction_audit"])
-        if report["direction_audit"]["status"] != "complete":
-            return 3
-    if report["status"] == "partial":
-        print(f"Verified prefix only. Tracking stopped at movie frame {report['search']['movie_frame']} "
-              f"({report['search']['reason']}). No cheating verdict.")
-        return 3
-    return report_scope(report)
 
 
 def report_scope(report):
@@ -540,12 +575,17 @@ def extract_main(argv):
     if counter_start:
         report["counter_start"] = counter_start
     if options.time and result[1] is not None and options.time[1] < options.skip + report["picture_count"]:
-        from .timing import measure
+        from .timing import measure, source_times
         report["timing"] = measure(report, *options.time)
+        if not options.raw:
+            source_times(report["timing"], options.video)
     if sync:
         for field in ("rom_sha256", "region", "ratnes_sha256", "known_frames", "prefix_sha256"):
             key = "candidate_sha256" if field == "prefix_sha256" and options.candidate else field
-            if report[key] != sync[field]:
+            actual = report[key]
+            if field == "known_frames" and "menu_fit" in report:
+                actual = report["menu_fit"]["original_start"]
+            if actual != sync[field]:
                 raise ValueError("opening changed between synchronization and extraction")
         report["synchronization"] = sync
     if options.boot:
@@ -556,6 +596,9 @@ def extract_main(argv):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
+        if argv and argv[0] == "verify":
+            from .verify import verify_main
+            return verify_main(argv[1:])
         if argv and argv[0] == "scan":
             from .scan import scan_main
             return scan_main(argv[1:])

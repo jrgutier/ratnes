@@ -1,0 +1,87 @@
+{
+  "video_sha256": "f8a7eff51398910c3f5ee54b19ea03a0887f02f6401886849fdc3a36bf748ea9",
+  "movie_sha256": "dbb9a272e9eace886d1229e83b104930b1f4acbebf203946a600803e04c854aa",
+  "rom_sha256": "0b3d9e1f01ed1668205bab34d6c82b0e281456e137352e4f36a9b2cfa3b66dea",
+  "replay_chain_sha256": "cf01d2ee5e8b010298888b9dd4fd0fc0caed9f64d81ba238dcaa3dcb3f535f1c",
+  "tool": "sentar",
+  "format": "check-v1",
+  "region": "ntsc",
+  "start_frame": 195,
+  "movie_frames": 355,
+  "picture_count": 160,
+  "changes": [
+    [
+      670,
+      195
+    ]
+  ],
+  "settings": {
+    "fps": 0,
+    "raw": false,
+    "crop": null,
+    "corners": [
+      39,
+      377,
+      348,
+      333,
+      120,
+      658,
+      376,
+      540
+    ],
+    "overscan": 0,
+    "ignore": [
+      [
+        0,
+        0,
+        256,
+        64
+      ],
+      [
+        0,
+        216,
+        256,
+        24
+      ],
+      [
+        246,
+        0,
+        10,
+        240
+      ],
+      [
+        0,
+        0,
+        256,
+        64
+      ],
+      [
+        0,
+        222,
+        256,
+        18
+      ],
+      [
+        249,
+        0,
+        7,
+        240
+      ]
+    ],
+    "shift": 0,
+    "metric": "edges",
+    "track": null,
+    "backtrack": null,
+    "exhaustive": null,
+    "outliers": 0
+  },
+  "offsets": [
+    0.0,
+    2.0,
+    -3.5,
+    -7.0
+  ],
+  "marks": [],
+  "capture_sha256": "168425b0b3209cb66ed5851cfbf5a9ae53f885f059c7607149c663a6622626c8",
+  "measurements_sha256": "e27f01f877b87f548d37ae6837c6a2f5f623350e891dcc6693a736f4e7c01de4"
+}

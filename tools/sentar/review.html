@@ -240,6 +240,22 @@ if (summary.worst_luma_mae !== undefined) {
   notes.push("Worst 8×8 luma error " + fmt(summary.worst_luma_mae) + " at picture " +
     summary.worst_luma_frame + ". The chart and outlined tiles show RGB differences.");
 }
+if (data.menu_fit) {
+  const m = data.menu_fit;
+  notes.push("Start at row " + m.press + " (original " + m.original_press + "). " +
+    m.tied_presses.length + " of " + m.attempts.length + " tested press timings had the best score. " +
+    "Scoring began at movie row " + m.start_frame + ". The menu timing is a hypothesis.");
+  if (m.pilot) {
+    notes.push("Initial hold estimate " + m.pilot.hold + " over " + m.pilot.steps + " steps. " +
+      m.pilot.tied.length + " of " + m.pilot.tested + " holds tied. The tracker could revise every input.");
+  }
+}
+if (summary.line_check) {
+  const l = summary.line_check;
+  notes.push(l.affected + " pictures have pixels over the " + data.metric.toUpperCase() +
+    " error limit of " + l.limit + ". " + l.violations + " exceed the allowance of " +
+    l.allowed + " scanlines per picture. The tile measurements include all visible lines.");
+}
 if (data.counter_start) {
   const s = data.counter_start;
   notes.push("Counter starts at video " + s.video_frame + " ↔ row " + s.movie_frame +
@@ -248,7 +264,8 @@ if (data.counter_start) {
 if (data.start) {
   const s = data.start;
   const stamp = s.seconds === null ? "" : " (" + s.seconds.toFixed(6) + " s)";
-  notes.push("Opening transition at video " + s.anchor_video_frame + " ↔ row " + data.anchor +
+  notes.push((data.menu_fit ? "In the original movie, the opening" : "Opening") +
+    " transition at video " + s.anchor_video_frame + " ↔ row " + data.anchor +
     ". First selected picture " + s.video_frame + stamp + " ↔ row " + s.movie_frame + ".");
 }
 if (data.display) {
@@ -440,6 +457,7 @@ function choose(i) {
     }
   });
   write("stats", "Mean RGB error " + fmt(p.mae) + "   ·   Worst RGB tile " + fmt(p.worst_tile_mae) +
+    (p.over_limit_lines?.length ? "   ·   Over limit on lines " + p.over_limit_lines.join(", ") : "") +
     (p.worst_luma_mae !== undefined ? "   ·   Worst luma tile " + fmt(p.worst_luma_mae) : "") +
     "   ·   Pixels differing " + p.different_pixels.toLocaleString() + "   ·   Shift (" + p.shift.join(", ") + ")");
   browse(p.movie_frame);
@@ -553,6 +571,13 @@ if (data.timing) {
   write("duration", "Movie rows " + t.start.movie_frame + " → " + t.end.movie_frame + " · " +
     t.movie_frames + " console frames · " + t.video_frames + " video intervals" + video + ".");
   let scope = "These marks assume the first visible picture of each event.";
+  if (t.presentation) {
+    const pts = t.presentation;
+    scope += " The recording shows them at " + pts.start.toFixed(6) + " s and " +
+      pts.end.toFixed(6) + " s (" + pts.seconds.toFixed(6) + " s apart).";
+    if (pts.range_seconds) scope += " Sampling allows " +
+      pts.range_seconds.map(x => x.toFixed(6)).join("–") + " s on that clock.";
+  }
   if (t.clock_correction) {
     const c = t.clock_correction;
     scope += " The initial map gave " + c.nominal_frames + " console frames before " +

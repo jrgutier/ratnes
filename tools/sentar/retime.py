@@ -181,3 +181,135 @@ def delayed_change(track, step):
             track.replace(*fix)
             return True
     return False
+
+def undo_gap(track, end):
+    """Retry a recent insertion as an input error, keeping every picture."""
+    events = track.stats.get("clock_edits")
+    if not events:
+        return False
+    event = events[-1]
+    start, count = event["step"], event["shift"]
+    groups = track.matcher.groups
+    first = next(iter(track.checkpoints))
+    # Edit.apply reports the first affected picture at its destination.
+    # The gap starts *before* that row. A test or caller may also supply
+    # the gap's first empty row directly.
+    if 0 <= start < len(groups) and groups[start]:
+        start -= count
+    if count <= 0 or start < first or not count < end - start <= 8:
+        return False
+    if any(groups[start:start + count]) or not groups[start + count]:
+        return False
+    if groups[start + count][0] + track.options.skip != event["video_frame"]:
+        return False
+    from .long_hold import after_tap, combined, endings, two_edges
+
+    def retry():
+        yield start, track.pads[start + count:] + [track.held()]
+        for moves in (endings(track, end), combined(track, end), track.proposals(end),
+                      after_tap(track, end), two_edges(track, end)):
+            for i, pads in moves:
+                if i <= start:
+                    yield i, pads[:start - i] + pads[start - i + count:]
+        yield from earlier_holds(track, end - count, start)
+
+    # All candidate starts precede the gap, so their old checkpoints
+    # remain valid even while the observation clock is being revised.
+    del groups[start:start + count]
+    track.n -= count
+    chosen = None
+    try:
+        chosen = track.repair(end - count, retry(), verified=start)
+    finally:
+        if chosen is None:
+            groups[start:start] = [[] for _ in range(count)]
+            track.n += count
+    if chosen is None:
+        return False
+    track.drift_steps -= count
+    track.slips -= count
+    events.pop()
+    track.stats["withdrawn_gaps"] = track.stats.get("withdrawn_gaps", 0) + 1
+    track.replace(*chosen)
+    return True
+
+def earlier_holds(track, end, latest):
+    """Revisit a sustained hold, particularly one that began after a long pause."""
+    first = max(next(iter(track.checkpoints)), latest - 63)
+    path = track.pads
+    if latest < first:
+        return
+    starts = []
+    for i in range(latest, first, -1):
+        if i < len(path) and path[i] != path[i - 1]:
+            if path[max(first, i - 8):i] == [path[i - 1]] * min(8, i - first):
+                starts.extend((i, i - 1))
+    starts.extend(range(latest, max(first - 1, latest - 16), -1))
+    starts.extend(range(latest - 16, first - 1, -8))
+    starts.extend((first, first + 1))
+    for i in dict.fromkeys(starts):
+        if first <= i <= min(latest, end):
+            held = path[i] if i < len(path) else track.held()
+            for pad in track.choices(held):
+                yield i, [pad] * (end - i + 1)
+
+
+def original_groups(track, end, burst):
+    """Undo a burst in a scratch interval, leaving earlier observations fixed."""
+    groups = track.matcher.groups
+    first = min(e["video_frame"] for e in burst) - track.options.skip
+    drift = burst[0]["drift"] - burst[0]["shift"]
+    last = end + drift - track.drift_steps
+    start = min(track.nominal[first] + drift, min(e["step"] for e in burst))
+    if not next(iter(track.checkpoints)) <= start <= min(end, last):
+        return None
+    target = [[] for _ in range(last - start + 1)]
+    previous = start
+    for step in range(start, end + 1):
+        for i in groups[step]:
+            j = step if i < first else track.nominal[i] + drift
+            if not previous <= j <= last:
+                return None
+            target[j - start].append(i)
+            previous = j
+    if previous != last or target == groups[start:end + 1]:
+        return None
+    return start, target, drift
+
+
+def retry_burst(track, end):
+    """A wrong early input may look like several rapid frame drops and repeats."""
+    events = track.stats.get("clock_edits")
+    groups = track.matcher.groups
+    if not events or not groups[end]:
+        return False
+    recent = track.options.skip + groups[end][-1] - 12
+    cut = len(events)
+    while cut and events[cut - 1]["video_frame"] >= recent:
+        cut -= 1
+    if len(events) - cut < 2:
+        return False
+    burst = events[cut:]
+    trial = original_groups(track, end, burst)
+    if trial is None:
+        return False
+    start, replacement, drift = trial
+    original = groups[start:end + 1]
+    last = start + len(replacement) - 1
+    groups[start:end + 1] = replacement
+    track.n = len(groups)
+    result = None
+    try:
+        result = track.repair(last, earlier_holds(track, last, start), verified=start)
+    finally:
+        if result is None:
+            groups[start:last + 1] = original
+            track.n = len(groups)
+    if result is None:
+        return False
+    track.slips -= sum(abs(e["shift"]) for e in burst)
+    track.drift_steps = drift
+    del events[cut:]
+    track.stats["withdrawn_edits"] = track.stats.get("withdrawn_edits", 0) + len(burst)
+    track.replace(*result)
+    return True

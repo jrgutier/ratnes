@@ -6,8 +6,11 @@ from fractions import Fraction
 import json
 import math
 from pathlib import Path
+import subprocess
 
 from tools.video.presets import region_fps
+from .capture import digest, timestamps
+from .record import with_clock
 
 
 def endpoint(pictures, position):
@@ -40,6 +43,7 @@ def timestamp(seconds):
 
 def measure(report, start, end):
     """A window assumes each mark is the first observation after the event."""
+    report = with_clock(report)
     if (not isinstance(report, dict) or report.get("tool") != "sentar" or
             report.get("status") not in ("replayed", "partial") or not report.get("pictures")):
         raise ValueError("time needs an extraction report with a verified replay")
@@ -76,6 +80,37 @@ def measure(report, start, end):
     return result
 
 
+def presentation(start, end, times, first):
+    """Read original recording times separately from an assumed sampling rate."""
+    i, j = start - first, end - first
+    if (not 0 <= i < j < len(times) or not all(math.isfinite(t) for t in times)
+            or any(b < a for a, b in zip(times, times[1:]))):
+        raise ValueError("missing or backwards presentation timestamps near the marks")
+    delta = round(times[j] - times[i], 9)
+    result = dict(start=times[i], end=times[j], seconds=delta,
+                  start_window=None, end_window=None, range_seconds=None)
+    if i and times[i - 1] < times[i]:
+        result["start_window"] = times[i - 1:i + 1]
+    if times[j - 1] < times[j]:
+        result["end_window"] = times[j - 1:j + 1]
+    if result["start_window"] and result["end_window"]:
+        result["range_seconds"] = [round(times[j-1] - times[i], 9), round(times[j] - times[i-1], 9)]
+    return result
+
+
+def source_times(result, path, required=False):
+    """Keep timing from a native-rate search usable even when the file lacks PTS."""
+    start, end = (result[k]["video_frame"] for k in ("start", "end"))
+    first = max(0, start - 1)
+    try:
+        pts = timestamps(str(Path(path).resolve(strict=True)), first, end - first + 1, relative=False)
+        result["presentation"] = presentation(start, end, pts, first)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        if required:
+            raise
+        result["presentation_warning"] = "No usable source presentation clock."
+
+
 def describe(result):
     a, b = result["start"], result["end"]
     lines = [f"Video {a['video_frame']} ↔ movie {a['movie_frame']}. "
@@ -83,7 +118,16 @@ def describe(result):
              f"{result['elapsed']} between mapped rows, {result['movie_frames']} "
              f"{result['region'].upper()} frames and {result['video_frames']} source picture intervals."]
     if result["video_seconds"] is not None:
-        lines.append(f"Recording clock difference {result['video_seconds']:.6f} s.")
+        lines.append(f"Comparison clock difference {result['video_seconds']:.6f} s.")
+    if "presentation" in result:
+        pts = result["presentation"]
+        lines.append(f"Source timestamps {pts['start']:.6f} s → {pts['end']:.6f} s. "
+                     f"Elapsed {pts['seconds']:.6f} s.")
+        if pts["range_seconds"]:
+            low, high = pts["range_seconds"]
+            lines.append(f"Sampling allows {low:.6f}–{high:.6f} s on that clock.")
+    if "presentation_warning" in result:
+        lines.append(result["presentation_warning"])
     if "clock_correction" in result:
         clock = result["clock_correction"]
         lines.append(f"{clock['events']} clock adjustments between marks. "
@@ -104,11 +148,16 @@ def time_main(argv):
     parser.add_argument("report", type=Path, help="sentar extraction JSON")
     parser.add_argument("start", type=int, help="first video picture showing the start event")
     parser.add_argument("end", type=int, help="first video picture showing the end event")
+    parser.add_argument("--video", type=Path, help="check the recording hash and include its original timestamps")
     parser.add_argument("--json", action="store_true", help="print a machine-readable interval")
     opts = parser.parse_args(argv)
     try:
         report = json.loads(opts.report.read_text(encoding="utf-8"))
         measurement = measure(report, opts.start, opts.end)
+        if opts.video:
+            if not opts.video.is_file() or digest(opts.video) != report.get("video_sha256"):
+                raise ValueError("--video needs the exact recording in the report")
+            source_times(measurement, opts.video, required=True)
     except (KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
         raise ValueError("invalid sentar timing report") from exc
     print(json.dumps(measurement, indent=2, allow_nan=False) if opts.json else describe(measurement))

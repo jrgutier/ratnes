@@ -1,0 +1,47 @@
+{
+  "video_sha256": "1b4b5e5689a6ee6dd89f84a92d977295175a3629efd9b9c86ca58f44463d8355",
+  "movie_sha256": "34596eea21535d3d028ac67d03971738189ac52c27748579f43b78ac86ab88d3",
+  "rom_sha256": "0b3d9e1f01ed1668205bab34d6c82b0e281456e137352e4f36a9b2cfa3b66dea",
+  "replay_chain_sha256": "1beebb0a07997bc0f3ea742f88b2a1123938ff24665958b342b775bd730937b7",
+  "tool": "sentar",
+  "format": "check-v1",
+  "region": "ntsc",
+  "start_frame": 195,
+  "movie_frames": 325,
+  "picture_count": 130,
+  "changes": [
+    [
+      1515,
+      195
+    ]
+  ],
+  "settings": {
+    "fps": 0,
+    "raw": false,
+    "crop": [
+      686,
+      0,
+      1234,
+      1080
+    ],
+    "corners": null,
+    "overscan": 8,
+    "ignore": [
+      [
+        0,
+        0,
+        256,
+        64
+      ]
+    ],
+    "shift": 0,
+    "track": null,
+    "backtrack": null,
+    "exhaustive": null,
+    "outliers": 0
+  },
+  "offsets": null,
+  "marks": [],
+  "capture_sha256": "7f06ad954029e5f5c4e44ed887db24c1c7a442480640409dd609c42c85b27418",
+  "measurements_sha256": "76fd0357528e38c3d08ad23055513c9e648bc614f8de3a05b4c034db00d6c205"
+}

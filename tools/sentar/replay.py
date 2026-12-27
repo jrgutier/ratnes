@@ -53,13 +53,18 @@ def replay(command, options, movie, capture, matcher, winner, start, gallery):
     return pictures
 
 
-def summary(pictures, inputs):
+def summary(pictures, inputs, lines=None):
     peak = max(pictures, key=lambda p: p["worst_tile_mae"])
     observed = len({p["movie_frame"] for p in pictures})
     brightness = {}
     if "worst_luma_mae" in peak:
         worst = max(pictures, key=lambda p: p["worst_luma_mae"])
         brightness = dict(worst_luma_frame=worst["video_frame"], worst_luma_mae=worst["worst_luma_mae"])
+    if lines:
+        counts = [len(p["over_limit_lines"]) for p in pictures]
+        brightness["line_check"] = dict(limit=lines.limit, allowed=lines.allowed,
+                                        affected=sum(n > 0 for n in counts), maximum=max(counts),
+                                        violations=sum(n > lines.allowed for n in counts))
     return dict(mean_mae=round(sum(p["mae"] for p in pictures) / len(pictures), 5),
                 exact_pictures=sum(p["max_error"] == 0 for p in pictures),
                 worst_tile_mae=peak["worst_tile_mae"], worst_video_frame=peak["video_frame"],
@@ -114,7 +119,7 @@ def finish(report, command, options, movie, capture, matcher, winner, gallery):
                   replay_chain_sha256=winner.chain.hex(), slips=winner.slips,
                   history_scope=winner.scope, loss=winner.loss,
                   histories=count_label(winner.histories),
-                  inputs=inputs, pictures=pictures, summary=summary(pictures, inputs))
+                  inputs=inputs, pictures=pictures, summary=summary(pictures, inputs, matcher.view.lines))
     return movie.read_text(encoding="utf-8")
 
 
@@ -143,7 +148,7 @@ def describe(options, command, capture, region, matcher, start, offset):
                           ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan", "ignore",
                            "shift", "find_start", "lead", "beam", "metric", "lookahead", "jitter", "exhaustive",
                            "max_states", "outliers", "fold_final", "audit", "audit_edges", "refine", "backtrack",
-                           "scale_filter", "audit_opposites",
+                           "scale_filter", "audit_opposites", "pixel_limit", "bad_lines",
                            "track", "rewind", "rescue", "rescue_window", "resume", "keep_prefix", "max_trials")})
 
 
@@ -273,6 +278,15 @@ def prepare_movie(command, options, movie, capture):
     return start, candidate
 
 
+def attach_display(report, choices, sources, display):
+    report["display"] = display
+    report["history_scope"] = "display"
+    for row, source, allowed in zip(report["inputs"], sources, choices):
+        row["source"] = source
+        if source != "display":
+            row["tried"] = [format_input(p, 1) for p in allowed]
+
+
 def solve_rom(capture, options):
     command = [options.ratnes] if options.ratnes else default_ratnes_cmd(str(ROOT))
     with tempfile.TemporaryDirectory(prefix="sentar-") as folder:
@@ -281,7 +295,6 @@ def solve_rom(capture, options):
         with Machine(command, options.rom, movie, folder) as pipe:
             if pipe.movie_total != start:
                 raise ValueError("ratnes did not record the requested prefix")
-            advance(pipe, start)
             choices = None
             if options.display:
                 from .display import schedule
@@ -294,11 +307,18 @@ def solve_rom(capture, options):
                 from .calibrate import Registered
                 matching = Registered(capture, options.registration)
             matcher = Matcher(matching, groups, Renderer(pipe.lut), options)
+            if options.fit_menu:
+                from .menu import fit
+                menu = fit(pipe, matcher, options, movie, start, candidate, matching)
+                start = menu["start_frame"]
+            advance(pipe, start)
             offset = dict(idle=0, window=0, ties=1)
             if options.find_start:
                 offset = find_start(pipe, matcher, options.find_start)
             initial = pipe.save()
             report = describe(options, command, capture, pipe.region, matcher, start, offset)
+            if options.fit_menu:
+                report["menu_fit"] = menu
             if options.mapping:
                 if report["rom_sha256"] != options.mapping["rom_sha256"]:
                     raise ValueError("--map was made with a different ROM")
@@ -320,12 +340,7 @@ def solve_rom(capture, options):
             verify_alternative(command, options, Path(folder, "reduced.rnm"), capture,
                                matcher, alternative, report, text)
         if choices:
-            report["display"] = display
-            report["history_scope"] = "display"
-            for row, source, allowed in zip(report["inputs"], sources, choices):
-                row["source"] = source
-                if source != "display":
-                    row["tried"] = [format_input(p, 1) for p in allowed]
+            attach_display(report, choices, sources, display)
         if hashlib.sha256(text.encode()).hexdigest() != report["movie_sha256"]:
             raise ValueError("movie changed during verification")
         return report, text, gallery.encode(matcher, matching) if gallery else None

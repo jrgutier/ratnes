@@ -1,6 +1,7 @@
 """Compare RGB pictures, retaining the correct location of small moving sprites."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import OrderedDict
 from functools import lru_cache
 
@@ -154,6 +155,35 @@ class Edges:
         return population(a[0] & ~b[1]) + population(b[0] & ~a[1])
 
 
+class LineLimit:
+    """Measure large errors by scanline, even through holes in the mask."""
+
+    def __init__(self, mask, luma, limit, allowed):
+        self.limit, self.allowed = limit, allowed
+        self.ends = []
+        position = 0
+        for i in range(0, len(mask), WIDTH):
+            position += mask.count(1, i, i + WIDTH) * (1 if luma else 3)
+            self.ends.append(position)
+        if not 0 <= allowed < len(set(self.ends) - {0}):
+            raise ValueError("--bad-lines must leave at least one visible scanline")
+
+    def rows(self, delta, early=False):
+        flags = delta.translate(threshold(self.limit))
+        index = flags.find(1)
+        lines = []
+        while index >= 0:
+            y = bisect_right(self.ends, index)
+            lines.append(y)
+            if early and len(lines) > self.allowed:
+                break
+            index = flags.find(1, self.ends[y])
+        return lines
+
+    def accepts(self, delta):
+        return len(self.rows(delta, True)) <= self.allowed
+
+
 class View:
     """All offsets use the same screen pixels and the same normalization."""
 
@@ -177,6 +207,9 @@ class View:
         self.mask = mask
         self.blocks = self.tile_spans()
         self.luma = getattr(options, "metric", None) == "luma"
+        self.lines = None
+        if getattr(options, "pixel_limit", None) is not None:
+            self.lines = LineLimit(mask, self.luma, options.pixel_limit, options.bad_lines)
         self.scoring_blocks = self.blocks
         if self.luma:
             self.scoring_blocks = [(i, [(a // 3, b // 3) for a, b in spans], size // 3)
@@ -228,6 +261,8 @@ class View:
             if total > self.tile_limit * size:
                 return False
         delta = absolute(a, b)
+        if self.lines and not self.lines.accepts(delta):
+            return False
         # A tile can only fail if some channel in it exceeds the limit.
         # Search the packed flags in C, summing only those tiles and only once.
         flags = delta.translate(threshold(self.tile_limit))
@@ -360,8 +395,12 @@ class Matcher:
         self.groups = groups
         self.tolerance = options.exhaustive
         self.cache = OrderedDict()
+        # Repeatedly evicting the first picture during a long repair can
+        # force every subsequent observation to be decoded again.
+        recent = min(192, options.rewind) if getattr(options, "track", None) is not None else 0
+        self.cache_limit = max(96, 2 * recent)
 
-        @lru_cache(maxsize=options.lookahead + 4)
+        @lru_cache(maxsize=max(options.lookahead + 4, recent))
         def observe(index):
             return Observation(self.view, capture.picture(index))
 
@@ -394,7 +433,7 @@ class Matcher:
             # The budget is per picture, including repeated observations of one step.
             total = total + score if self.tolerance is None else max(total, score)
         self.cache[key] = total
-        if len(self.cache) > 96:
+        if len(self.cache) > self.cache_limit:
             self.cache.popitem(last=False)
         return total
 
@@ -406,6 +445,12 @@ class Matcher:
         if score is None:
             raise ValueError("fresh replay violates the requested pixel tolerance")
         metrics = self.view.metrics(actual, observation.rgb, shift, self.tolerance)
+        if self.view.lines:
+            measured = observation.center if shift == (0, 0) else self.view.project(observation.rgb, *shift)
+            lines = self.view.lines.rows(absolute(pixels, measured))
+            if self.view.tile_limit is not None and len(lines) > self.view.lines.allowed:
+                raise ValueError("fresh replay exceeds the scanline allowance")
+            metrics["over_limit_lines"] = lines
         if self.tolerance is not None and metrics["outliers"] != score:
             raise ValueError("recount disagrees with image comparison")
         tile_key = "worst_luma_mae" if self.view.luma else "worst_tile_mae"

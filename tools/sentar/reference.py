@@ -42,13 +42,17 @@ def render(options, reference, folder):
         count = getattr(options, "limit", None) or pipe.movie_total
         if count > pipe.movie_total:
             raise ValueError("requested start is after the end of the reference")
+        start = getattr(options, "verify_from", 0)
+        if not 0 <= start < count:
+            raise ValueError("verification begins outside the movie")
         for i in range(count):
             step = pipe.step_movie()
             if step is None:
                 raise ValueError("reference movie ended early")
             frame = step[0]
             reference.append(-1.0, renderer.rgb(frame))
-            chain = extend(chain, frame)
+            if i >= start:
+                chain = extend(chain, frame)
             if options.progress and (i + 1) % options.progress == 0:
                 print(f"sentar rendered {i + 1}/{count} reference pictures", file=sys.stderr)
         pipe._send("quit")
@@ -56,7 +60,7 @@ def render(options, reference, folder):
             raise PipeClientError("could not finish reference playback")
         metadata.update(region=pipe.region, frames=count)
     # Use the emulator's canonical frame numbering, including for FM2.
-    metadata.update(pads=split_candidate(recorded, metadata["frames"]),
+    metadata.update(pads=split_candidate(recorded, count - start),
                     replay_chain_sha256=chain.hex(), reference_sha256=reference.signature.hexdigest())
     return metadata
 
@@ -65,6 +69,7 @@ def remote_reference(options, reference, request):
     # Only explicit --send-* files are sent. No video path, pixels or timestamps.
     info = dict(rom=options.rom, candidate=options.candidate, progress=options.progress,
                 limit=getattr(options, "limit", None),
+                verify_from=getattr(options, "verify_from", 0),
                 ratnes=options.ratnes or "/work/build/ratnes-dev", attachments=stage_inputs(options, request))
     for key in info["attachments"]:
         info[key] = key + Path(info[key]).suffix.lower()
@@ -87,7 +92,7 @@ def remote_reference(options, reference, request):
         if builder.wait():
             raise ValueError("reference playback failed on the builder")
     if (len(reference.index) != metadata["frames"]
-            or ("pads" in metadata and len(metadata["pads"]) != metadata["frames"])
+            or ("pads" in metadata and len(metadata["pads"]) + info["verify_from"] != metadata["frames"])
             or reference.signature.hexdigest() != metadata["reference_sha256"]):
         raise ValueError("reference transfer was incomplete or changed")
     for name, attachment in info["attachments"].items():

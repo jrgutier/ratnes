@@ -24,6 +24,7 @@ class Track(Backtrack):
         self.last_video = None
         self.drift_steps = 0
         self.slips = 0
+        self.nominal = [i for i, g in enumerate(matcher.groups) for _ in g] if options.jitter else []
         self.seed = getattr(options, "seed", ())
         if len(self.seed) > self.n:
             raise ValueError("--resume exceeds the number of selected console steps")
@@ -139,10 +140,10 @@ class Track(Backtrack):
                     break
                 yield i, [before] * duration + path[i + duration:]
 
-    def endings(self, start, base):
+    def endings(self, start, base, durations=(2, 1, 3)):
         """A correction to an old event can still need a fresh button change."""
         yield start, base
-        for duration in (2, 1, 3):
+        for duration in durations:
             if duration >= len(base):
                 continue
             for last in self.choices(base[-duration]):
@@ -305,7 +306,25 @@ class Track(Backtrack):
                     if tap != release and tap & prior == tap:
                         yield i, [release, tap] + [release] * (end - i - 1)
 
-    def evaluate(self, i, pads, target, shared, cache):
+    def rejoin(self, i, pads, j, stop):
+        """Skip a checked hold only after the entire emulator state converges."""
+        k = j - i
+        if j + 8 > stop or pads[k:k + 8] != self.pads[j:j + 8]:
+            return j
+        # Probe near the start of each common run. Testing at every
+        # matching row would save a state even on paths that never merge.
+        if k > 4 and pads[k - 4:k] == self.pads[j - 4:j]:
+            return j
+        if self.machine.save() != self.checkpoints[j][0]:
+            return j
+        at = j + 8
+        while at < stop and pads[at - i] == self.pads[at]:
+            at += 1
+        self.machine.restore(self.checkpoints[at][0])
+        self.stats["rejoined_steps"] = self.stats.get("rejoined_steps", 0) + at - j
+        return at
+
+    def evaluate(self, i, pads, target, shared, cache, verified):
         """Score by first failing step. The lookahead is advisory and never committed."""
         self.stats["proposals"] += 1
         count = 0
@@ -316,7 +335,9 @@ class Track(Backtrack):
             if state is None:
                 return i + count - 1
         self.machine.restore(state)
-        for j in range(i + count, target):
+        j = i + count
+        stop = min(verified, i + len(pads), target) if self.cache_prefix and self.options.rescue else 0
+        while j < target:
             pad = pads[min(j - i, len(pads) - 1)]
             if self.try_step(j, pad) is None:
                 if j < i + shared:
@@ -325,9 +346,17 @@ class Track(Backtrack):
             if j + 1 == i + shared:
                 cache[:] = [i, pads[:shared], self.machine.save()]
                 self.stats["peak_states"] = max(self.stats["peak_states"], len(self.checkpoints) + 1)
+            j += 1
+            if j < stop:
+                after = self.rejoin(i, pads, j, stop)
+                if j < i + shared <= after:
+                    cache[:] = [i, pads[:shared], self.checkpoints[i + shared][0]]
+                j = after
         return target
 
-    def repair(self, end, proposals):
+    def repair(self, end, proposals, verified=None):
+        if verified is None:
+            verified = len(self.pads)
         best = end
         chosen = None
         target = min(self.n, end + self.options.lookahead + 1)
@@ -342,7 +371,7 @@ class Track(Backtrack):
                     if a != b:
                         break
                     shared += 1
-            reached = self.evaluate(i, pads, target, shared, cache)
+            reached = self.evaluate(i, pads, target, shared, cache, verified)
             if self.failure:
                 return None
             if reached > best:
@@ -353,7 +382,7 @@ class Track(Backtrack):
         return chosen
 
     def held(self):
-        pad = self.pads[-1] if self.pads else self.options.previous_pad
+        pad = self.pads[-1] if self.pads else getattr(self.options, "initial_hold", self.options.previous_pad)
         if pad in self.allowed:
             # Do not prolong a menu press or an opposing pair by default.
             if pad & 0x0c0c and 0 in self.allowed:
@@ -421,7 +450,13 @@ class Track(Backtrack):
         if self.options.rescue:
             from .rescue import drift, turns
             if self.options.jitter:
+                from .long_hold import after_tap, combined, pauses, simplified, two_edges
                 yield from turns(self, end)
+                yield from after_tap(self, end)
+                yield from two_edges(self, end)
+                yield from combined(self, end)
+                yield from pauses(self, end)
+                yield from simplified(self, end)
             yield from drift(self, end)
 
     def methods(self, i):
@@ -461,9 +496,12 @@ class Track(Backtrack):
                 self.replace(*quick)
                 return True
         if self.options.jitter and not self.failure:
-            from .retime import change_across_gap
+            from .retime import change_across_gap, retry_burst, undo_gap
             if change_across_gap(self, i, held):
                 return True
+            if self.options.rescue and not self.failure:
+                if retry_burst(self, i) or (not self.failure and undo_gap(self, i)):
+                    return True
         for proposals in methods:
             if self.failure:
                 break

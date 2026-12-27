@@ -82,6 +82,11 @@ def run(request):
                         ratnes=digest(shutil.which(command[0]) or command[0]), plan_sha256=identity(plan))
         if "scenes" in request:
             response.update(plan=plan, scenes_sha256=identity(request["scenes"]))
+            if any(job["method"] == "phase" for job in plan["stages"]):
+                from .smb_title import candidates
+                if verbose:
+                    log("testing opening animations with the same projectile timing")
+                response["titles"] = candidates(lift, command, rom, result)
         if request["probe"]:
             response["branches"] = probe(command, rom, folder, packet, request["probe"], progress)
         if request["lift_probe"]:

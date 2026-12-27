@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from copy import copy
 import json
 from pathlib import Path
 import subprocess
@@ -11,7 +12,7 @@ from tools.video.pipe_client import default_ratnes_cmd
 from .capture import Capture, decode
 from .cli import check_recording, source_options
 from .replay import ROOT
-from .smb_export import bundle, dump
+from .smb_export import bundle, check as check_replay, dump
 from .smb_opening import compare_capture, opening
 from .smb_route import check
 from .smb_worker import identity, run
@@ -43,7 +44,10 @@ def options(argv):
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("-o", "--output", type=Path, required=True, help="new directory for results")
     parser.set_defaults(shift=0, send_rom=False, progress=1, ignore=[])
-    opts = parser.parse_args(argv)
+    return validate_options(parser, parser.parse_args(argv))
+
+
+def validate_options(parser, opts):
     if opts.output.exists() or opts.output.is_symlink():
         parser.error("choose a new output directory")
     if not 0 <= opts.probe <= 60 or not 0 <= opts.lift_probe <= 60:
@@ -73,6 +77,40 @@ def options(argv):
     return opts
 
 
+def automatic(opts, folder, scenes, metadata):
+    from .smb_audit import audit
+    from .smb_fit import extend
+    first = copy(opts)
+    first.probe = first.lift_probe = 0
+    first.states = False
+    first.pictures = True
+    draft = execute(first, scenes)
+    packet = draft["replay"]
+    check_replay(packet)
+    titles = draft.get("titles", {})
+    args = scenes, metadata.pop("_digits"), opts.skip, folder.parent / "samples.rgb"
+    prior, rows = audit(folder, packet, *args, initial=True, titles=titles.get("candidates", []))
+    prior.update(movie_sha256=packet["movie_sha256"], plan_sha256=draft["plan_sha256"],
+                 boot=draft["boot"], stages=len(draft["stages"]))
+    plan = extend(draft["plan"], packet, rows, titles, prior["opening"])
+    metadata.update(initial=prior, scenes_sha256=draft["scenes_sha256"], plan_sha256=identity(plan))
+    stages = draft["stages"]
+    software = packet["rom"], draft["ratnes"]
+    del draft, titles, packet, rows
+
+    second = copy(opts)
+    second.auto = False
+    result = execute(second, plan)
+    if software != (result["replay"]["rom"], result["ratnes"]):
+        raise ValueError("ROM or emulator changed between searches")
+    if stages != result["stages"][:len(stages)]:
+        raise ValueError("initial search did not reproduce from its measurements")
+    metadata["alignment"], _ = audit(folder, result["replay"], *args)
+    if not opts.pictures:
+        result["replay"]["video"] = []
+    return plan, result
+
+
 def solve(opts, folder):
     if opts.guide or opts.auto or opts.measure_only:
         from .smb_screen import measure
@@ -82,10 +120,10 @@ def solve(opts, folder):
             if plan and not opts.auto:
                 dump(folder / "measurements.json", plan)
             return plan, None
-        result = execute(opts, plan)
         if opts.auto:
-            plan = result.pop("plan")
-            metadata.update(scenes_sha256=result["scenes_sha256"], plan_sha256=identity(plan))
+            plan, result = automatic(opts, folder, plan, metadata)
+        else:
+            result = execute(opts, plan)
         result["source"] = metadata
         return plan, result
     if opts.plan:
@@ -116,7 +154,7 @@ def solve(opts, folder):
 
 def execute(opts, plan):
     request = dict(rom=opts.rom, ratnes=opts.ratnes,
-                   pictures=opts.pictures or bool(opts.video and not opts.auto),
+                   pictures=opts.pictures or bool(opts.video),
                    states=opts.states, probe=opts.probe,
                    lift_probe=opts.lift_probe, verbose=not opts.quiet)
     if opts.auto:
@@ -163,6 +201,12 @@ def route_main(argv):
     print("Matched all 2 KiB on", report["checked_steps"], "completed steps including reset.")
     if "identical" in report.get("source", {}):
         print("Identical decoded RGB pictures", report["source"]["identical"], "/", opts.frames)
+    if "alignment" in report.get("source", {}):
+        stats = report["source"]["alignment"]
+        print("Recording pictures compared", stats["compared"], "/", stats["pictures"])
+        if stats["pose"]["comparable"]:
+            print("Clear gameplay poses within 4 px after alignment",
+                  stats["pose"]["within_four"], "/", stats["pose"]["comparable"])
     for alt in report["alternatives"]:
         print(alt["name"], "changes", alt["changes"], "rows with identical Ratnes picture and sound.")
     print(report["scope"])

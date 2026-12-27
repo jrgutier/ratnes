@@ -11,7 +11,10 @@ and which other inputs the search found.
 For a standalone SMB cartridge, [search a route from power-on](../docs/sentar/route.md).
 Use [`route --auto`](../docs/sentar/route.md#search-a-two-warp-attempt-automatically)
 for a trimmed two-warp attempt. It fits a fixed TV camera, reads the scenes
-and searches from reset without a guide. The `route` command can also
+and searches from reset without a guide. It then uses the replay to refine
+jump timing and rank possible starts. Check [the picture-by-picture fit](../docs/sentar/route.md#check-the-fit-to-the-recording)
+in `alignment.csv`, including timing alternatives and residual errors.
+The `route` command can also
 [find a TV in a stream](../docs/sentar/route.md#find-the-tv-in-a-stream),
 measure a short opening, [read a video with a guide](../docs/sentar/route.md#measure-a-guided-tv-recording)
 or use a plan of measured poses and scroll. It can save every RAM snapshot,

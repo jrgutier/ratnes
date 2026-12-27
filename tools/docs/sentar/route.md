@@ -61,6 +61,16 @@ ends at its last searched action, which may precede a fade or time bonus.
   replays the searched prefix. The residuals and all trials are in
   `report.json`. This ranks a limited family of starts. Earlier splits
   use a provisional wait of 26 ticks.
+* After recording the first solution, Sentar aligns the original pictures
+  with the actual Ratnes display. It uses this clock to reconsider the
+  press and release of each jump within five ticks. A replacement has
+  to rejoin the **entire** previous lifted state within 1,550 ticks.
+  With projectile evidence, Sentar also compares nearby title waits
+  against the animation in the first room.
+* The second search starts from reset. It receives the revised observations
+  and stage descriptions. It has to reproduce the original stage results
+  before it can refine them. The replay and picture comparison then run
+  again. Allow time for two full searches.
 * The generated `measurements.json` describes every accepted search stage.
   To repeat the search from that plan, replace `--video attempt.mkv --auto`
   with `--plan attempt/measurements.json` and choose a new output directory.
@@ -71,6 +81,44 @@ ends at its last searched action, which may precede a fade or time bonus.
   the lift at each completed update. Inspect `rows.csv` for the selected
   controls and local alternatives, and play back the alternate movies
   to see whole sequences producing identical emulator pictures and sound.
+
+### Check the fit to the recording
+
+Open `alignment.csv` alongside `rows.csv`. The former has **one line per
+selected recording picture**, including holds and unmatched tails. The
+latter has **one line per emulated display frame**, including frames
+between observations. Both indices start at zero. For example, given
+`--skip 500`, look for picture 500 in the first file and follow its
+`row` to the second. The buttons are a candidate for that emulator row.
+The picture can reflect earlier input.
+
+| Column | How to read it |
+| --- | --- |
+| `picture`, `nominal`, `offset` | Input index, expected replay row on the recording clock and selected row minus that prediction. The first displayed 400 in 1-1 anchors the clock. |
+| `row`, `rgb_row`, `local_best` | Two monotone fits and a local check. The first uses colour, HUD and pose. The second omits HUD and pose. The third picks the cheapest colour match without regard to neighbouring times. |
+| `error`, `repeat` | Mean colour difference per channel at the selected row, capped at 320 per RGB triplet. A repeat means the entire rectified RGB picture was identical to the previous one. |
+| `candidates`, `gap` | Replay rows within 0.6 cost units of the best complete path if forced at this picture. The gap gives the extra cost of the cheapest path that changes this pairing. Blank if no such path exists. |
+| `x`, `y`, `replay_x`, `replay_y` | Screen coordinates in NES pixels. The replay uses sprite memory prepared in the preceding frame. |
+| `dx`, `dy`, `pose_error`, `rgb_pose_error` | Signed replay minus observed position, then the larger absolute error on each alignment. Only strong detections during normal play count. Blank means unscored. |
+| `source_*`, `replay_*`, `hud_diff`, `rgb_hud_diff` | World and level (`w`), coins (`c`), score (`s`) and timer (`t`). The replay reads the displayed tiles. −1 means unreadable. Differences include a legible source value with an unreadable replay. |
+| `flags` | Position error above four pixels, disagreement on facing or counters, a clock offset of at least six frames, or a picture outside the replay. |
+
+The comparison samples 4,440 playfield pixels per picture, fitting a
+colour table and a small fixed translation per scene. The timing search
+stays within ten frames of the rounded clock. It can hold or skip replay
+rows with a cadence penalty. The costs are heuristic. Near ties are
+timing alternatives, distinct from interchangeable buttons. Neither
+the registration nor the four-pixel count is an independent test of
+accuracy. Both the route and the clock use evidence from this clip.
+
+Compare `initial-alignment.csv` with the final CSV. In `report.json`,
+`source.initial` and `source.alignment` give the corresponding coverage,
+position errors and counter disagreements. `source.initial.opening` ranks
+waits within 20 ticks of the winning phase that have the same title
+duration and rejoin the full lift early. Each trial uses the best sampled
+colour match within four rows for each opening picture. Tied screen hashes
+mean the rendered opening cannot distinguish those starts. Inspect both
+passes and the original frames before interpreting any discrepancy.
 
 ### Limits of this search
 
@@ -337,6 +385,7 @@ search. A score in the table below is the displayed points value.
 | `pipe` | Revisit the last jump to preserve `destination` through a pipe. Supply `end` (target entry tick) and `scroll` just before entry. |
 | `short` | Search a short jump in `take` and a descending pipe entry. |
 | `phase` | Test title delays in `delays` using projectile `marks` of the form [tick, signed velocity, screen Y, world X]. Replay the generated prefix at the selected delay. |
+| `start` | Rank compatible waits from `scores` pairs [delay, opening colour error]. Require the same title duration and exact lifted-state convergence at tick `end`. |
 | `landing` | Begin just before a jump from rest. Search a second launch near tick `second` and require mode 5 at `contact` and `score` at `end`. Use `observations` to rank the surviving paths. |
 | `retime` | Reconsider each A press that caused a jump in the generated route. Use `observations`, optionally `reach` and `settle`. |
 

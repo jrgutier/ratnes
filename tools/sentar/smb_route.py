@@ -22,6 +22,7 @@ OPTIONAL = {
     "pole": "reach timer contact",
     "landing": "reach",
     "phase": "",
+    "start": "",
     "warp": "",
     "upper": "",
     "clip": "screen_x backwards",
@@ -34,6 +35,7 @@ NEEDED = {
     "pole": "score observations",
     "landing": "score contact observations second end",
     "phase": "delays marks",
+    "start": "end scores",
     "warp": "take reverse land end crop observations",
     "upper": "reverse hidden world observations",
     "clip": "take reverse end scroll coins min_x",
@@ -161,6 +163,10 @@ def check_job(job, observations):
             raise ValueError("missing or invalid title delays")
         if not job["marks"] or not all(numbers(v, 4) and integer(v[0]) for v in job["marks"]):
             raise ValueError("missing or invalid projectiles")
+    if method == "start":
+        if not job["scores"] or not all(numbers(v, 2) and integer(v[0], 0, 10000)
+                                        and v[1] >= 0 for v in job["scores"]):
+            raise ValueError("invalid title scores")
 
 
 def check(plan):
@@ -227,8 +233,12 @@ class Route:
         if through > len(self.history):
             raise ValueError(f'{job["name"]} starts beyond the previous search')
         prefix = self.history[:through]
-        if method == "phase":
-            result.delay, stats = phase(lift, prefix, job)
+        if method in ("phase", "start"):
+            if method == "phase":
+                result.delay, stats = phase(lift, prefix, job)
+            else:
+                from .smb_title import choose
+                result.delay, stats = choose(lift, self.delay, prefix, job)
             result.initial, result.title = start_game(lift, result.delay)
             result.history = prefix
         else:

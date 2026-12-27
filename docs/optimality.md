@@ -827,8 +827,15 @@ receiver order. Even an exact byte match needs separate checks of joint
 constraints, charges and the full transfer.
 
 Run related scenarios together. The tool combines equal receiver sets and
-sums the conflicts shared by a batch of queries once. On CPU, when an
-edit only removes receivers, any surviving winner keeps the same distance.
+counts how often each conflict mask occurs. When building a plan, keep
+queries with similar conflicts next to each other. The CPU processes up
+to 32 queries together. For wide plans with overlapping masks it also
+shares sums within smaller groups. If a mask occurs three times in one
+query and five times in its neighbor, both can reuse the first three
+contributions. Query and receiver order stay unchanged.
+
+On CPU, when an edit only removes receivers, any surviving winner keeps
+the same distance.
 If every winner survives, the tool also reuses the first choice and tie count.
 The eligible count always reflects the edit.
 

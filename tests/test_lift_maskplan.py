@@ -59,6 +59,7 @@ class MaskPlan(unittest.TestCase):
         rows = [(0, 7, [(i, 0b111 if i < 2048 else 0b100) for i in range(2051)])]
         plan = plans.Plan(build(rows))
         self.assertEqual(len(plan.masks), 2)
+        self.assertEqual(list(plan.weights()), [(0, 7, {0: 2048, 1: 3})])
         a, b, c = [v for _, _, v in plan.rank({10: 7, 20: 4, 30: 0})]
         self.assertEqual(a, masks.Result(7, 3, 2048, tuple(range(2048))))
         self.assertEqual(b, masks.Result(4, 4, 2051, tuple(range(2051))))
@@ -81,9 +82,13 @@ class MaskPlan(unittest.TestCase):
                     build([(0, 7, [(2051, 4)])]), build([(0, 3, [])], (1, 1))):
             with self.assertRaises((ValueError, struct.error)):
                 list(plans.Plan(bad).queries())
+            with self.assertRaises((ValueError, struct.error)):
+                list(plans.Plan(bad).weights())
         data[-4:] = struct.pack("<I", 9000)
         with self.assertRaises(ValueError):
             list(plans.Plan(data).queries())
+        with self.assertRaises(ValueError):
+            list(plans.Plan(data).weights())
         with self.assertRaises(ValueError):
             build([(1, 1, []), (1, 7, [])])
         with self.assertRaises(ValueError):

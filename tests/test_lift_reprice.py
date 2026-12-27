@@ -27,6 +27,45 @@ CHANGES = HEADER + b"boost\tB\t5\ncheap\tA\t0\nwithout\tA\t-\ncombo\tB\t6\ncombo
 
 
 class Repricing(unittest.TestCase):
+    def test_shared_conflicts_across_batch_boundaries(self):
+        # Adjacent queries share masks at different depths. The final batch
+        # is uneven, and an empty row breaks sharing in the middle batch.
+        rng = random.Random(668)
+        width = 2053
+        masks = [rng.getrandbits(width) for _ in range(37)]
+        rows = []
+        for i in range(69):
+            repeated = [masks[0]] * (7 + i % 3) + [masks[1 + i // 8]] * 5
+            repeated += [masks[10 + i // 4]] * (1 + i % 4)
+            if i == 32:
+                repeated = []
+            if i == 68:
+                repeated = [masks[0]] * 2048 + [masks[1]] * 3
+            rows.append((100 - i, rng.getrandbits(width), list(enumerate(repeated))))
+        plan = maskplan.Plan(maskplan.encode(bytes(128), range(width), rows))
+        actual = list(reprice.costs(plan))
+        self.assertEqual(len(rows), len(actual))
+        for (key, pc, conflicts), (label, eligible, planes) in zip(rows, actual):
+            expected = reprice.compatibility.distances((bits, 1) for _, bits in conflicts)
+            self.assertEqual((key, pc, expected), (label, eligible, planes))
+
+    def test_local_sums_survive_an_unrelated_neighbor(self):
+        # There is no mask common to all 32 rows. Each group of eight
+        # repeats its own contribution, with one extra cell on odd rows.
+        rows = [(i, 1, [(c, 1 << (i // 8)) for c in range(3 + i % 2)]) for i in range(32)]
+        plan = maskplan.Plan(maskplan.encode(bytes(128), range(2048), rows))
+        add = reprice.compatibility.distances
+        terms = []
+
+        def counted(weights, initial=()):
+            batch = list(weights)
+            terms.extend(batch)
+            return add(batch, initial)
+
+        with mock.patch.object(reprice.compatibility, "distances", counted):
+            self.assertEqual(len(list(reprice.costs(plan))), len(rows))
+        self.assertLess(sum(weight for _, weight in terms), sum(len(c) for _, _, c in rows))
+
     def test_repeat_pricing(self):
         self.check_session(None)
 

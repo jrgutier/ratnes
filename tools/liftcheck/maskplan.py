@@ -89,7 +89,7 @@ class Plan:
             raise ValueError("mask has stray bits")
         self.body = data[offset + len(table):]
 
-    def queries(self):
+    def _queries(self, counts):
         position = 0
         seen = set()
         for _ in range(self.count):
@@ -98,22 +98,28 @@ class Plan:
                 raise ValueError("invalid query")
             seen.add(key)
             position += QUERY.size
-            groups = defaultdict(list)
+            groups = {} if counts else defaultdict(list)
             prev = -1
             for c, index in CELL.iter_unpack(take(self.body, position, n * CELL.size)):
                 if not prev < c <= 2050 or index >= len(self.masks):
                     raise ValueError("invalid conflict")
-                groups[index].append(c)
+                if counts:
+                    groups[index] = groups.get(index, 0) + 1
+                else:
+                    groups[index].append(c)
                 prev = c
             position += n * CELL.size
             yield key, self.masks[pc], groups
         if position != len(self.body):
             raise ValueError("trailing mask plan bytes")
 
+    def queries(self):
+        """Group the conflicting cells by their receiver mask."""
+        yield from self._queries(False)
+
     def weights(self):
-        """Discard cell identities when only the number of missing cells matters."""
-        for key, pc, groups in self.queries():
-            yield key, pc, {i: len(cells) for i, cells in groups.items()}
+        """Count conflicts directly when the search only needs distances."""
+        yield from self._queries(True)
 
     def rank(self, filters):
         """Apply every fee filter to one sum. Keep all ties in receiver order."""
@@ -129,11 +135,18 @@ class Plan:
                 yield key, cutoff, compatibility.Result(eligible, ties, distance, tuple(missing))
 
 
+def common_weights(left, right):
+    """Return the contribution that can be counted once for both inputs."""
+    if len(left) > len(right):
+        left, right = right, left
+    return {i: min(n, right[i]) for i, n in left.items() if i in right}
+
+
 def shared(rows, masks):
     """Sum the minimum multiplicity of each conflict mask across a batch."""
     common = rows[0][2].copy()
     for _, _, weights in rows[1:]:
-        common = {i: min(n, weights[i]) for i, n in common.items() if i in weights}
+        common = common_weights(common, weights)
         if not common:
             break
     return common, compatibility.distances((masks[i], n) for i, n in common.items())

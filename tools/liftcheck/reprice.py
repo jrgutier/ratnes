@@ -90,17 +90,48 @@ def pricing_order(masks, original):
     return order
 
 
+class _Batch:
+    """The minimum multiplicity of every conflict shared by adjacent queries."""
+
+    def __init__(self, rows):
+        if len(rows) == 1:
+            self.key, self.pc, self.weights = rows[0]
+            self.children = ()
+            return
+        mid = len(rows) // 2
+        left, right = _Batch(rows[:mid]), _Batch(rows[mid:])
+        self.children = left, right
+        self.weights = maskplan.common_weights(left.weights, right.weights)
+
+    def costs(self, masks, common, initial):
+        # Each child owes only the additional multiplicities above its parent.
+        # At a leaf these increments sum to exactly the original query weights.
+        terms = ((masks[i], n) for i, n in maskplan.residual(self.weights, common))
+        planes = compatibility.distances(terms, initial)
+        if not self.children:
+            yield self.key, self.pc, planes
+        for child in self.children:
+            yield from child.costs(masks, self.weights, planes)
+
+
 def costs(plan):
-    """Build shared bit planes once for each small group of adjacent queries."""
+    """Share bit planes within bounded batches while preserving query order."""
     stream = plan.weights()
     while True:
         rows = list(islice(stream, 32))
         if not rows:
             break
-        common, initial = maskplan.shared(rows, plan.masks)
-        for key, pc, weights in rows:
-            terms = ((plan.masks[i], n) for i, n in maskplan.residual(weights, common))
-            yield key, pc, compatibility.distances(terms, initial)
+        # For short bitsets or unrelated queries the extra intersections can
+        # cost more than they save. Sample only to choose the summation order.
+        first = rows[0][2]
+        if (len(plan.receivers) >= 2048 and len(rows) > 2 and first and
+                len(first.keys() & rows[1][2].keys()) * 2 >= len(first)):
+            yield from _Batch(rows).costs(plan.masks, {}, ())
+        else:
+            common, initial = maskplan.shared(rows, plan.masks)
+            for key, pc, weights in rows:
+                terms = ((plan.masks[i], n) for i, n in maskplan.residual(weights, common))
+                yield key, pc, compatibility.distances(terms, initial)
 
 
 def cpu(plan, masks, original=()):

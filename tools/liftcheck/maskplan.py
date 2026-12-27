@@ -275,10 +275,16 @@ def load(path, expected):
     return Plan(raw)
 
 
-def count(bits):
-    if hasattr(int, "bit_count"):
-        return bits.bit_count()
-    return bin(bits).count("1")
+_BYTE_COUNTS = bytes(bin(i).count("1") for i in range(256))
+
+
+def _count_bytes(bits):
+    """Count wide masks on Python 3.9 without expanding them to binary text."""
+    data = abs(bits).to_bytes((bits.bit_length() + 7) // 8, "little")
+    return sum(data.translate(_BYTE_COUNTS))
+
+
+count = getattr(int, "bit_count", _count_bytes)
 
 
 def sweep(args):

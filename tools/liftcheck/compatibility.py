@@ -111,9 +111,30 @@ def extract(data, wanted):
     return Projection(domains.defaults, rows)
 
 
+def _finish_sum(planes, pending):
+    """Combine the two bitsets at each weight with a single carry pass."""
+    carry = 0
+    for i, b in enumerate(pending):
+        if not b and not carry:
+            continue
+        a = planes[i]
+        if b and carry:
+            pair = a ^ b
+            planes[i] = pair ^ carry
+            carry = (a & b) | (pair & carry)
+        else:
+            other = b or carry
+            planes[i] = a ^ other
+            carry = a & other
+    if carry:
+        planes.append(carry)
+    return planes
+
+
 def distances(weighted, initial=()):
     """Add weighted failures to an optional shared sum, leaving that sum intact."""
     planes = list(initial)
+    pending = [0] * len(planes)
     for mask, count in weighted:
         if mask < 0 or count < 0:
             raise ValueError("expected a nonnegative conflict mask and weight")
@@ -124,9 +145,22 @@ def distances(weighted, initial=()):
             while bits:
                 while i >= len(planes):
                     planes.append(0)
-                planes[i], bits = planes[i] ^ bits, planes[i] & bits
+                    pending.append(0)
+                if not planes[i]:
+                    planes[i] = bits
+                    break
+                if not pending[i]:
+                    pending[i] = bits
+                    break
+                # Carry-save addition on independent receiver bits. Only a third
+                # contribution at this weight needs to generate a carry.
+                a, b = planes[i], pending[i]
+                pair = a ^ b
+                planes[i] = pair ^ bits
+                bits = (a & b) | (pair & bits)
+                pending[i] = 0
                 i += 1
-    return planes
+    return _finish_sum(planes, pending)
 
 
 def minimum(planes, eligible):
@@ -135,11 +169,12 @@ def minimum(planes, eligible):
     # Among the remaining receivers, prefer a zero at each bit if possible.
     distance = 0
     for i in reversed(range(len(planes))):
-        zero = eligible & ~planes[i]
-        if zero:
-            eligible = zero
-        else:
+        # Subtract the intersection with XOR so even very wide masks stay unsigned.
+        ones = eligible & planes[i]
+        if ones == eligible:
             distance |= 1 << i
+        elif ones:
+            eligible ^= ones
     return distance, eligible
 
 

@@ -17,6 +17,14 @@ def build(rows, receivers=(11, 12, 13)):
 
 
 class MaskPlan(unittest.TestCase):
+    def test_receiver_counts_with_and_without_native_bit_count(self):
+        rng = random.Random(917)
+        for n in (0, 1, 7, 8, 63, 64, 65, 2048, 85468):
+            for bits in (rng.getrandbits(n), (1 << n) - 1, -(1 << n)):
+                expected = bin(bits).count("1")
+                self.assertEqual(plans._count_bytes(bits), expected)
+                self.assertEqual(plans.count(bits), expected)
+
     def test_receiver_bitmaps_and_sparse_thresholds(self):
         for start in (0, 1, 7, 8, 31, 32, 4095):
             for n in (0, 1, 7, 8, 9, 31, 129):

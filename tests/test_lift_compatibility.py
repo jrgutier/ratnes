@@ -82,6 +82,36 @@ class Masks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 screen.distances([pair])
 
+    def test_carry_save_preserves_each_receiver_and_shared_sum(self):
+        rng = random.Random(984)
+        for width in (1, 7, 65, 257, 4151):
+            full = (1 << width) - 1
+            for length in (0, 1, 2, 3, 19, 51):
+                initial = [rng.getrandbits(width) for _ in range(6)]
+                shared = initial.copy()
+                terms = [(rng.getrandbits(width), rng.randrange(2049)) for _ in range(length)]
+                added = screen.distances(iter(terms), shared)
+                self.assertEqual(shared, initial)
+                expect = [sum(1 << i for i, plane in enumerate(initial) if plane >> j & 1)
+                          + sum(n for m, n in terms if m >> j & 1) for j in range(width)]
+                self.assertEqual(len(added), max(len(initial), max(expect).bit_length()))
+                actual = [sum(1 << i for i, plane in enumerate(added) if plane >> j & 1)
+                          for j in range(width)]
+                self.assertEqual(actual, expect)
+                for allowed in (0, full, rng.getrandbits(width)):
+                    least = min((n for j, n in enumerate(expect) if allowed >> j & 1),
+                                default=None)
+                    winners = sum(1 << j for j, n in enumerate(expect) if n == least) & allowed
+                    self.assertEqual(screen.minimum(added, allowed), (least, winners))
+
+    def test_many_identical_contributions_and_sparse_high_bits(self):
+        mask = (1 << 85000) | 3
+        for n in (1, 2, 3, 7, 8, 127, 2047, 2048, 2051):
+            total = n + 8191
+            expected = [mask if total >> i & 1 else 0 for i in range(total.bit_length())]
+            self.assertEqual(screen.distances([(mask, 1)] * n, [mask] * 13), expected)
+        self.assertEqual(screen.distances([(0, 1 << 80)], [0, 0]), [0, 0])
+
     def test_partial_bits_listed_sets_and_exact_override(self):
         row = Row("outer", PC, 1, {1: exact(19), 2: (0, 1)}, a=(1, 1), y=exact(4),
                   ones=[(2, 1), (CELL_A, 2), (CELL_X, 3), (CELL_X, 4)])

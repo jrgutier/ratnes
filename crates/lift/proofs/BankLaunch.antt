@@ -1,20 +1,25 @@
--- From a cartridge file to the premise of BankBound, for UNROM and AxROM: the console that
+-- From a cartridge file to the premise of BankBound, for UNROM, AxROM and MMC1: the console that
 -- Nes::power_on makes from such a file is one that the theorem speaks of. So the premise is
 -- not empty, and a bound needs nothing but the file, the settings and the certificate.
 -- The real boards don't fix the bank at power-on. Nes::power_on starts with bank 0, and that is
--- the bank in the statements here; BankBound itself holds for every bank.
+-- the bank in the statements here; BankBound itself holds for every bank. An MMC1 starts in mode 3
+-- there, which early revisions of the chip don't promise, and again BankBound holds for any start.
 -- https://www.nesdev.org/wiki/UxROM
 -- https://www.nesdev.org/wiki/AxROM
+-- https://www.nesdev.org/wiki/MMC1
 from Prim.Native.Nat use ℕ, ◌+◌
-from Rattle.cart.specs.Boards use axrom_new, uxrom_new
+from Rattle.cart.specs.Boards use axrom_new, mmc1_new, uxrom_new
 from Rattle.cart.specs.Cart use cart_new
+from Rattle.cart.specs.Mmc1laws use mmc1_same_refl
 from Rattle.cart.types use Board, Cart, Rom
 from Rattle.lift.crate.proofs.Axrom use laws as axrom-laws
 from Rattle.lift.crate.proofs.BankBound use BankClause, Boots, lower, lower-completed
 from Rattle.lift.crate.proofs.BankLaws use Laws
 from Rattle.lift.crate.proofs.BankView use view-bytes, view-filled
 from Rattle.lift.crate.proofs.FlatBound use BoundFrom, CallsFrom
+from Rattle.lift.crate.proofs.Mmc1Banks use laws as mmc1-laws
 from Rattle.lift.crate.proofs.Mmc1Bytes use device as covered, ok as covers, ranged
+from Rattle.lift.crate.proofs.Mmc1Launch use Banked, constructed
 from Rattle.lift.crate.proofs.R1Buffers use all, bytes, check
 from Rattle.lift.crate.proofs.R1BusRange use power as plain-power
 from Rattle.lift.crate.proofs.R1Cartridge use Content, Reset, build, launch
@@ -23,13 +28,15 @@ from Rattle.lift.crate.proofs.R1Loader use sizes
 from Rattle.lift.crate.proofs.R1Startup use OkState, Settings
 from Rattle.lift.crate.proofs.Unrom use laws as unrom-laws
 from Rattle.lift.specs.Bank use
-    Chip, IsAxromPowerOn, IsBankPowerOn, IsUnromPowerOn, axrom, flattened, unrom, view
+    Chip, IsAxromPowerOn, IsBankPowerOn, IsMmc1BanksPowerOn, IsUnromPowerOn, Mmc1Regs, axrom,
+    flattened, mmc1, unrom, view
 from Rattle.lift.specs.Cert use goal_holds_spec
 from Rattle.lift.specs.Machine use BytesValid
 from Rattle.lift.specs.R1 use unit
 from Rattle.lift.types use cert-Certificate as Cert
 from Rattle.nes.types use Nes, PowerOn
-from RattleGenerated.Prelude use List, Ok, length, not, true, ◌≡◌
+from RattleGenerated.Prelude use List, Ok, eqb, length, not, true, ◌≡◌, ◌⊎◌
+from std.Logic use inl, inr
 from std.Path use ap, refl, subst, sym, ◌∙◌
 
 -- All bytes of the console are bytes at power-on. The view stands for the image in the premise,
@@ -128,3 +135,51 @@ axrom-from-file r p n cfg files kind boot cart ok c d visible clause =
     let b = axrom_new r.header.submapper in
     lower-completed axrom axrom-laws covered r.prg b c d visible clause n
         (axrom-boots r.prg b n (axrom-launched r p n cfg files kind boot cart ok))
+
+-- ============================================================================
+-- MMC1
+-- ============================================================================
+
+pub mmc1-boots : (img : List ℕ) (b : mmc1.Reg) (n : Nes) → IsMmc1BanksPowerOn img b n →
+    Boots mmc1 mmc1-laws covered img b n
+unfolding mmc1-laws covered
+mmc1-boots img b n on =
+    let still : record b { chip = record b.chip { write_cooldown = 0 } } ≡ b =
+        ap (λ w. record b { chip = record b.chip { write_cooldown = w } }) (sym on.2) in
+    (on.3, (b.chip, on.0, mmc1_same_refl b.chip, (omega only on.2, omega only on.2), on.1, on.3.2, on.3.0),
+        still, bytes-ready mmc1 img b n on.3 (rw on.0 refl))
+
+pub mmc1-lower : (img : List ℕ) (b : mmc1.Reg) (c : Cert) (d : ℕ) → Visible c.goals →
+    BankClause mmc1 img b c d → (n : Nes) → IsMmc1BanksPowerOn img b n →
+    BoundFrom n (goal_holds_spec c.goals) d c.wait_for_start
+mmc1-lower img b c d visible clause n on =
+    lower mmc1 mmc1-laws covered img b c d visible clause n (mmc1-boots img b n on)
+
+-- Mapper 1 but for the two submappers that are other boards, and mapper 155, the MMC1A.
+-- https://www.nesdev.org/wiki/INES_Mapper_155
+abbrev pub Serial : Rom → Type 0
+Serial r = ((r.header.mapper ≡ 1) × Banked r) ⊎ (r.header.mapper ≡ 155)
+
+abbrev pub fresh : Rom → Mmc1Regs
+fresh r = record { chip = mmc1_new; first = eqb r.header.mapper 155 }
+
+pub mmc1-made : (r : Rom) → Serial r →
+    cart_new r ≡ Ok (record (build r (sizes r)) { board = Board.Mmc1 mmc1_new })
+mmc1-made r (inl one) = constructed r one.0 one.1
+mmc1-made r (inr kind) = rw kind refl
+
+pub mmc1-launched : (r : Rom) (p : PowerOn) (n : Nes) → Settings r p → Content r → Serial r →
+    Reset p n → cart_new r ≡ Ok n.cart → OkState r p n → IsMmc1BanksPowerOn r.prg (fresh r) n
+mmc1-launched r p n cfg files kind boot cart ok =
+    let same : n.cart ≡ record (build r (sizes r)) { board = Board.Mmc1 mmc1_new } =
+        grind only (cart, mmc1-made r kind) in
+    (ap (λ c. c.board) same, ap (λ c. eqb c.rom.header.mapper 155) same, refl,
+        launched mmc1 mmc1-laws r p n (Board.Mmc1 mmc1_new) (fresh r) cfg files boot same ok)
+
+pub mmc1-from-file : (r : Rom) (p : PowerOn) (n : Nes) → Settings r p → Content r → Serial r →
+    Reset p n → cart_new r ≡ Ok n.cart → OkState r p n →
+    (c : Cert) (d : ℕ) → Visible c.goals → BankClause mmc1 r.prg (fresh r) c d →
+    CallsFrom n (goal_holds_spec c.goals) (d + unit (not c.wait_for_start)) c.wait_for_start
+mmc1-from-file r p n cfg files kind boot cart ok c d visible clause =
+    lower-completed mmc1 mmc1-laws covered r.prg (fresh r) c d visible clause n
+        (mmc1-boots r.prg (fresh r) n (mmc1-launched r p n cfg files kind boot cart ok))

@@ -115,8 +115,11 @@ savestates, or `Nes::key` ([docs/game-analysis.md](docs/game-analysis.md)).
      (quantifying over arbitrary initial PPU flags/CIRAM/OAM/palette, whole-dot lead `0..2`,
      APU GET/PUT parity, and all 65,536 initial shift-register pairs via `R1Choices.span` and
      `R1Seeded`), Reset released, two standard US NES controllers with arbitrary per-cycle
-     inputs. Extending `R1` to banked mappers (e.g. MMC1 for *The Legend of Zelda*) or
-     non-zero initial RAM is an open and welcome research direction.
+     inputs. For cartridges that switch program banks (UNROM, AxROM, MMC1) the theorem is
+     proved, but [no program checks its certificates
+     yet](docs/semantics-r1.md#a-cartridge-that-switches-program-banks), and code in cartridge RAM,
+     which *The Legend of Zelda* needs, is outside it. That, and non-zero initial RAM, are open and
+     welcome research directions.
 
 5. **Separate proved, replay-verified, and measured results**
    - Always label claims clearly using the categories in [docs/properties.md](docs/properties.md)

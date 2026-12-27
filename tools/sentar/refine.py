@@ -5,7 +5,8 @@ from collections import OrderedDict, deque
 from hashlib import sha256
 import sys
 
-from tools.video.movie_util import format_pad_str
+from tools.video.movie_util import PAD_ORDER
+from .emulator import format_input
 from .search import extend
 
 
@@ -20,6 +21,7 @@ class Sweep:
         self.matcher = matcher
         self.solution = solution
         self.options = options
+        self.start = 0
         self.steps = 0
         self.reused = 0
         self.cache = OrderedDict()
@@ -35,18 +37,31 @@ class Sweep:
     def baseline(self):
         """Make a checkpoint before each input, including the first unknown one."""
         self.cache.clear()  # A changed movie has a different suffix.
+        self.flips = [{} for _ in self.solution.pads]
         self.machine.restore(self.initial)
         self.states = [self.initial]
         self.hashes = []
         self.cumulative = [0]
         chain = b""
         for i, pad in enumerate(self.solution.pads):
-            video = self.machine.step(pad)[0]
+            video = self.machine.play(pad)
             self.hashes.append(sha256(video).digest())
             chain = extend(chain, video)
             self.cumulative.append(self.cumulative[-1] + self.cost(i, video))
             self.states.append(self.machine.save())
         return self.states[-1], chain, self.cumulative[-1]
+
+    def note_flip(self, pos, pad, changed, sampled):
+        """Keep the first effect of a single-button flip, even for a losing trial."""
+        bits = pad ^ self.solution.pads[pos]
+        if not bits or bits & (bits - 1):
+            return
+        index = bits.bit_length() - 1
+        key = PAD_ORDER[7 - index % 8]
+        if getattr(self.options, "players", 1) == 2:
+            key = f"P{1 + index // 8}.{key}"
+        self.flips[pos][key] = dict(first_change=self.start + changed[0] if changed else None,
+                                    first_sampled_change=self.start + sampled[0] if sampled else None)
 
     def trial(self, start, pad, cutoff):
         """Stop on reconvergence, or when even a perfect suffix cannot improve the score."""
@@ -56,16 +71,16 @@ class Sweep:
         sampled = []
         pending = deque(maxlen=self.capacity)
         for i in range(start, len(self.solution.pads)):
-            video = self.machine.step(pad if i == start else self.solution.pads[i])[0]
+            video = self.machine.play(pad if i == start else self.solution.pads[i])
             self.steps += 1
             if sha256(video).digest() != self.hashes[i]:
                 changed.append(i)
                 if self.rows[i]:
                     sampled.append(i)
-                    if not cutoff:
-                        return None
-                    delta += self.cost(i, video) - (self.cumulative[i + 1] - self.cumulative[i])
+                    if cutoff:
+                        delta += self.cost(i, video) - (self.cumulative[i + 1] - self.cumulative[i])
             if sampled and self.cumulative[i + 1] + delta >= cutoff:
+                self.note_flip(start, pad, changed, sampled)
                 return None
             if i + 1 == len(self.solution.pads):
                 break
@@ -92,6 +107,7 @@ class Sweep:
             self.cache[key] = (delta - prefix, first_after(changed, n), first_after(sampled, m))
             if len(self.cache) > self.capacity:
                 self.cache.popitem(last=False)
+        self.note_flip(start, pad, changed, sampled)
         return self.cumulative[-1] + delta, first_after(changed, 0), first_after(sampled, 0)
 
     def scan(self, improve):
@@ -124,6 +140,7 @@ class Sweep:
 
     def run(self, start):
         result = self.solution
+        self.start = start
         if self.baseline() != (result.state, result.chain, result.loss):
             raise ValueError("input sequence disagrees with search before refinement")
         edits = []
@@ -133,8 +150,8 @@ class Sweep:
             if edit is None:
                 break
             i, pad, changed, sampled, expected = edit
-            edits.append(dict(frame=start + i, old=format_pad_str(result.pads[i]),
-                              new=format_pad_str(pad), first_changed_frame=start + changed,
+            edits.append(dict(frame=start + i, old=format_input(result.pads[i], self.options.players),
+                              new=format_input(pad, self.options.players), first_changed_frame=start + changed,
                               first_sampled_change=start + sampled, loss_after=expected))
             result.pads[i] = pad
             result.state, result.chain, result.loss = self.baseline()
@@ -145,6 +162,7 @@ class Sweep:
         # Each reported alternative is a complete witness on its own. Never
         # multiply these counts: two individually invisible edits can interact.
         result.possible = possible
+        result.flips = self.flips
         result.scope = "single_edits"
         if not all(self.rows):
             result.scope = "sampled_edits"

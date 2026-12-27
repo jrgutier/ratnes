@@ -40,7 +40,10 @@ def receive_inputs(options, stream, folder):
         if name not in options.attachments:
             continue
         info = options.attachments[name]
-        suffix = ".nes" if name == "rom" else (".fm2" if options.prefix.endswith(".fm2") else ".rnm")
+        if name == "rom":
+            suffix = ".zip" if options.rom.endswith(".zip") else ".nes"
+        else:
+            suffix = ".fm2" if options.prefix.endswith(".fm2") else ".rnm"
         path = Path(folder, name + suffix)
         digest = hashlib.sha256()
         left = info["size"]
@@ -71,10 +74,11 @@ def remote(capture, options, attachments):
     capture.file.seek(0)
     reply = subprocess.run(command, cwd=ROOT, stdin=capture.file, stdout=subprocess.PIPE, check=True)
     report, text, gallery = json.loads(reply.stdout)
-    if report["picture_count"] != len(capture.index):
-        raise ValueError("builder received a different number of pictures")
+    if report["picture_count"] != len(capture.index) or report["capture_sha256"] != capture.signature.hexdigest():
+        raise ValueError("builder received different pictures or timestamps")
     for name, info in attachments.items():
-        if report[name + "_sha256"] != info["sha256"]:
+        key = "rom_archive" if name == "rom" and "rom_archive_sha256" in report else name
+        if report[key + "_sha256"] != info["sha256"]:
             raise ValueError(f"builder used a different {name}")
     return report, text, gallery
 

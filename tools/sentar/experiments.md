@@ -1,9 +1,10 @@
 # What can sentar recover?
 
-These are small, reproducible experiments on a **known** source movie.
-They measure recovery on this run with a tuned pad alphabet. We used recordings
-from ratnes and Mesen and checked the results with the development build of
-ratnes. Generalization to other games, speedruns and real cameras is untested.
+These experiments use selected clips from two **known** source movies.
+We used recordings from ratnes and Mesen and checked the results with the
+development build of ratnes. Several experiments use input sets or thresholds
+chosen after inspecting the source. They show what is possible on these
+clips. They give no estimate of accuracy on arbitrary runs or real cameras.
 
 ## From power-on
 
@@ -79,6 +80,22 @@ for rows in (result["inputs"], result["inputs"][195:]):
     print(len(rows), "rows,", sum(k == r["pad"] for k, r in zip(expected, rows)), "equal,",
           sum(k in r["possible"] for k, r in zip(expected, rows)), "among alternatives")
 PY
+```
+
+### Where backtracking stalls
+
+The same clip defeated a depth-first search. These two runs intentionally
+exit 3. At a tile MAE bound of 30 the search ran out of its 20,000 controller
+trials after matching 201 steps. At 23, just above the largest tile error of
+the successful beam replay, it reached 222. A loose bound admits early mistakes
+that may only become visible several steps later. Searching all intervening
+button changes first can use up the entire budget.
+
+```sh
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/intro.mp4" --crop auto --backtrack 30 --audit \
+    --pads .,T,A,B,BA,R,RB,RBA,L,LB,LBA,RLB --progress 1000 -o "$TMPDIR/intro-dfs.rnm"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/intro.mp4" --crop auto --backtrack 23 --audit \
+    --pads .,T,A,B,BA,R,RB,RBA,L,LB,LBA,RLB --progress 1000 -o "$TMPDIR/intro-23.rnm"
 ```
 
 ## Independent Mesen recording
@@ -197,6 +214,8 @@ on row 216, where the source released it. The difference was invisible at this
 sampling phase. The original byte appeared in `possible` on every row but
 was absent from `raw_possible` on row 216. It took a one-row change from
 Right+B to B to recover the source pictures at the missing times.
+In the audit, `inputs[216].flips.R` records `first_change` of 225 and
+`first_sampled_change` of null. The review shows these two results separately.
 
 ```text
 0/135 exact pictures, mean RGB error 5.07603, worst 8x8 error 73.0 at video frame 0
@@ -364,3 +383,129 @@ At the 200-pixel budget selected on ratnes, both versions of the Mesen
 recording admit a replay. Only the control admits a replay with no opposing
 directions. This is one controlled pair of examples, with a known opening and
 a single changed button. It cannot establish how a recording was produced.
+
+## A second game and two controllers
+
+We used [the Battletoads movie](../../runs/battletoads-3349.rnm) and its
+nondefault power-on dot offset. The ZIP on the builder contains one image with
+SHA-256 `2cc2a9afae9b9e875f0fd2f36affb615d81ce4301dbf530336fc23add999e63d`.
+We sampled a 380-frame segment starting at movie row 2470. As in the earlier
+experiments, `--prefix` was cut before each test segment.
+
+<details>
+<summary>Make the source video with a ZIP already on the builder</summary>
+
+```sh
+tools/builder.sh run python3 -B -c '
+import sys, tempfile, zipfile, zlib
+from pathlib import Path
+from tools.video.pipe_client import pixels_to_rgb24, PipeSession
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp, "toads.nes")
+    with zipfile.ZipFile("/games/nes-zips/Battletoads (USA).zip") as archive:
+        path.write_bytes(archive.read("Battletoads (USA).nes"))
+    with PipeSession(["/work/build/ratnes-dev"], str(path), movie="runs/battletoads-3349.rnm") as pipe:
+        assert pipe.skip_movie(2470) == 2470
+        compressor = zlib.compressobj(1)
+        for i in range(380):
+            video, _ = pipe.step_movie()
+            sys.stdout.buffer.write(compressor.compress(pixels_to_rgb24(video, pipe.lut)))
+        sys.stdout.buffer.write(compressor.flush())
+' | python3 -B -c 'import sys, zlib
+stream = zlib.decompress(sys.stdin.buffer.read())
+assert len(stream) == 380 * 256 * 240 * 3
+sys.stdout.buffer.write(stream)' | ffmpeg -nostdin -loglevel error -f rawvideo -pix_fmt rgb24 -s 256x240 -r 60 -i pipe:0 -c:v ffv1 -pix_fmt bgr0 "$TMPDIR/toads.mkv"
+ffmpeg -nostdin -v error -i "$TMPDIR/toads.mkv" \
+    -vf 'scale=640:480:flags=neighbor,pad=854:480:106:0,noise=alls=6:allf=t+u' \
+    -pix_fmt yuv420p -c:v libx264 -crf 24 "$TMPDIR/toads-encode.mp4"
+```
+</details>
+
+### A dark border inside the game
+
+Player two is idle during rows 2511–2554. FFmpeg's original active rectangle
+was `126,32,620,448`, treating 20 dark columns and 32 dark rows inside the game
+as extra padding. Sentar now checks the opposite edges for a centered screen.
+It recovered `106,0,640,480`. The mean RGB error fell from 53.09376 to
+15.66614 using the same default beam and one refinement pass. The candidate
+still deviated from the original on 26 of 44 raw pictures starting at row 2529.
+This illustrates why a lower full-screen error alone is insufficient.
+
+```sh
+cart='/games/nes-zips/Battletoads (USA).zip'
+run=runs/battletoads-3349.rnm
+python3 -B tools/sentar --builder "$cart" "$TMPDIR/toads-encode.mp4" --crop auto \
+    --prefix "$run" --skip 41 --frames 44 --start 2511 --refine 1 --progress 10 \
+    --review "$TMPDIR/fixed.html" -o "$TMPDIR/fixed.rnm"
+python3 -B tools/sentar --builder "$cart" "$TMPDIR/toads-encode.mp4" --crop auto \
+    --prefix "$run" --skip 41 --frames 44 --start 2511 --pads .,R,RU,U,B --lookahead 12 \
+    --refine 3 --progress 10 --review "$TMPDIR/solo12.html" -o "$TMPDIR/solo12.rnm"
+```
+
+### Joint input recovery
+
+Both players act during rows 2551–2580. We supplied three pad values per
+controller, for nine possible pairs per step. With the two-step forecast and
+two refinement passes, only 4/30 raw pictures and 12/30 input pairs matched
+the source. Changing the input on row 2551 first affected picture 2555.
+
+```sh
+python3 -B tools/sentar --builder "$cart" "$TMPDIR/toads-encode.mp4" --crop auto \
+    --prefix "$run" --skip 81 --frames 30 --start 2551 --pads .,R,RA --pads2 .,R,RA \
+    --refine 2 --progress 10 --review "$TMPDIR/duo.html" -o "$TMPDIR/duo.rnm"
+python3 -B tools/sentar --builder "$cart" "$TMPDIR/toads-encode.mp4" --crop auto \
+    --prefix "$run" --skip 81 --frames 30 --start 2551 --pads .,R,RA --pads2 .,R,RA \
+    --lookahead 5 --refine 3 --progress 10 --review "$TMPDIR/duo5.html" -o "$TMPDIR/duo5.rnm"
+```
+
+### A wider beam and a local error bound
+
+We chose short lists containing the known inputs and compared a wider beam
+with backtracking. The tile bound of **35 was selected after seeing** worst
+tile errors of 31.83333 and 32.10938 in the successful wider-beam replays.
+These experiments use the same two segments throughout.
+
+```sh
+python3 -B tools/sentar --builder "$cart" "$TMPDIR/toads-encode.mp4" --crop auto \
+    --prefix "$run" --skip 41 --frames 44 --start 2511 --pads .,R,RU,U,B \
+    --lookahead 1 --beam 32 --audit --progress 10 --review "$TMPDIR/solowide.html" -o "$TMPDIR/solowide.rnm"
+python3 -B tools/sentar --builder "$cart" "$TMPDIR/toads-encode.mp4" --crop auto \
+    --prefix "$run" --skip 41 --frames 44 --start 2511 --pads .,R,RU,U,B \
+    --backtrack 35 --audit --progress 500 --review "$TMPDIR/solodfs.html" -o "$TMPDIR/solodfs.rnm"
+python3 -B tools/sentar --builder "$cart" "$TMPDIR/toads-encode.mp4" --crop auto \
+    --prefix "$run" --skip 81 --frames 30 --start 2551 --pads .,R,RA --pads2 .,R,RA \
+    --lookahead 1 --beam 32 --audit --progress 10 --review "$TMPDIR/duowide.html" -o "$TMPDIR/duowide.rnm"
+python3 -B tools/sentar --builder "$cart" "$TMPDIR/toads-encode.mp4" --crop auto \
+    --prefix "$run" --skip 81 --frames 30 --start 2551 --pads .,R,RA --pads2 .,R,RA \
+    --backtrack 35 --audit --progress 500 --review "$TMPDIR/duodfs.html" -o "$TMPDIR/duodfs.rnm"
+```
+
+We replayed the original and recovered movies through separate ratnes
+processes, skipped the known prefix in both and compared each raw output
+byte for byte. Input equality means both controller bytes match on that row.
+
+| Clip | Search | Identical raw pictures | Original input rows |
+| --- | --- | ---: | ---: |
+| One player | Default beam, one edit | 18/44 | 13/44 |
+| One player | Five choices, forecast 12, three edits | 18/44 | 10/44 |
+| One player | Five choices, beam 32 | **44/44** | 33/44 |
+| One player | Five choices, backtracking | **44/44** | 25/44 |
+| Two players | Nine pairs, forecast 2, two edits | 4/30 | 12/30 |
+| Two players | Nine pairs, forecast 5, three edits | 3/30 | 10/30 |
+| Two players | Nine pairs, beam 32 | **30/30** | 29/30 |
+| Two players | Nine pairs, backtracking | **30/30** | 29/30 |
+
+On the first clip, both successful replays had a mean RGB error of 8.81452.
+The original byte appeared among the individually tested alternatives on
+only 38/44 rows for the wide beam and 37/44 for backtracking. Several changes
+can preserve the entire picture sequence together even when each would
+change the pictures on its own. The two-player searches returned the same
+movie, with a mean error of 8.94479. Both recovered all 30 player-two bytes
+and 29 player-one bytes. The remaining row, 2558, admitted the original input
+in the individual audit.
+
+With audit and review, the wide beam took about 56 and 49 seconds on the
+shared builder. Backtracking took about 21 and 20 seconds. It tested just 98
+and 1,658 branches before finding its first witnesses. The times include
+replaying the prefix and rechecking a movie from power-on. Neither search
+enumerated all possible histories.

@@ -1,15 +1,18 @@
 """Recheck the inferred movie from power-on and report which observations it explains."""
 from __future__ import annotations
 
+from copy import copy
 import hashlib
 from pathlib import Path
 import shutil
 import tempfile
+import zipfile
+import zlib
 
-from tools.video.movie_util import PAD_ORDER, format_pad_str
 from tools.video.pipe_client import default_ratnes_cmd
+from .backtrack import Backtrack
 from .capture import digest
-from .emulator import Machine, advance, append_inputs, record_prefix
+from .emulator import Machine, advance, append_inputs, format_input, record_prefix
 from .search import Search, Solution, extend, find_start, opposing
 from .refine import Sweep
 from .review import Gallery
@@ -63,13 +66,15 @@ def count_label(ways):
     return str(ways) if ways.bit_length() < 12000 else hex(ways)
 
 
-def input_row(frame, pad, choices):
-    common = list(format_pad_str(pad))
-    for bit in range(len(PAD_ORDER)):
-        if any((pad ^ other) & (128 >> bit) for other in choices):
-            common[bit] = "?"
-    return dict(frame=frame, pad=format_pad_str(pad), common="".join(common),
-                possible=[format_pad_str(p) for p in sorted(choices)])
+def input_row(frame, pad, choices, players):
+    difference = 0
+    for other in choices:
+        difference |= pad ^ other
+    chosen = format_input(pad, players)
+    varied = format_input(difference, players)
+    common = "".join(c if d in "./" else "?" for c, d in zip(chosen, varied))
+    return dict(frame=frame, pad=chosen, common=common,
+                possible=[format_input(p, players) for p in sorted(choices)])
 
 
 def constraints(winner, start):
@@ -85,10 +90,14 @@ def finish(report, command, options, movie, capture, matcher, winner, gallery):
     start = report["start_frame"]
     append_inputs(movie, report["start_offset"]["idle"], winner.pads)
     pictures = replay(command, options, movie, capture, matcher, winner, start, gallery)
-    inputs = [input_row(start + i, pad, winner.possible[i]) for i, pad in enumerate(winner.pads)]
+    inputs = [input_row(start + i, pad, winner.possible[i], options.players)
+              for i, pad in enumerate(winner.pads)]
+    if winner.flips is not None:
+        for row, flips in zip(inputs, winner.flips):
+            row["flips"] = flips
     if winner.raw_possible is not None:
         for row, choices in zip(inputs, winner.raw_possible):
-            row["raw_possible"] = [format_pad_str(pad) for pad in sorted(choices)]
+            row["raw_possible"] = [format_input(pad, options.players) for pad in sorted(choices)]
     if winner.directions is not None:
         report["constraints"] = constraints(winner, start)
     report.update(status="replayed", movie_sha256=digest(movie),
@@ -101,21 +110,57 @@ def finish(report, command, options, movie, capture, matcher, winner, gallery):
 
 def describe(options, command, capture, region, matcher, start, offset):
     binary = shutil.which(command[0])
+    mode = "beam" if options.exhaustive is None else "exhaustive"
+    if options.backtrack is not None:
+        mode = "backtrack"
     return dict(tool="sentar", version=1, region=region, rom_sha256=digest(options.rom),
                 ratnes_sha256=digest(binary) if binary else None,
                 prefix_sha256=digest(options.prefix) if options.prefix else None,
-                video_sha256=options.video_sha256, picture_count=len(capture.index),
+                video_sha256=options.video_sha256, capture_sha256=capture.signature.hexdigest(),
+                picture_count=len(capture.index),
                 compared_pixels=matcher.view.pixels, known_frames=start, start_offset=offset,
                 start_frame=start + offset["idle"],
-                mode="beam" if options.exhaustive is None else "exhaustive",
-                pads=[format_pad_str(pad) for pad in options.pads],
+                mode=mode,
+                players=options.players, pads=[format_input(pad, options.players) for pad in options.pads],
                 settings={k: getattr(options, k) for k in
                           ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan", "ignore",
                            "shift", "find_start", "beam", "lookahead", "jitter", "exhaustive",
-                           "max_states", "outliers", "audit", "refine")})
+                           "max_states", "outliers", "audit", "refine", "backtrack", "max_trials")})
+
+
+def unpack_rom(source, target):
+    """Select one cartridge. Never use an archive member as a filesystem path."""
+    try:
+        with zipfile.ZipFile(source) as archive:
+            roms = [entry for entry in archive.infolist()
+                    if entry.filename.lower().endswith(".nes")
+                    and not Path(entry.filename).name.startswith("._")]
+            if len(roms) != 1:
+                raise ValueError(f"expected exactly one .nes image in the ZIP, found {len(roms)}")
+            with archive.open(roms[0]) as src, target.open("xb") as dest:
+                shutil.copyfileobj(src, dest)
+    except (zipfile.BadZipFile, RuntimeError, zlib.error) as exc:
+        raise ValueError(f"cannot read cartridge ZIP: {exc}") from exc
 
 
 def solve(capture, options):
+    # Form the Cartesian product here, so the builder command line stays small.
+    options = copy(options)
+    options.players = 1 if options.pads2 == [0] else 2
+    options.pads = [a | (b << 8) for a in options.pads for b in options.pads2]
+    if Path(options.rom).suffix.lower() != ".zip":
+        return solve_rom(capture, options)
+    with tempfile.TemporaryDirectory(dir="/tmp" if options.builder else None) as folder:
+        target = Path(folder, "cartridge.nes")
+        unpack_rom(options.rom, target)
+        archive = options.rom
+        options.rom = str(target)
+        report, text, gallery = solve_rom(capture, options)
+        report["rom_archive_sha256"] = digest(archive)
+        return report, text, gallery
+
+
+def solve_rom(capture, options):
     command = [options.ratnes] if options.ratnes else default_ratnes_cmd(str(ROOT))
     with tempfile.TemporaryDirectory(prefix="sentar-") as folder:
         movie = Path(folder, "candidate.rnm")
@@ -130,11 +175,14 @@ def solve(capture, options):
             if options.find_start:
                 offset = find_start(pipe, matcher, options.find_start)
             report = describe(options, command, capture, pipe.region, matcher, start, offset)
-            search = Search(pipe, matcher, options)
+            engine = Backtrack if options.backtrack is not None else Search
+            search = engine(pipe, matcher, options)
             initial = pipe.save()
             frontier = search.run()
             if frontier:
                 winner = Solution.extract(frontier, search.exhaustive)
+                if options.backtrack is not None:
+                    winner.scope = "first_match"
                 if options.refine or options.audit:
                     sweep = Sweep(pipe, initial, matcher, winner, options)
                     report["refinement"] = sweep.run(report["start_frame"])

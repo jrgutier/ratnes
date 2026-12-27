@@ -63,9 +63,9 @@ def rate(text):
 
 def arguments():
     parser = argparse.ArgumentParser(prog="sentar", description=(
-        "Infer player-one inputs from video using ratnes. A replay is not a cheating verdict."),
+        "Infer controller inputs from video using ratnes. A replay cannot establish cheating."),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    parser.add_argument("rom", help="ROM path (use --send-rom for a local file with --builder)")
+    parser.add_argument("rom", help="ROM path or single-ROM ZIP (use --send-rom for a local file with --builder)")
     parser.add_argument("video", help="local recording")
     parser.add_argument("-o", "--output", required=True, type=Path, help="new .rnm file")
     parser.add_argument("--report", type=Path, help="new JSON report (default beside movie)")
@@ -74,7 +74,8 @@ def arguments():
     parser.add_argument("--builder", action="store_true", help="decode here and solve via tools/builder.sh")
     parser.add_argument("--send-rom", action="store_true", help="transfer a local ROM to the builder sandbox")
     parser.add_argument("--send-prefix", action="store_true", help="transfer the local --prefix to the builder sandbox")
-    parser.add_argument("--progress", type=int, default=100, metavar="N", help="report every N steps, 0 to mute")
+    parser.add_argument("--progress", type=int, default=100, metavar="N",
+                        help="report every N steps (trials in backtracking), 0 to mute")
     source = parser.add_argument_group("recording")
     source.add_argument("--skip", type=int, default=0, help="discard this many video pictures first")
     source.add_argument("--frames", type=int, help="take exactly this many pictures after --skip")
@@ -94,17 +95,24 @@ def arguments():
     search.add_argument("--start", type=int, help="known movie rows or idle frames before picture 0")
     search.add_argument("--find-start", type=int, default=0, metavar="N", help="try 0..N additional idle frames")
     search.add_argument("--pads", type=pads, default="common",
-                        help="comma-separated combinations like .,R,RA,T or common, no-opposites, all")
+                        help="player one combinations like .,R,RA,T or common, no-opposites, all")
+    search.add_argument("--pads2", type=pads, default=".",
+                        help="player two choices, tried in combination with every --pads choice")
     search.add_argument("--beam", type=int, default=8, help="surviving branches per step")
     search.add_argument("--lookahead", type=int, default=2, help="future held-input frames for ranking")
     search.add_argument("--jitter", type=int, default=0, help="allow up to N frames of accumulated drift")
     search.add_argument("--refine", type=int, default=0, metavar="N",
                         help="try up to N single-input corrections with full suffix replay, then audit")
-    search.add_argument("--audit", action="store_true", help="check all single-input changes for identical video")
-    search.add_argument("--exhaustive", type=int, metavar="T", help="keep all paths within T per RGB channel")
+    search.add_argument("--audit", action="store_true",
+                        help="check which individual input changes preserve sampled replay pictures")
+    mode = search.add_mutually_exclusive_group()
+    mode.add_argument("--exhaustive", type=int, metavar="T", help="keep all paths within T per RGB channel")
+    mode.add_argument("--backtrack", type=int, metavar="T", help="find one path with every 8x8 tile MAE at most T")
+    search.add_argument("--max-trials", type=int, default=20000, help="limit controller trials in --backtrack")
     search.add_argument("--outliers", type=int, default=0, metavar="N",
                         help="allow N pixels per picture to exceed --exhaustive T")
-    search.add_argument("--max-states", type=int, default=4096, help="exhaustive frontier limit")
+    search.add_argument("--max-states", type=int, default=4096,
+                        help="frontier, backtracking state limit or beam batch size")
     return parser
 
 
@@ -128,7 +136,7 @@ def validate(parser, opts):
     for name in ("skip", "start", "progress", "find_start", "lookahead", "jitter", "refine"):
         if (getattr(opts, name) or 0) < 0:
             parser.error(f"--{name.replace('_', '-')} must be nonnegative")
-    for name in ("frames", "beam", "max_states"):
+    for name in ("frames", "beam", "max_states", "max_trials"):
         value = getattr(opts, name)
         if value is not None and value <= 0:
             parser.error(f"--{name.replace('_', '-')} must be positive")
@@ -146,11 +154,16 @@ def validate(parser, opts):
         parser.error("--raw already has NES dimensions, use --ignore to mask borders")
     if opts.outliers < 0 or (opts.outliers and opts.exhaustive is None):
         parser.error("--outliers must be nonnegative and requires --exhaustive")
+    if opts.backtrack is not None:
+        if not 0 <= opts.backtrack <= 255:
+            parser.error("--backtrack tolerance must be in 0..255")
+        if opts.jitter or opts.find_start or opts.refine:
+            parser.error("--backtrack requires fixed timing and start and cannot use --refine")
     if opts.exhaustive is not None:
         if not 0 <= opts.exhaustive <= 255:
             parser.error("--exhaustive tolerance must be in 0..255")
         if opts.audit or opts.refine:
-            parser.error("--audit and --refine apply only to beam search")
+            parser.error("--exhaustive already enumerates matches and cannot use --audit or --refine")
         if opts.jitter or opts.find_start:
             parser.error("--exhaustive requires fixed timing and start")
     if opts.output.suffix != ".rnm":
@@ -175,8 +188,9 @@ def publish(options, report, text, gallery):
         file.write("\n")
     if text is None:
         at = report["search"]["movie_frame"]
-        if report["status"] == "state_limit":
-            print(f"Inconclusive at movie frame {at}, state limit exceeded. See {options.report}")
+        if report["status"] in ("trial_limit", "state_limit"):
+            limit = report["status"].replace("_", " ")
+            print(f"Inconclusive at movie frame {at}, {limit} reached. See {options.report}")
             return 3
         print(f"No match under the specified constraints at movie frame {at}. See {options.report}")
         return 1
@@ -189,6 +203,9 @@ def publish(options, report, text, gallery):
     print(f"{info['exact_pictures']}/{report['picture_count']} exact pictures, "
           f"mean RGB error {info['mean_mae']}, worst 8x8 error {info['worst_tile_mae']} "
           f"at video frame {info['worst_video_frame']}")
+    if report["history_scope"] == "first_match":
+        print("Stopped at the first matching movie. Alternatives unchecked. No cheating verdict.")
+        return 0
     label = {"all_matches": "matching histories", "retained_ties": "retained ties (heuristic)",
              "single_edits": "replays including single-input alternatives",
              "sampled_edits": "replays preserving the sampled pictures"}[report["history_scope"]]

@@ -43,7 +43,13 @@ def append_inputs(path, idle, pads):
         for _ in range(idle):
             movie.write("f . ........ ........\n")
         for pad in pads:
-            movie.write(f"f . {format_pad_str(pad)} ........\n")
+            movie.write(f"f . {format_pad_str(pad & 255)} {format_pad_str(pad >> 8)}\n")
+
+
+def format_input(pad, players):
+    """One joint action packs player one in the low byte and player two in the high byte."""
+    first = format_pad_str(pad & 255)
+    return first if players == 1 else first + "/" + format_pad_str(pad >> 8)
 
 
 class Machine(PipeSession):
@@ -86,4 +92,7 @@ class Machine(PipeSession):
 
     def branch(self, state, pad):
         self.restore(state)
-        return self.step(pad)[0]
+        return self.play(pad)
+
+    def play(self, pad):
+        return self.step(pad & 255, pad >> 8)[0]

@@ -82,6 +82,10 @@ class View:
         if self.outliers >= self.pixels:
             raise ValueError("--outliers must leave at least one pixel to compare")
         self.mask = mask
+        self.tile_limit = options.backtrack
+        self.ranking = self.tile_limit is None and options.exhaustive is None
+        if self.tile_limit is not None:
+            self.tiles = self.tile_groups()
         self.spans = []
         start = mask.find(1)
         while start >= 0:
@@ -93,6 +97,33 @@ class View:
         self.shifts = sorted(((x, y) for x in range(-margin, margin + 1)
                               for y in range(-margin, margin + 1)),
                              key=lambda p: (abs(p[0]) + abs(p[1]), p))
+
+    def tile_groups(self):
+        # Offsets into a *masked* picture, grouped by original screen location.
+        groups = [[] for _ in range(WIDTH * HEIGHT // 64)]
+        offset = 0
+        for i, keep in enumerate(self.mask):
+            if keep:
+                tile = (i // (WIDTH * 8)) * (WIDTH // 8) + (i % WIDTH) // 8
+                groups[tile].append(offset)
+                offset += 3
+        return [group for group in groups if group]
+
+    def tiles_fit(self, a, b):
+        """Exact per-tile RGB error bound, without rounding the reported mean."""
+        if a == b:
+            return True
+        if self.tile_limit == 0:
+            return False
+        for k, tile in enumerate(self.tiles):
+            left = self.tile_limit * 3 * len(tile)
+            for i in tile:
+                left -= (abs(a[i] - b[i]) + abs(a[i + 1] - b[i + 1]) + abs(a[i + 2] - b[i + 2]))
+                if left < 0:
+                    # Try this location first on the next branch.
+                    self.tiles[0], self.tiles[k] = tile, self.tiles[0]
+                    return False
+        return True
 
     def extract(self, rgb, dx=0, dy=0):
         if self.pixels == WIDTH * HEIGHT:
@@ -135,6 +166,8 @@ class Observation:
     def __init__(self, view, rgb):
         self.view = view
         self.rgb = rgb
+        if not view.ranking:
+            return
         self.center = view.extract(rgb)
         self.low = packed(self.center, _LOW)
         self.samples = []
@@ -144,6 +177,11 @@ class Observation:
                 self.samples.append((shift, packed(sample, _LOW)))
 
     def compare(self, pixels, high, tolerance):
+        if self.view.tile_limit is not None:
+            for shift in self.view.shifts:
+                if self.view.tiles_fit(pixels, self.view.extract(self.rgb, *shift)):
+                    return 0, shift
+            return None, None
         if tolerance is not None:
             # Find the smallest sufficient outlier budget over all allowed offsets.
             best, offset = None, None
@@ -191,7 +229,7 @@ class Matcher:
         if key in self.cache:
             return self.cache[key]
         pixels = self.view.extract(self.renderer.rgb(video))
-        high = packed(pixels, _HIGH) if self.tolerance is None else None
+        high = packed(pixels, _HIGH) if self.view.ranking else None
         total = 0
         for index in self.groups[step]:
             score, _ = self.observe(index).compare(pixels, high, self.tolerance)
@@ -209,10 +247,13 @@ class Matcher:
         observation = self.observe(index)
         actual = self.renderer.rgb(video)
         pixels = self.view.extract(actual)
-        score, shift = observation.compare(pixels, packed(pixels, _HIGH), self.tolerance)
+        high = packed(pixels, _HIGH) if self.view.ranking else None
+        score, shift = observation.compare(pixels, high, self.tolerance)
         if score is None:
             raise ValueError("fresh replay violates the requested pixel tolerance")
         metrics = self.view.metrics(actual, observation.rgb, shift, self.tolerance)
         if self.tolerance is not None and metrics["outliers"] != score:
             raise ValueError("recount disagrees with image comparison")
+        if self.view.tile_limit is not None and metrics["worst_tile_mae"] > self.view.tile_limit:
+            raise ValueError("fresh replay violates the requested tile error limit")
         return score, metrics

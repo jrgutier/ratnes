@@ -18,7 +18,10 @@ VERTICAL = parse_pad_str("UD")
 
 
 def opposing(pad):
-    return pad & HORIZONTAL == HORIZONTAL or pad & VERTICAL == VERTICAL
+    for player in (pad & 255, pad >> 8):
+        if player & HORIZONTAL == HORIZONTAL or player & VERTICAL == VERTICAL:
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -142,7 +145,7 @@ class Search:
         self.matcher = matcher
         self.options = options
         self.exhaustive = options.exhaustive is not None
-        self.stats = dict(trials=0, forecast_steps=0, peak_states=1, pruned=0)
+        self.stats = dict(trials=0, forecast_steps=0, peak_states=1, pruned=0, batch_prunes=0)
         self.failure = None
 
     def insert(self, table, parent, i, pad, count, video, chain):
@@ -166,6 +169,7 @@ class Search:
 
     def expand(self, frontier, i):
         table = {}
+        batch = max(self.options.max_states, 2 * self.options.beam)
         for parent in frontier:
             drift = parent.trace.end - i
             slack = self.options.jitter if i and self.matcher.groups[i] else 0
@@ -176,12 +180,21 @@ class Search:
                 chain = extend(parent.chain, video)
                 self.insert(table, parent, i, pad, 1, video, chain)
                 if slack and drift < slack:
-                    video = self.machine.step(pad)[0]
+                    video = self.machine.play(pad)
                     self.insert(table, parent, i, pad, 2, video, extend(chain, video))
                 if self.exhaustive and len(table) > self.options.max_states:
                     self.stats["peak_states"] = len(table)
                     self.failure = "state_limit"
                     return []
+                if not self.exhaustive and len(table) >= batch:
+                    # A joint alphabet can contain 65,536 actions. Rank a
+                    # batch now rather than retain every child's savestate.
+                    self.stats["batch_prunes"] += 1
+                    self.stats["peak_states"] = max(self.stats["peak_states"], len(table))
+                    survivors = self.prune(list(table.values()), i)
+                    table.clear()
+                    for child in survivors:
+                        merge(table, child)
         return list(table.values())
 
     def prune(self, frontier, i):
@@ -201,7 +214,7 @@ class Search:
                 break
             self.machine.restore(node.state)
             for step in range(i + 1, end):
-                video = self.machine.step(node.pad)[0]
+                video = self.machine.play(node.pad)
                 self.stats["forecast_steps"] += 1
                 node.forecast += self.matcher.compare(step, video) / (2 ** (step - i))
                 if len(finalists) == width and (node.rank(), ordinal) >= finalists[-1][:2]:
@@ -244,6 +257,7 @@ class Solution:
     scope: str
     directions: Optional[Directions]
     raw_possible: Optional[list] = None
+    flips: Optional[list] = None
 
     @classmethod
     def extract(cls, frontier, exhaustive):

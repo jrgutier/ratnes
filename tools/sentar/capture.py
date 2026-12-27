@@ -26,16 +26,35 @@ def digest(path):
     return result.hexdigest()
 
 
+def unpack_picture(data):
+    decoder = zlib.decompressobj()
+    try:
+        rgb = decoder.decompress(data, RGB_SIZE + 1)
+    except zlib.error as exc:
+        raise ValueError("bad compressed RGB picture") from exc
+    if not decoder.eof or decoder.unused_data or len(rgb) != RGB_SIZE:
+        raise ValueError("bad compressed RGB picture")
+    return rgb
+
+
 class Capture:
     """Keep only an index and a few active pictures in memory, even for an entire run."""
 
     def __init__(self, file):
         self.file = file
         self.index = []
+        self.signature = hashlib.sha256()
+
+    def identify(self, seconds, rgb):
+        # Stable across different compression levels and independent of the
+        # source container. This is the data actually presented to the solver.
+        self.signature.update(struct.pack("<d", seconds))
+        self.signature.update(rgb)
 
     def append(self, seconds, frame):
         if len(frame) != RGB_SIZE:
             raise ValueError("truncated RGB24 picture")
+        self.identify(seconds, frame)
         data = zlib.compress(frame, 1)
         self.file.write(_PACKET.pack(seconds, len(data)))
         self.index.append((seconds, self.file.tell(), len(data)))
@@ -55,18 +74,14 @@ class Capture:
             data = stream.read(size)
             if len(data) != size:
                 raise ValueError("truncated capture packet")
+            self.identify(seconds, unpack_picture(data))
             self.index.append((seconds, self.file.tell(), size))
             self.file.write(data)
 
     def picture(self, index):
         _, pos, size = self.index[index]
         self.file.seek(pos)
-        data = self.file.read(size)
-        decoder = zlib.decompressobj()
-        rgb = decoder.decompress(data, RGB_SIZE + 1)
-        if not decoder.eof or decoder.unused_data or len(rgb) != RGB_SIZE:
-            raise ValueError("bad compressed RGB picture")
-        return rgb
+        return unpack_picture(self.file.read(size))
 
     def timeline(self, region):
         """One group of observation indices per emulator frame. Empty groups are real gaps."""
@@ -101,9 +116,37 @@ def timestamps(path, skip, limit):
     return [t - pts[0] for t in pts]
 
 
-def detect_crop(path, skip, limit):
+def centered_crop(active, width, height, overscan):
+    """Keep dark in-game borders when the opposite sides imply a centered screen."""
+    x, y, w, h = active
+    dx = min(x, width - x - w)
+    dy = min(y, height - y - h)
+    outer_w, outer_h = width - 2 * dx, height - 2 * dy
+    # Limit this heuristic to small asymmetries. A capture in a corner or a
+    # custom layout is better served by the active area or an explicit crop.
+    if min(dx, dy) < 0 or outer_w - w > w / 8 or outer_h - h > h / 8:
+        return active
+    aspects = (4 / 3, WIDTH / (HEIGHT - 2 * overscan))
+    if any(abs(w - h * ratio) <= 1 for ratio in aspects):
+        return active
+    for ratio in aspects:
+        # Video padding may round the left edge down to an even coordinate.
+        if abs(outer_w - outer_h * ratio) > 4:
+            continue
+        cw = max(outer_w, 2 * round(outer_h * ratio / 2))
+        ch = max(outer_h, 2 * round(outer_w / ratio / 2))
+        if cw > width or ch > height:
+            continue
+        left = (width - cw) // 4 * 2
+        top = (height - ch) // 4 * 2
+        if left <= x and top <= y and left + cw >= x + w and top + ch >= y + h:
+            return left, top, cw, ch
+    return active
+
+
+def detect_crop(path, skip, limit, overscan=0):
     """Ask FFmpeg for the union of active areas in up to 300 selected pictures."""
-    chain = f"trim=start_frame={skip},cropdetect=limit=28:round=2:reset=0:skip=0"
+    chain = f"trim=start_frame={skip},cropdetect=limit=28:round=2:reset=0:skip=0,showinfo=checksum=0"
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", path, "-map", "0:v:0",
            "-vf", chain, "-frames:v", str(min(limit or 300, 300)), "-f", "null", "-"]
     proc = subprocess.run(cmd, stderr=subprocess.PIPE, check=True)
@@ -113,6 +156,9 @@ def detect_crop(path, skip, limit):
     w, h, x, y = map(int, rectangles[-1])
     if min(w, h) < 16:
         raise ValueError("detected crop too small, set --crop X,Y,W,H manually")
+    size = re.search(rb"showinfo[^\n]*\bs:(\d+)x(\d+)", proc.stderr)
+    if size:
+        return centered_crop((x, y, w, h), int(size[1]), int(size[2]), overscan)
     return x, y, w, h
 
 
@@ -167,7 +213,7 @@ def decode(capture, options):
             read_frames(capture, stream, options, None)
         return
     if options.crop == "auto":
-        options.crop = detect_crop(path, options.skip, options.frames)
+        options.crop = detect_crop(path, options.skip, options.frames, options.overscan)
     pts = None if options.fps is not None else timestamps(path, options.skip, options.frames)
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-map", "0:v:0",
            "-vf", filters(options), "-fps_mode", "passthrough"]

@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import base64
+from hashlib import sha256
 import io
 from itertools import product
 import json
 from pathlib import Path
 import random
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -19,9 +22,10 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from harness import RATNES, ines
 from test_pipe import solid_color_rom, wait_vbl, write_ppu_byte
-from tools.sentar.capture import Capture, RGB_SIZE, decode
+from tools.sentar.capture import Capture, RGB_SIZE, centered_crop, decode
 from tools.sentar.cli import arguments, pads
 from tools.sentar.refine import Sweep
+from tools.sentar.replay import unpack_rom
 from tools.sentar.review import Gallery
 from tools.sentar.search import Node, Search, Solution, Trace
 from tools.sentar.vision import View, Observation, Renderer, packed, _HIGH
@@ -33,7 +37,7 @@ SENTAR = ROOT / "tools" / "sentar"
 H = bytes.fromhex
 
 
-def sprite_rom(delayed=False):
+def sprite_rom(delayed=False, two_players=False):
     """Eight independent moving sprites, plus a clock sprite to distinguish missing pictures."""
     # https://www.nesdev.org/wiki/PPU_power_up_state
     # https://www.nesdev.org/wiki/PPU_registers
@@ -48,9 +52,13 @@ def sprite_rom(delayed=False):
     reset += bytes((0x4C, idle, 0x80))
 
     # https://www.nesdev.org/wiki/Controller_reading
-    # Each NMI reads all eight bits, LSB first, then optionally uses the preceding sample.
-    nmi = bytearray(H("A5 00 85 01 A2 01 8E 16 40 CA 8E 16 40 A2 08"))
-    nmi += H("AD 16 40 4A 66 00 CA D0 F7")
+    # Read eight bits from $4016, or the first four from each controller
+    # ($4016 and $4017), then optionally use the preceding sample.
+    nmi = bytearray(H("A5 00 85 01 A2 01 8E 16 40 CA 8E 16 40"))
+    if two_players:
+        nmi += H("A2 04 AD 16 40 4A 66 00 CA D0 F7 A2 04 AD 17 40 4A 66 00 CA D0 F7")
+    else:
+        nmi += H("A2 08 AD 16 40 4A 66 00 CA D0 F7")
     nmi += bytes((0xA5, int(delayed), 0x85, 0x03))
     # https://www.nesdev.org/wiki/PPU_OAM
     # Put each sprite at one of two heights. The ninth moves 4 pixels per NMI.
@@ -106,6 +114,62 @@ class SentarReplay(unittest.TestCase):
             for picture in pictures:
                 self.assertEqual(pixels_to_rgb24(pipe.step_movie()[0], pipe.lut), picture)
             self.assertIsNone(pipe.step_movie())
+
+    def test_zip_uses_the_cartridge_for_movie_binding(self):
+        pictures = frames(self.rom, [0, 1])
+        image = self.rom.read_bytes()
+        archive = self.folder / "cartridge.ZIP"
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as dest:
+            dest.writestr("info.txt", "example")
+            dest.writestr("__MACOSX/._game.nes", b"metadata")
+            dest.writestr("nested/actual.nes", image)
+        self.rom = archive
+        report = self.run_clip(pictures, "--pads", ".,A", "--exhaustive", 0)
+        self.assertEqual(report["rom_sha256"], sha256(image).hexdigest())
+        self.assertEqual(report["rom_archive_sha256"], sha256(archive.read_bytes()).hexdigest())
+        self.assertIn("rom-sha256 " + report["rom_sha256"], (self.folder / "out.rnm").read_text())
+        self.assertFalse((self.folder / "nested").exists())
+
+    def test_two_player_pairs_survive_joint_search_and_replay(self):
+        pairs = [(1, 2), (2, 0), (0, 3), (1, 8)]
+        # The one-player test cartridge provides an independent reference for
+        # the expected positions of all eight sprites in the two-player one.
+        pictures = frames(self.rom, [a | b << 4 for a, b in pairs])
+        self.rom.write_bytes(sprite_rom(two_players=True))
+        output = self.folder / "duo.html"
+        report = self.run_clip(pictures, "--pads", ".,A,B", "--pads2", ".,B,BA,T",
+                               "--exhaustive", 0, "--review", output)
+        self.assertEqual(report["players"], 2)
+        self.assertEqual(report["histories"], "1")
+        self.assertEqual(len(report["pads"]), 12)
+        for row, (a, b) in zip(report["inputs"], pairs):
+            token = format_pad_str(a) + "/" + format_pad_str(b)
+            self.assertEqual(row["possible"], [token])
+            self.assertEqual(row["common"], token)
+        self.assertIn("f . .......A ......B.", (self.folder / "out.rnm").read_text())
+
+    def test_opposition_on_second_controller_counts_once_for_joint_row(self):
+        self.rom.write_bytes(solid_color_rom(0x22))
+        report = self.run_clip(frames(self.rom, [0, 0]), "--pads", ".,RL", "--pads2", ".,UD",
+                               "--exhaustive", 0)
+        self.assertEqual(report["histories"], "16")
+        self.assertEqual(report["constraints"]["histories_without_opposites"], "1")
+        self.assertEqual(report["constraints"]["max_opposing_frames"], 2)
+        self.assertEqual(report["inputs"][0]["common"], "??....../..??....")
+
+    def test_joint_beam_retains_a_late_candidate_across_memory_batches(self):
+        pictures = frames(self.rom, [0x31, 0x12, 0x23])
+        self.rom.write_bytes(sprite_rom(two_players=True))
+        report = self.run_clip(pictures, "--pads", ".,A,B,BA", "--pads2", ".,A,B,BA",
+                               "--beam", 2, "--max-states", 5, "--lookahead", 0, "--audit")
+        self.assertGreater(report["search"]["batch_prunes"], 0)
+        self.assertLessEqual(report["search"]["peak_states"], 5)
+        self.assertEqual(report["summary"]["exact_pictures"], 3)
+        self.assertEqual([r["pad"] for r in report["inputs"]], [
+            ".......A/......BA", "......B./.......A", "......BA/......B."])
+        flips = report["inputs"][0]["flips"]
+        self.assertEqual(set(flips), {"P1.A", "P1.B", "P2.A", "P2.B"})
+        self.assertEqual(flips["P2.B"]["first_sampled_change"], 7)
 
     def test_review_contains_aligned_capture_and_replay(self):
         output = self.folder / "review.html"
@@ -189,6 +253,67 @@ class SentarReplay(unittest.TestCase):
         self.assertEqual(report["search"]["movie_frame"], 8)
         self.assertEqual(report["search"]["video_frames"], [1])
 
+    def test_backtracking_revisits_an_earlier_hidden_choice(self):
+        self.rom.write_bytes(sprite_rom(delayed=True))
+        keys = [1, 0, 2, 2]
+        report = self.run_clip(frames(self.rom, keys), "--pads", ".,A,B", "--backtrack", 0)
+        self.assertGreater(report["search"]["backtracks"], 0)
+        self.assertEqual(report["history_scope"], "first_match")
+        self.assertEqual(report["summary"]["exact_pictures"], 4)
+        self.assertEqual([row["pad"] for row in report["inputs"][:-1]],
+                         [format_pad_str(k) for k in keys[:-1]])
+
+    def test_backtracking_limit_is_not_a_negative_result(self):
+        report = self.run_clip(frames(self.rom, [2]), "--pads", ".,A,B", "--backtrack", 0,
+                               "--max-trials", 1, code=3)
+        self.assertEqual(report["status"], "trial_limit")
+        self.assertEqual(report["search"]["trials"], 1)
+
+    def test_backtracking_reports_incomplete_stack(self):
+        report = self.run_clip(frames(self.rom, [0, 0]), "--pads", ".", "--backtrack", 0,
+                               "--max-states", 1, code=3)
+        self.assertEqual(report["status"], "state_limit")
+        self.assertEqual(report["search"]["deepest"], 1)
+
+    def test_backtracking_accepts_a_shift_with_a_masked_overlay(self):
+        picture = frames(self.rom, [1])[0]
+        moved = bytearray(bytes(3) + picture[:-3])
+        moved[:3 * 256 * 8] = bytes([70]) * (3 * 256 * 8)
+        review = self.folder / "single.html"
+        report = self.run_clip([moved], "--pads", ".,A", "--backtrack", 0,
+                               "--shift", 1, "--ignore", "0,0,256,8", "--review", review)
+        self.assertEqual(report["pictures"][0]["shift"], [1, 0])
+        self.assertEqual(report["summary"]["worst_tile_mae"], 0)
+        self.assertEqual(report["inputs"][0]["pad"], ".......A")
+        self.assertIn('"tile_limit": 0', review.read_text())
+
+    def test_backtracking_uses_only_visible_pixels_in_partial_tiles(self):
+        picture = frames(self.rom, [0])[0]
+        picture = bytes(k ^ 128 for k in picture[:3]) + picture[3:]
+        # Four columns are masked. The error is 128/32 = 4 in this tile.
+        report = self.run_clip([picture], "--pads", ".", "--backtrack", 3,
+                               "--ignore", "4,0,4,8", code=1)
+        self.assertEqual(report["status"], "no_match")
+
+    def test_backtracking_failed_states_and_local_tolerance(self):
+        self.rom.write_bytes(solid_color_rom(0x22))
+        pictures = frames(self.rom, [0, 0, 0])
+        # One pixel changes by 128/channel, exactly two levels averaged over
+        # its tile but far below one level averaged over the whole picture.
+        pictures[-1] = bytes(k ^ 128 for k in pictures[-1][:3]) + pictures[-1][3:]
+        report = self.run_clip(pictures, "--pads", ".,A,B", "--backtrack", 1, code=1)
+        self.assertEqual(report["status"], "no_match")
+        self.assertEqual(report["search"]["stopped_at_step"], 2)
+        self.assertGreater(report["search"]["cached_failures"], 0)
+
+    def test_backtracking_accepts_equality_at_local_tolerance(self):
+        photo = frames(self.rom, [2])[0]
+        photo = bytes(k ^ 128 for k in photo[:3]) + photo[3:]
+        report = self.run_clip([photo], "--pads", ".,A,B", "--backtrack", 2, "--audit")
+        self.assertEqual(report["summary"]["worst_tile_mae"], 2)
+        self.assertEqual(report["inputs"][0]["pad"], "......B.")
+        self.assertEqual(report["history_scope"], "single_edits")
+
     def test_repair_looks_beyond_a_pruned_choice_and_checks_alternatives(self):
         self.rom.write_bytes(sprite_rom(delayed=True))
         keys = [1, 0, 0, 2, 0, 0]
@@ -203,6 +328,9 @@ class SentarReplay(unittest.TestCase):
         self.assertEqual(report["histories"], "3")
         self.assertEqual(report["history_scope"], "single_edits")
         self.assertEqual(report["summary"]["ambiguous_inputs"], 1)
+        self.assertEqual(report["inputs"][0]["flips"]["A"], dict(first_change=8, first_sampled_change=8))
+        self.assertEqual(report["inputs"][-1]["flips"]["A"],
+                         dict(first_change=None, first_sampled_change=None))
 
     def test_audit_from_cold_start_after_a_bright_picture(self):
         self.rom.write_bytes(solid_color_rom(0x22))
@@ -305,6 +433,7 @@ class SentarReplay(unittest.TestCase):
         self.assertEqual(missing["possible"], ["........", ".......A"])
         self.assertEqual(missing["raw_possible"], [missing["pad"]])
         self.assertEqual(missing["common"], ".......?")
+        self.assertEqual(missing["flips"]["A"], dict(first_change=8, first_sampled_change=None))
         payload = output.read_text().split('<script id="model" type="application/json">')[1].split("</script>")[0]
         self.assertEqual(json.loads(payload)["observations"], [[0], [], [1]])
 
@@ -318,6 +447,9 @@ class SentarVideo(unittest.TestCase):
             movie = Path(folder, "out.rnm")
             for extra in (["--corners", "0,0,30,0,30,30,0,30"], ["--pads", "X"],
                           ["--exhaustive", "0", "--jitter", "1"], ["--outliers", "1"],
+                          ["--backtrack", "256"], ["--backtrack", "0", "--refine", "1"],
+                          ["--backtrack", "1", "--exhaustive", "1"],
+                          ["--backtrack", "0", "--max-trials", "0"],
                           ["--send-rom"], ["--builder", "--send-prefix"],
                           ["--report", str(movie)], ["--review", str(movie)]):
                 cmd = [sys.executable, "-B", str(SENTAR), "x", "y", "-o", str(movie), *extra]
@@ -354,6 +486,18 @@ class SentarVideo(unittest.TestCase):
             self.assertEqual(Path(options.prefix).read_bytes(), b"example")
             self.assertEqual(Path(options.prefix).suffix, ".fm2")
             self.assertEqual(options.rom, "game.nes")
+
+    def test_zip_rejects_multiple_or_missing_roms(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder, "example.zip")
+            target = Path(folder, "target.nes")
+            for entries in ([], ["x.nes", "y.nes"]):
+                with zipfile.ZipFile(source, "w") as dest:
+                    for name in entries:
+                        dest.writestr(name, b"test")
+                with self.assertRaisesRegex(ValueError, "exactly one"):
+                    unpack_rom(source, target)
+                self.assertFalse(target.exists())
 
     def test_channel_loss_and_emphasis(self):
         lut = [bytes([i >> 8, i & 255, i % 79]) for i in range(512)]
@@ -418,10 +562,10 @@ class SentarVideo(unittest.TestCase):
             def restore(self, state):
                 self.index, self.flag = state
 
-            def step(self, pad):
+            def play(self, pad):
                 self.index += 1
                 self.flag |= bool(pad)
-                return (bytes((self.flag if self.index > 3 else 0,)), b"")
+                return bytes((self.flag if self.index > 3 else 0,))
 
         class Matcher:
             groups = [[i] for i in range(6)]
@@ -454,8 +598,8 @@ class SentarVideo(unittest.TestCase):
             def restore(self, state):
                 self.state = state
 
-            def step(self, pad):
-                return (self.state,)
+            def play(self, pad):
+                return self.state
 
             def compare(self, i, video):
                 return video[i]
@@ -483,6 +627,14 @@ class SentarVideo(unittest.TestCase):
         self.assertEqual(max(gallery.samples)[1], 32)
         self.assertEqual(gallery.samples[-1][1], 200)
 
+    def test_centered_crop_keeps_dark_in_game_borders(self):
+        self.assertEqual(centered_crop((126, 32, 620, 448), 854, 480, 0), (106, 0, 640, 480))
+        self.assertEqual(centered_crop((8, 16, 248, 224), 256, 240, 0), (0, 0, 256, 240))
+        self.assertEqual(centered_crop((16, 20, 496, 428), 512, 448, 8), (0, 0, 512, 448))
+        # Preserve deliberate nonstandard, off-center and already native crops.
+        for box in ((128, 36, 544, 392), (12, 10, 460, 358), (110, 0, 640, 480)):
+            self.assertEqual(centered_crop(box, 854, 480, 0), box)
+
     def test_rate_and_truncation(self):
         capture = Capture(io.BytesIO())
         for seconds in (0.0, 0.005, 0.04, 0.05):
@@ -498,6 +650,21 @@ class SentarVideo(unittest.TestCase):
         self.assertEqual(len(pads("no-opposites")), 144)
         self.assertTrue({0, 3, 0xAF}.issubset(pads("no-opposites")))
         self.assertTrue({0xC0, 0x30, 0xFF}.isdisjoint(pads("no-opposites")))
+
+    def test_builder_receives_the_same_pictures_and_timestamps(self):
+        capture = Capture(io.BytesIO())
+        capture.append(0.125, b"\xd2" * RGB_SIZE)
+        expected = sha256(struct.pack("<d", 0.125) + b"\xd2" * RGB_SIZE).hexdigest()
+        self.assertEqual(capture.signature.hexdigest(), expected)
+        remote = Capture(io.BytesIO())
+        data = capture.file.getvalue()
+        remote.receive(io.BytesIO(data))
+        self.assertEqual(remote.signature.hexdigest(), expected)
+        self.assertEqual(remote.picture(0), capture.picture(0))
+        bad = bytearray(data)
+        bad[-1] ^= 1
+        with self.assertRaisesRegex(ValueError, "compressed RGB"):
+            Capture(io.BytesIO()).receive(io.BytesIO(bad))
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
     def test_lossless_recording_crop_timestamps_and_skip(self):

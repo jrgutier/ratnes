@@ -41,8 +41,14 @@ kbd{display:block;font-size:13px;line-height:24px;border:1px solid var(--line);p
 kbd.on{border-color:var(--accent);background:var(--accent);color:white;font-weight:700}
 kbd.mixed{border-style:dashed}
 #alternatives{overflow-wrap:anywhere;line-height:1.8;max-height:8em;overflow:auto}
+#effects{margin-top:16px;overflow:auto}
+table{border-collapse:collapse;font-size:13px;white-space:nowrap;width:min(640px,100%)}
+th,td{text-align:center;padding:5px 8px;border-bottom:1px solid var(--line)}
+th:first-child{text-align:left;padding-left:0}
+td{font-family:ui-monospace,Menlo,monospace}
+#effects p{font-size:13px;color:var(--muted);margin-top:6px;white-space:normal}
 #browse{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-#browse input{width:7em;color:var(--ink);font:14px ui-monospace,monospace;border:1px solid var(--line);
+#browse input,#browse select{width:7em;color:var(--ink);font:14px ui-monospace,monospace;border:1px solid var(--line);
   padding:6px;border-radius:4px;background:transparent}
 #legend,#alignment{color:var(--muted);font-size:13px;margin:10px 0}
 #legend{display:flex;gap:14px;flex-wrap:wrap}
@@ -100,6 +106,9 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
   <div class="row">
     <h2>Controller history</h2>
     <div id="browse">
+      <select id="player" aria-label="Displayed controller" hidden>
+        <option value="0">Player 1</option><option value="1">Player 2</option>
+      </select>
       <label>Movie row <input id="jump" type="number" step="1"></label>
       <button id="follow">Back to shown picture</button>
     </div>
@@ -114,6 +123,11 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
   <p id="alignment" aria-live="polite"></p>
   <div id="selected"></div>
   <p id="alternatives"></p>
+  <div id="effects" hidden>
+    <table aria-label="First change after flipping one button"><tbody id="impact"></tbody></table>
+    <p>Each column flips just that button on the selected row. Numbers give the first movie row
+    with different raw pixels. A dash means no difference through the end of the clip.</p>
+  </div>
   <p id="bounds" hidden></p>
   <footer>
     <p id="scope"></p>
@@ -132,11 +146,13 @@ const el = id => document.getElementById(id);
 const write = (id, value) => { el(id).textContent = value; };
 const fmt = x => x.toFixed(2);
 const peak = samples.findIndex(s => s.picture.video_frame === summary.worst_video_frame);
-write("mode", data.region.toUpperCase() + "  /  " + data.mode + " search");
+write("mode", data.region.toUpperCase() + "  /  " + data.mode + " search" +
+  (data.mode === "backtrack" ? "  /  tile MAE ≤ " + data.tile_limit : ""));
 write("mean", fmt(summary.mean_mae));
 write("worst", fmt(summary.worst_tile_mae));
 write("exact", summary.exact_pictures + " / " + data.picture_count);
-write("ambiguous", summary.ambiguous_inputs + " / " + data.input_count);
+write("ambiguous", data.history_scope === "first_match" ? "Unchecked" :
+  summary.ambiguous_inputs + " / " + data.input_count);
 write("sampling", samples.length === data.picture_count ? "One bar per picture" :
   "Worst 8×8 error in each of " + samples.length + " intervals");
 write("start", "Video frame " + data.first);
@@ -155,6 +171,7 @@ if (data.constraints) {
 }
 write("scope", {
   all_matches:"Alternatives come from all matching histories within the specified bounds.",
+  first_match:"Search stopped at the first matching movie. Other inputs may also fit.",
   retained_ties:"Alternatives come from tied branches retained by the beam. Other inputs may also fit.",
   sampled_edits:"Individual alternatives preserve every sampled replay picture. An asterisk marks those changing an unsampled picture.",
   single_edits:"Each alternative preserves every replay picture when changed alone. Combined edits can differ."
@@ -163,7 +180,14 @@ const buttons = ["Right","Left","Down","Up","Start","Select","B","A"];
 const first = data.inputs[0].frame;
 const last = first + data.input_count - 1;
 const narrow = matchMedia("(max-width:740px)");
+const paired = data.inputs[0].pad.includes("/");
 let current = peak, selected = first, left = -1, right = -1;
+function inputLabel(pad) {
+  return pad.split("/").map(p => p.replaceAll(".","") || "Idle").join(" / ");
+}
+function track(bits) {
+  return bits.split("/")[Number(el("player").value)];
+}
 for (const id of ["seek","jump"]) {
   el(id).min = first;
   el(id).max = last;
@@ -179,13 +203,14 @@ function column(row) {
   const b = document.createElement("button");
   b.className = "strip";
   b.tabIndex = -1;
-  b.title = "Movie row " + row.frame + " · " + (row.pad.replaceAll(".","") || "Idle");
+  b.title = "Movie row " + row.frame + " · " + inputLabel(row.pad);
   b.setAttribute("aria-label", b.title);
   b.onclick = () => browse(row.frame);
+  const pad = track(row.pad), common = track(row.common);
   for (let k = 0; k < 8; k++) {
     const cell = document.createElement("i");
-    cell.className = row.pad[k] === "." ? "up" : "down";
-    if (row.common[k] === "?") cell.classList.add("uncertain");
+    cell.className = pad[k] === "." ? "up" : "down";
+    if (common[k] === "?") cell.classList.add("uncertain");
     b.append(cell);
   }
   const video = document.createElement("i");
@@ -206,13 +231,18 @@ function browse(frame) {
   const frames = data.observations[selected - first];
   const at = frames.length ? "Video " + frames.join(", ") : "No picture recorded";
   el("follow").disabled = selected === samples[current].picture.movie_frame;
-  write("alignment", "Showing rows " + left + "–" + right + "   ·   Selected row " + selected + "   ·   " + at);
-  showPad(data.inputs[selected - first]);
+  const row = data.inputs[selected - first];
+  const pair = paired ? "   ·   P1 / P2   " + inputLabel(row.pad) : "";
+  write("alignment", "Showing rows " + left + "–" + right + "   ·   Selected row " + selected + "   ·   " + at + pair);
+  showPad(row);
 }
 el("seek").oninput = e => browse(e.target.valueAsNumber);
 el("jump").onchange = e => browse(e.target.valueAsNumber);
 el("follow").onclick = () => browse(samples[current].picture.movie_frame);
-narrow.addEventListener("change", () => { left = right = -1; browse(selected); });
+function redraw() { left = right = -1; browse(selected); }
+el("player").hidden = !paired;
+el("player").onchange = redraw;
+narrow.addEventListener("change", redraw);
 function choose(i) {
   if (i < 0 || i >= samples.length) return;
   current = i;
@@ -236,11 +266,12 @@ function choose(i) {
 }
 function showPad(row) {
   el("selected").replaceChildren();
+  const pad = track(row.pad), common = track(row.common);
   buttons.forEach((label,k) => {
     const key = document.createElement("kbd");
     key.textContent = label;
-    if (row.pad[k] !== ".") key.classList.add("on");
-    if (row.common[k] === "?") {
+    if (pad[k] !== ".") key.classList.add("on");
+    if (common[k] === "?") {
       key.classList.add("mixed");
       key.textContent += " ?";
     }
@@ -248,11 +279,31 @@ function showPad(row) {
   });
   const others = row.possible.filter(pad => pad !== row.pad).map(pad => {
     const hidden = row.raw_possible && !row.raw_possible.includes(pad);
-    return (pad.replaceAll(".","") || "Idle") + (hidden ? "*" : "");
+    return inputLabel(pad) + (hidden ? "*" : "");
   });
   write("alternatives", others.length ? "? marks differing buttons. Other choices · " + others.join(", ") :
-    "No alternative found for this row.");
+    data.history_scope === "first_match" ? "Alternatives were not enumerated." : "No alternative found for this row.");
   el("alternatives").scrollTop = 0;
+  showEffects(row.flips || {});
+}
+function showEffects(flips) {
+  const prefix = paired ? "P" + (1 + Number(el("player").value)) + "." : "";
+  const keys = [..."RLDUTSBA"].filter(k => flips[prefix + k]);
+  el("effects").hidden = keys.length === 0;
+  el("impact").replaceChildren();
+  const lines = [["Flip", ...keys], ["First change", ...keys.map(k => flips[prefix + k].first_change)]];
+  if (summary.missing_pictures) {
+    lines.push(["First sampled", ...keys.map(k => flips[prefix + k].first_sampled_change)]);
+  }
+  lines.forEach((line,i) => {
+    const tr = document.createElement("tr");
+    line.forEach((v,j) => {
+      const cell = document.createElement(i && j ? "td" : "th");
+      cell.textContent = v === null ? "—" : v;
+      tr.append(cell);
+    });
+    el("impact").append(tr);
+  });
 }
 samples.forEach(({picture:p},i) => {
   const button = document.createElement("button");
@@ -268,7 +319,7 @@ el("prev").onclick = () => choose(current - 1);
 el("next").onclick = () => choose(current + 1);
 el("peak").onclick = () => choose(peak);
 document.addEventListener("keydown", e => {
-  if (e.target.tagName === "INPUT") return;
+  if (["INPUT","SELECT"].includes(e.target.tagName)) return;
   if (e.key === "ArrowLeft") choose(current - 1);
   if (e.key === "ArrowRight") choose(current + 1);
 });

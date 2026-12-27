@@ -1,7 +1,7 @@
 # sentar
 
 **sentar** runs ratnes backwards in one limited sense. Give it a ROM and a recording.
-It tries different player-one inputs in the real emulator, writes a playable
+It tries different controller inputs in the real emulator, writes a playable
 [`.rnm`](../../docs/movie-format.md) and checks that movie again from power-on.
 It writes a JSON report beside the movie, including where the pictures disagree
 and which other inputs the search found.
@@ -13,14 +13,16 @@ power-on state, palette, camera or a search that discarded the right branch.
 **Never use a match or a mismatch alone to accuse a player.**
 
 [Experiments and reproduction commands](experiments.md) include 270-frame
-recoveries from ratnes and Mesen, a simulated off-axis recording and an exhaustive test
-of whether a specific pair of pictures requires opposing directions.
+recoveries from ratnes and Mesen, a simulated off-axis recording, a two-player
+clip and an exhaustive test of whether two pictures require opposing directions.
 
 ## Start with a short clip
 
 Run from the repository root with Python 3.9+, FFmpeg and ffprobe. No Python packages
 are needed. Use a local Linux ratnes executable via `--ratnes PATH`, `$RATNES` or
-the normal build directory. Use a checked executable for untrusted inputs.
+the normal build directory. The ROM can also be a ZIP containing a single
+`.nes` file. sentar records both hashes and binds the movie to the cartridge.
+Use a checked executable for untrusted inputs.
 
 ```sh
 python3 tools/sentar game.nes capture.mp4 --frames 120 --refine 1 -o guess.rnm --review guess.html
@@ -42,7 +44,7 @@ python3 tools/sentar --builder /games/game.nes capture.mp4 --frames 120 --refine
 By default the ROM and optional prefix paths refer to files already on the
 builder. Use `--send-rom` or `--send-prefix` to opt into transferring the
 corresponding local file to that builder. Each flag sends the **entire** file,
-even if you select just a few rows of a prefix. The worker checks its SHA-256 and
+including every member of a ZIP or any unused rows of a prefix. The worker checks its SHA-256 and
 stores it in the sandbox's temporary directory. Keep ROMs outside the checkout.
 As usual, the builder also copies the working tree with its normal exclusions.
 
@@ -91,8 +93,15 @@ python3 tools/sentar game.nes clip.mkv --prefix opening.fm2 --start 190 \
   with any combination of A and B, plus Start alone and Select alone.
   `--pads all` includes all 256 bytes. `--pads no-opposites` tries all 144 bytes without
   Left+Right or Up+Down. This is a search restriction, not a judgment about a
-  controller or a category. The second controller stays released in the inferred
-  segment. No resets, subframe inputs or game-specific RAM rules are inferred.
+  controller or a category. No resets, subframe inputs or game-specific RAM rules
+  are inferred.
+- Player two stays released by default. `--pads2` takes the same choices as
+  `--pads` and tries their Cartesian product. For example, `--pads .,R,RA
+  --pads2 .,R,RA` tries nine pairs per state and frame. Using `all` on both
+  tries 65,536 pairs **per state and frame**. Start with small sets.
+  With two players, the report writes each joint input as `P1/P2`, such as
+  `R......./.......A`. Keep these pairs together. An opposing row is one on
+  which at least one player holds an opposing pair on their own controller.
 
 ### Handle a recording
 
@@ -103,6 +112,9 @@ python3 tools/sentar game.nes phone.mp4 --skip 15 --frames 90 \
 ```
 
 - `--crop auto` asks FFmpeg to detect black bars over up to 300 pictures.
+  If the opposite edges imply a centered 4:3 or square-pixel viewport within
+  four pixels, sentar can put back small asymmetric black margins belonging
+  to the game. This assumes ordinary centered padding.
   Inspect the resulting `settings.crop`. A dark game can fool the detector.
   Use `--crop X,Y,W,H` for known borders, or `--corners` for the four fixed corners of
   a TV, in source pixels ordered top left, top right, bottom left, bottom right.
@@ -139,6 +151,35 @@ then fewer button changes and held buttons.
 Expect roughly pictures × beam × pad choices × (1 + lookahead) frame evaluations
 at native rate. A wider beam and a more focused pad list can help. The best result
 may still be a poor fit. Even one surviving history does not imply uniqueness.
+For very large expansions, beam mode ranks candidates in batches of
+`--max-states` distinct states (at least twice the beam width), carrying the
+current best into the next batch to limit memory. This extra pruning can affect
+the result. The report counts these events in `search.batch_prunes`.
+
+**Backtracking** looks for a single movie within an explicit local error bound.
+It can recover a sequence the beam prunes too early. It can also spend its
+entire budget trying to explain a difference caused many frames earlier.
+
+```sh
+python3 tools/sentar game.nes clip.mp4 --start 12 --frames 60 \
+    --pads .,R,RA --backtrack 25 --max-trials 20000 --audit -o first.rnm
+```
+
+With `--backtrack T` every 8×8 tile on every observed picture must have a
+mean absolute RGB channel error of at most T, using the original 8-bit values.
+Only unmasked pixels count, even in partially visible tiles. Zero means exact
+normalized RGB. The first shift that fits is used, trying zero first. Pick T
+from representative footage with known inputs and check `worst_tile_mae` in the
+report. Too loose a bound can hide motion and allow many misleading replays.
+
+The search tries holding the previous input first, then small button changes.
+It goes back one row when all continuations fail. It remembers failed
+states by exact saved bytes and step. `--max-states` limits the combined stack
+and failed state cache. Older failures can be evicted, but the stack needs one
+entry per console step. `--max-trials` limits tested branches, excluding the
+optional audit. `--progress` counts trials during backtracking. Start and timing
+must be fixed. This mode accepts `--audit` and excludes `--refine`, `--outliers`,
+`--jitter` and `--find-start`. A successful run stops at the first witness.
 
 **Looking back.** `--refine N` can fix a choice whose effect first appeared long
 after the beam discarded it. Holding the timing map and all other inputs fixed, try
@@ -157,6 +198,15 @@ sampled picture or exact state reconvergence. This runs automatically after refi
 Each alternative in this mode is a witness for one change to the chosen movie.
 The test is stricter than looking alike after capture. The last input of a game
 with delayed reactions can remain completely unknown.
+
+For a closer look, `inputs[i].flips` records single-button toggles allowed by
+the pad lists. `first_change` gives the first movie row whose raw pixels would
+change if you flipped just that button on `inputs[i].frame` and left all later inputs
+unchanged. `first_sampled_change` counts only rows with a recorded picture.
+A null value means no effect on those pictures through the end of the clip.
+Missing buttons were outside the search choices. This measures sensitivity
+of the selected replay, including any changes masked by overscan or noise.
+It cannot establish that a particular button was necessary in every replay.
 
 When there are gaps, `history_scope` is `sampled_edits`. An edit in `possible`
 preserves all emulated pictures at recorded times. The subset in `raw_possible`
@@ -217,16 +267,19 @@ The controller history below the pictures includes **every** inferred row.
 Click a column, use the slider or type a movie row to inspect it. Stripes mean
 the reported alternatives disagree on a button. Orange marks a missing picture.
 Browsing inputs keeps the picture panels fixed. Choose “Back to shown picture”
-to return to the associated input. The HTML embeds screen images and inputs.
+to return to the associated input. For two controllers, switch players to
+inspect each button history. Alternatives still show both players together.
+The HTML embeds screen images and inputs.
 The JSON contains measurements for **every** picture and no images.
 
 - Exit 0 and `status: replayed` mean a new ratnes process replayed the movie and
   matched the search's chain of raw frame hashes, final saved bytes and picture
   score. This check is against the search. Inspect the actual recording errors.
-- Exit 1 and `no_match` mean exhaustion of the chosen model at
-  `search.stopped_at_step`. Exit 3 and `state_limit` mean an incomplete search.
-  Both produce a report without a movie. Exit 2 indicates a usage, decoding or
-  replay error.
+- Exit 1 and `no_match` mean exhaustion of the chosen model. For backtracking,
+  `search.stopped_at_step` is the first step no branch could reach successfully.
+  Exit 3 with `state_limit` or `trial_limit` means an incomplete search.
+  Both exits produce a report without a movie. Exit 2 indicates a usage, decoding
+  or replay error.
 - `pictures` maps each video frame to a movie row, with the applied shift,
   differing pixel count, mean absolute channel error (MAE), maximum channel error
   and worst 8×8 tile MAE and origin. These use full precision. A small screen-wide
@@ -237,12 +290,18 @@ The JSON contains measurements for **every** picture and no images.
   These are marginal sets. Mixing choices from separate histories may fail.
   `histories` counts matching input strings in exhaustive mode. In beam mode it
   counts retained histories tied in loss, slip count and length, including distinct
-  alignments. With `--audit` or `--refine` it instead counts the chosen movie plus
+  alignments. In unaudited backtracking, `first_match` reports just the chosen
+  witness. The value one says nothing about uniqueness. With `--audit` or
+  `--refine` it instead counts the chosen movie plus
   individual substitutions preserving its sampled raw pictures. In that case
   `refinement.raw_histories` counts replays preserving every picture. Check `history_scope`
   for the distinction. Counts are decimal strings or hexadecimal for very large counts.
 - The report also records the search limits, input alphabet, screen geometry and
   SHA-256 hashes of the video, ROM, prefix if any, executable and resulting movie.
+  `capture_sha256` identifies the normalized input to the solver. Hash each
+  relative timestamp (little-endian binary64 seconds, −1 for native rate)
+  followed by that picture's 256×240 RGB24 bytes, in sequence, with a single
+  SHA-256 digest. The builder and client must agree on this hash.
 
 ## Tests
 

@@ -1,0 +1,229 @@
+"""Join observation-guided SMB searches, with no supplied inputs or state."""
+from __future__ import annotations
+
+from functools import lru_cache
+from hashlib import sha256
+from math import isfinite
+
+from .smb_ambiguity import validate
+from .smb_beam import FIELDS, POOLS, advance, beam, coins, points, start_game
+from .smb_flags import flag
+from .smb_jumps import refine
+from .smb_opening import register
+from .smb_pipes import clip, pipe, short
+from .smb_scroll import camera
+from .smb_search import signed
+from .smb_warp import lower, upper
+
+OPTIONAL = {
+    "beam": "offset mode pool windows expect goals coin_after coins points_after points_stop points "
+            "turn dest destination facing register",
+    "pole": "reach timer contact",
+    "landing": "",
+    "phase": "",
+    "warp": "",
+    "upper": "",
+    "clip": "",
+    "pipe": "",
+    "short": "",
+}
+NEEDED = {
+    "beam": "width end observations",
+    "pole": "score observations",
+    "landing": "score contact observations second end",
+    "phase": "delays marks",
+    "warp": "take reverse land end crop observations",
+    "upper": "reverse hidden world observations",
+    "clip": "take reverse end scroll coins min_x",
+    "pipe": "end scroll destination",
+    "short": "take",
+}
+
+
+class Memo:
+    """A bounded cache for repeated trajectories *inside one stage*.
+
+    Use exact lifted states as keys. No matching on a subset of RAM here.
+    """
+    def __init__(self, lift):
+        self.step = lru_cache(maxsize=4096)(lift.step)
+
+
+def details(c):
+    return dict(world=c[0x75f] + 1, room=c[0x75c] + 1, camera=camera(c),
+                score=points(c), coins=coins(c), timer=list(c[0x7f8:0x7fb]),
+                mode=c[14], task=c[0x770], destination=c[0x750])
+
+
+def projectile(c, velocity, row):
+    for j in range(1, 7):
+        if c[14 + j] and c[21 + j] == 51 and c[29 + j] and c[206 + j] == row - 8:
+            if signed(c[87 + j]) == velocity:
+                return c[109 + j] * 256 + c[134 + j]
+    return None
+
+
+def phase(lift, history, job):
+    """Rank distinct power-on delays by visible projectile tracks."""
+    if any(not 1 <= mark[0] <= len(history) for mark in job["marks"]):
+        raise ValueError("projectile observation outside searched steps")
+    trials = []
+    for delay in job["delays"]:
+        c, _ = start_game(lift, delay)
+        prior, residuals = 0, []
+        for t, v, y, target in sorted(job["marks"]):
+            c = advance(lift, c, history[prior:t])
+            actual = projectile(c, v, y)
+            residuals.append(None if actual is None else actual - target)
+            prior = t
+        loss = sum(abs(d) if d is not None else 1024 for d in residuals)
+        trials.append(dict(boot=delay, loss=loss, residuals=residuals))
+    winner = min(trials, key=lambda r: r["loss"])
+    if all(x is None for x in winner["residuals"]):
+        raise ValueError("no candidate produced a matching projectile")
+    return winner["boot"], dict(trials=trials, best_loss=winner["loss"])
+
+
+def integer(n, lo=0, hi=1000000):
+    return type(n) is int and lo <= n <= hi
+
+
+def numbers(row, size):
+    return (isinstance(row, list) and len(row) == size
+            and all(type(v) in (int, float) and abs(v) < 1e10 and isfinite(v) for v in row))
+
+
+def check_beam(job):
+    if "register" in job and job.get("mode") != "opening":
+        raise ValueError("automatic registration applies to the opening only")
+    if not integer(job["width"], 1, 4096) or not integer(job.get("offset", 0), -512, 512):
+        raise ValueError("invalid beam width or offset")
+    if job.get("mode", "run") not in ("run", "opening", "score", "castle", "swim"):
+        raise ValueError("unknown SMB movement model")
+    if job.get("pool", "BASE") not in POOLS:
+        raise ValueError("unknown SMB action pool")
+    for row in job.get("windows", ()):
+        if len(row) != 3 or row[2] not in POOLS or not all(integer(k) for k in row[:2]):
+            raise ValueError("invalid action window")
+    for row in job.get("expect", ()):
+        if len(row) != 5 or row[2] not in FIELDS or not numbers(row[:2] + row[3:], 4):
+            raise ValueError("invalid soft state observation")
+    if any(not numbers(v, 4) for v in job.get("goals", ())):
+        raise ValueError("invalid mode goal")
+    for condition, field in (("points_after", "points"), ("coin_after", "coins"), ("turn", "dest")):
+        if condition in job and field not in job:
+            raise ValueError(f"{condition} requires {field}")
+    if "turn" in job:
+        a, b, c = job["turn"]
+        if not all(integer(x) for x in (a, b, c)) or not a <= b <= c <= job["end"]:
+            raise ValueError("invalid turn window")
+
+
+def check_job(job, observations):
+    method = job["method"]
+    if method not in NEEDED:
+        raise ValueError("unknown SMB search method")
+    needed = set(NEEDED[method].split())
+    allowed = needed.union(OPTIONAL[method].split(), ("name", "method", "through"))
+    if not needed.issubset(job) or set(job) - allowed:
+        raise ValueError(f"missing or unsupported fields in {method} stage")
+    if not isinstance(job.get("name"), str) or not job["name"]:
+        raise ValueError("each stage needs a name")
+    if "observations" in job and job["observations"] not in observations:
+        raise ValueError("missing observation group")
+    for key in ("end", "through", "land", "world", "destination", "score", "timer", "contact", "second"):
+        if key in job and not integer(job[key]):
+            raise ValueError(f"invalid {key}")
+    for key in ("take", "reverse", "hidden", "crop"):
+        if key in job:
+            a, b = job[key]
+            if not integer(a) or not integer(b) or not a <= b <= a + 10000:
+                raise ValueError(f"invalid {key} interval")
+    if method == "beam":
+        check_beam(job)
+    if method == "pole" and not integer(job.get("reach", 3), 0, 10):
+        raise ValueError("invalid staircase window")
+    if method == "phase":
+        if not job["delays"] or not all(integer(x, 0, 10000) for x in job["delays"]):
+            raise ValueError("missing or invalid title delays")
+        if not job["marks"] or not all(numbers(v, 4) and integer(v[0]) for v in job["marks"]):
+            raise ValueError("missing or invalid projectiles")
+
+
+def check(plan):
+    """Reject unknown fields, including any purported movie, pads or seed."""
+    try:
+        if set(plan) != {"version", "boot", "stages", "observations"} or plan["version"] != 1:
+            raise ValueError("expected a version 1 SMB observation plan")
+        if not integer(plan["boot"], 0, 10000) or not plan["stages"]:
+            raise ValueError("invalid opening or empty plan")
+        for values in plan["observations"].values():
+            if not values or not all(numbers(o, 10) and integer(o[0], 0, 10**9)
+                                     and integer(o[1], -512) for o in values):
+                raise ValueError("expected ten numbers per measured picture")
+        for job in plan["stages"]:
+            check_job(job, plan["observations"])
+    except (AttributeError, KeyError, IndexError, TypeError) as exc:
+        raise ValueError("malformed SMB observation plan") from exc
+
+
+def stage(lift, initial, seed, prefix, job, targets):
+    method = job["method"]
+    if method == "beam":
+        if job.get("register"):
+            if prefix or job.get("offset") or any(a[1] > b[1] for a, b in zip(targets, targets[1:])):
+                raise ValueError("opening registration requires ordered observations from the first room")
+            targets = register(lift, seed, targets)
+            job = dict(job, end=targets[-1][1] + 1)
+        path, stats = beam(lift, seed, len(prefix) + 1, job, targets)
+        if job.get("register"):
+            stats["ticks"] = [o[1] for o in targets]
+        return prefix + path, stats
+    if method == "pole":
+        return flag(lift, initial, prefix, job, targets)
+    if method == "landing":
+        return refine(lift, seed, prefix, job, targets)
+    if method == "pipe":
+        return pipe(lift, initial, prefix, job)
+    if method in ("warp", "upper"):
+        solver = lower if method == "warp" else upper
+        return solver(lift, seed, prefix, job, targets)
+    if method == "short":
+        return short(lift, seed, prefix, job)
+    return clip(lift, seed, prefix, job)
+
+
+def search(lift, plan, progress=None):
+    """Search with explicit restarts from earlier *generated* prefixes only."""
+    check(plan)
+    delay = plan["boot"]
+    initial, title = start_game(lift, delay)
+    history, reports = b"", []
+    current = initial
+    for job in plan["stages"]:
+        through = job.get("through", len(history))
+        if through > len(history):
+            raise ValueError(f'{job["name"]} starts beyond the previous search')
+        prefix = history[:through]
+        method = job["method"]
+        if method == "phase":
+            delay, stats = phase(lift, prefix, job)
+            initial, title = start_game(lift, delay)
+            history = prefix
+        else:
+            targets = plan["observations"].get(job.get("observations"), [])
+            seed = current if through == len(history) else advance(lift, initial, prefix)
+            cache = Memo(lift) if method != "beam" else lift
+            history, stats = stage(cache, initial, seed, prefix, job, targets)
+            if method != "beam":
+                stats["cached_steps"] = cache.step.cache_info().hits
+                cache.step.cache_clear()
+        validate(history)
+        current = advance(lift, initial, history)
+        reports.append(dict(name=job["name"], method=method, through=through, boot=delay,
+                            steps=len(history), end=details(current), **stats,
+                            path_sha256=sha256(history).hexdigest()))
+        if progress:
+            progress(reports[-1])
+    return dict(boot=delay, title_steps=len(title), steps=len(history),
+                pads=list(history), stages=reports)

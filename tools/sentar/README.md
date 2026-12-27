@@ -8,6 +8,12 @@ It tries different controller inputs in the real emulator, writes a playable
 It writes a JSON report beside the movie, including where the pictures disagree
 and which other inputs the search found.
 
+For a standalone SMB cartridge, [search a route from power-on](../docs/sentar/route.md).
+The `route` command can measure a short opening directly or follow a plan
+of measured poses and scroll for longer runs. It can save every RAM snapshot,
+test individual button flips and verify alternate movies against the entire
+Ratnes picture and audio stream.
+
 A match establishes that a replay fits the measured pictures under the stated
 assumptions. A human, a script and an edited recording can produce the same pictures.
 A mismatch can come from timing, an unmodelled button combination, a different ROM,

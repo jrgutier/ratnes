@@ -198,6 +198,13 @@ class SentarVideoScan(unittest.TestCase):
         with self.assertRaises(ValueError):
             trace.append(SimpleNamespace(peek=lambda a, n: bytes(n - 1)), b"")
 
+    def test_spectral_ties_do_not_invent_a_pitch_shift_or_a_delay(self):
+        # Quantization leaves a flat optimum on either side of unity.
+        signal = [sum(1 << k for k in (12, 25, 39, 67, 107))] * 160
+        fit = smb_audio.fit(signal, signal, list(zip(range(160), range(160))))
+        self.assertEqual((fit["pitch"], fit["lag_ms"]), (1., 0))
+        self.assertEqual(fit["overlap"], fit["uncorrected"])
+
     def test_audio_shift_and_tones_are_independent_of_the_frame_rate(self):
         import random
         random_source = random.Random(5)

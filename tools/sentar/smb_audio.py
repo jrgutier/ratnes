@@ -104,12 +104,18 @@ def fit(source, replay, pairs):
             total += agreement(broad(mask), broad(actual)) if wide else agreement(mask, actual)
         return total / len(use)
 
+    def best(scales, lags, unit, use, wide):
+        # Quantized peaks can give identical results over a range of ratios.
+        # A tuple max on (overlap, ratio, lag) falsely reports a pitch increase
+        # even for a sound compared with itself. Prefer the smallest correction.
+        return max((score(i / unit, t, use, wide), -abs(i - unit), -abs(t), i, t)
+                   for i in scales for t in lags)
+
     coarse = lines[::3]
-    _, mult, delay = max((score(i / 100, lag, coarse, True), i, lag)
-                         for i in range(80, 126, 2) for lag in range(-48, 49, 3))
-    strength, scale, lag = max((score(i / 1000, t, lines, False), i / 1000, t)
-                               for i in range(mult * 10 - 25, mult * 10 + 26)
-                               for t in range(delay - 4, delay + 5))
+    *_, mult, delay = best(range(80, 126, 2), range(-48, 49, 3), 100, coarse, True)
+    strength, _, _, value, lag = best(range(mult * 10 - 25, mult * 10 + 26),
+                                      range(delay - 4, delay + 5), 1000, lines, False)
+    scale = value / 1000
     control = score(1, 0, lines, False)
     shifted = score(scale, lag, lines, True)
     return dict(pitch=scale, lag_ms=10 * lag, samples=len(lines),

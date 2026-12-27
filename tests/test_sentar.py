@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+from itertools import product
 import json
 from pathlib import Path
 import random
@@ -20,7 +21,9 @@ from harness import RATNES, ines
 from test_pipe import solid_color_rom, wait_vbl, write_ppu_byte
 from tools.sentar.capture import Capture, RGB_SIZE, decode
 from tools.sentar.cli import arguments, pads
+from tools.sentar.refine import Sweep
 from tools.sentar.review import Gallery
+from tools.sentar.search import Node, Search, Solution, Trace
 from tools.sentar.vision import View, Observation, Renderer, packed, _HIGH
 from tools.video.movie_util import format_pad_str
 from tools.video.pipe_client import PipeSession, pixels_to_rgb24
@@ -135,6 +138,47 @@ class SentarReplay(unittest.TestCase):
         self.assertEqual(report["summary"]["ambiguous_inputs"], 4)
         self.assertEqual(report["search"]["peak_states"], 1)
 
+    def test_opposing_directions_do_not_disappear_when_all_states_merge(self):
+        self.rom.write_bytes(solid_color_rom(0x22))
+        report = self.run_clip(frames(self.rom, [0] * 4), "--pads", "RL,UD,RLUD,A,.", "--exhaustive", 0)
+        self.assertEqual(report["search"]["peak_states"], 1)
+        self.assertEqual(report["histories"], "625")
+        self.assertEqual(report["constraints"]["histories_without_opposites"], "16")
+        self.assertEqual(report["constraints"]["max_opposing_frames"], 4)
+        self.assertEqual(report["constraints"]["min_opposing_frames"], 0)
+        self.assertEqual(report["constraints"]["forced_opposing_rows"], [])
+        self.assertEqual(report["inputs"][0]["common"], "????...?")
+
+    def test_minimum_per_picture_tolerance_across_input_restrictions(self):
+        # Swapping one bit moves a solid eight by eight sprite. Both its old
+        # and new locations differ, so it costs 128 pixels to hide the change.
+        pictures = frames(self.rom, [0xC0, 0xC0])
+        report = self.run_clip(pictures, "--pads", ".,R,RL", "--exhaustive", 0, "--outliers", 128)
+        self.assertEqual(report["histories"], "4")
+        self.assertEqual(report["summary"]["exact_pictures"], 2)
+        self.assertEqual(report["constraints"], dict(
+            minimum_outliers=0, minimum_outliers_without_opposites=128,
+            histories_without_opposites="1", min_opposing_frames=0, max_opposing_frames=2,
+            forced_opposing_rows=[]))
+        self.assertEqual(report["inputs"][0]["common"], "R?......")
+
+    def test_all_histories_must_use_both_directions(self):
+        report = self.run_clip(frames(self.rom, [0xC0, 0]), "--pads", ".,R,RL",
+                               "--exhaustive", 0, "--outliers", 127)
+        self.assertEqual(report["histories"], "1")
+        self.assertEqual(report["constraints"]["forced_opposing_rows"], [7])
+        self.assertIsNone(report["constraints"]["minimum_outliers_without_opposites"])
+        self.assertEqual(report["constraints"]["histories_without_opposites"], "0")
+        self.assertEqual(report["constraints"]["min_opposing_frames"], 1)
+
+    def test_repeated_observations_need_the_maximum_pixel_budget(self):
+        picture = frames(self.rom, [0])[0]
+        changed = [b"\x90" * i + picture[i:] for i in (3, 6)]
+        report = self.run_clip(changed, "--fps", 240, "--pads", ".", "--exhaustive", 0, "--outliers", 5)
+        self.assertEqual(report["summary"]["repeated_pictures"], 1)
+        self.assertEqual(report["constraints"]["minimum_outliers"], 2)
+        self.assertEqual(report["constraints"]["minimum_outliers_without_opposites"], 2)
+
     def test_no_match_does_not_emit_a_movie(self):
         report = self.run_clip(frames(self.rom, [0, 1]), "--pads", ".", "--exhaustive", 0, code=1)
         self.assertEqual(report["status"], "no_match")
@@ -247,6 +291,17 @@ class SentarReplay(unittest.TestCase):
         self.assertEqual([r["movie_frame"] for r in report["pictures"]], [7, 9])
         self.assertEqual(report["inputs"][1]["possible"], ["........", ".......A"])
 
+    def test_low_rate_audit_distinguishes_unrecorded_effects(self):
+        pictures = frames(self.rom, [1, 0, 1])[::2]
+        report = self.run_clip(pictures, "--fps", 30, "--pads", ".,A", "--audit")
+        self.assertEqual(report["history_scope"], "sampled_edits")
+        self.assertEqual(report["histories"], "2")
+        self.assertEqual(report["refinement"]["raw_histories"], 1)
+        missing = report["inputs"][1]
+        self.assertEqual(missing["possible"], ["........", ".......A"])
+        self.assertEqual(missing["raw_possible"], [missing["pad"]])
+        self.assertEqual(missing["common"], ".......?")
+
 
 class SentarVideo(unittest.TestCase):
     def options(self, *args):
@@ -281,6 +336,114 @@ class SentarVideo(unittest.TestCase):
         score, _ = observation.compare(actual, packed(actual, _HIGH), None)
         self.assertEqual(score, sum(min(56, abs(a // 2 - b // 2)) for a, b in zip(actual, reference)))
 
+    def test_exhaustive_against_brute_force_with_merges_and_different_budgets(self):
+        # This machine forgets the entire input except for one hidden flag.
+        # Its picture reports both the previous flag and the new byte.
+        class TwoStates:
+            state = 0
+
+            def save(self):
+                return self.state
+
+            def branch(self, previous, pad):
+                self.state = pad & 1
+                return bytes([previous, pad])
+
+        class Images:
+            groups = [[i] for i in range(5)]
+
+            def compare(self, i, picture):
+                previous, pad = picture
+                if i == 4 and not previous:
+                    return None
+                return abs((pad >> 6) - (i % 4))
+
+        options = self.options("--pads", ".,A,R,RL,RLA", "--exhaustive", "0", "--outliers", "3")
+        search = Search(TwoStates(), Images(), options)
+        solution = Solution.extract(search.run(), True)
+        # Enumerate strings without any deduplication or use of the graph.
+        paths = [p for p in product(options.pads, repeat=5) if p[3] & 1]
+        self.assertEqual(solution.histories, len(paths))
+        self.assertEqual(solution.possible, [set(p[i] for p in paths) for i in range(5)])
+        counts = [sum(k >= 192 for k in p) for p in paths]
+        self.assertEqual(solution.directions.minimum, min(counts))
+        self.assertEqual(solution.directions.maximum, max(counts))
+        self.assertEqual(solution.directions.without, counts.count(0))
+
+        def budget(path):
+            return max(abs(k // 64 - i % 4) for i, k in enumerate(path))
+
+        best = min(map(budget, paths))
+        self.assertEqual(solution.loss, best)
+        self.assertEqual(budget(solution.pads), best)
+        self.assertEqual(solution.directions.budget_without,
+                         min(budget(p) for p, c in zip(paths, counts) if c == 0))
+
+    def test_cached_trials_preserve_first_difference_and_score(self):
+        class Machine:
+            def save(self):
+                return bytes((self.index, self.flag))
+
+            def restore(self, state):
+                self.index, self.flag = state
+
+            def step(self, pad):
+                self.index += 1
+                self.flag |= bool(pad)
+                return (bytes((self.flag if self.index > 3 else 0,)), b"")
+
+        class Matcher:
+            groups = [[i] for i in range(6)]
+
+            def compare(self, step, video):
+                return 1 - video[0]
+
+        class Movie:
+            pads = [0] * 6
+            alignment = list(range(6))
+
+        sweep = Sweep(Machine(), bytes(2), Matcher(), Movie(), self.options())
+        self.assertEqual(sweep.baseline()[2], 6)
+        self.assertEqual(sweep.trial(0, 1, 6), (3, 3, 3))
+        self.assertEqual(sweep.trial(1, 2, 6), (3, 3, 3))
+        self.assertEqual(sweep.trial(4, 2, 6), (4, 4, 4))
+        self.assertEqual(sweep.reused, 2)
+        self.assertEqual(sweep.steps, 8)
+        self.assertEqual(sweep.baseline()[2], 6)
+        self.assertEqual(len(sweep.cache), 0)
+        self.assertIsNone(sweep.trial(0, 1, 0))
+        self.assertFalse(sweep.cache)
+
+    def test_early_forecast_stop_agrees_with_full_stable_sort(self):
+        rng = random.Random(152)
+
+        class Forecast:
+            groups = [[]] * 5
+
+            def restore(self, state):
+                self.state = state
+
+            def step(self, pad):
+                return (self.state,)
+
+            def compare(self, i, video):
+                return video[i]
+
+        source = Forecast()
+        params = self.options("--beam", "5", "--lookahead", "4")
+        search = Search(source, source, params)
+        for repeat in range(10):
+            nodes = [Node(bytes(rng.randrange(3) for _ in range(5)), Trace(0),
+                          loss=rng.randrange(5), pad=i % 3) for i in range(30)]
+            for node in nodes:
+                node.forecast = sum(node.state[i] / 2 ** i for i in range(1, 5))
+            expected = sorted(nodes, key=Node.rank)[:params.beam]
+            for node in nodes:
+                node.forecast = 0
+            self.assertEqual(search.prune(nodes, 0), expected)
+            self.assertTrue(all(node.forecast == 0 for node in nodes))
+        self.assertLess(search.stats["forecast_steps"], 10 * 30 * 4)
+
     def test_gallery_covers_every_interval_and_retains_the_global_peak(self):
         gallery = Gallery(201)
         for i in range(201):
@@ -299,6 +462,8 @@ class SentarVideo(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "truncated"):
             Capture(io.BytesIO()).receive(io.BytesIO(capture.file.getvalue()[:-1]))
         self.assertEqual(pads(".,A,RA,T,S,AB"), [0, 1, 129, 8, 4, 3])
+        self.assertEqual(len(set(pads("common"))), 46)
+        self.assertEqual(self.options().pads, pads("common"))
         self.assertEqual(len(pads("no-opposites")), 144)
         self.assertTrue({0, 3, 0xAF}.issubset(pads("no-opposites")))
         self.assertTrue({0xC0, 0x30, 0xFF}.isdisjoint(pads("no-opposites")))
@@ -324,3 +489,35 @@ class SentarVideo(unittest.TestCase):
             decode(capture, options)
             self.assertEqual(options.crop, (44, 10, 512, 480))
             self.assertEqual([capture.picture(i) for i in range(2)], data[1:3])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
+    def test_perspective_and_overscan_restore_screen_coordinates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "screen.mkv")
+            white = b"\xff" * 3
+            black = bytes(3)
+            # Three squares with asymmetric positions make corner ordering visible.
+            dots = [(32, 39), (203, 57), (178, 198)]
+            frame = bytearray(256 * 224 * 3)
+            for x, y in dots:
+                for j in range(y - 5, y + 5):
+                    start = ((j - 8) * 256 + x - 5) * 3
+                    frame[start:start + 30] = white * 10
+            corners = "58,24,724,40,42,510,731,497"
+            warp = "perspective=" + corners.replace(",", ":") + ":sense=destination"
+            command = ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                       "-s", "256x224", "-i", "pipe:0", "-vf", "scale=768:540:flags=neighbor," + warp,
+                       "-c:v", "ffv1", "-pix_fmt", "bgr0", str(path)]
+            subprocess.run(command, input=frame, check=True)
+            options = self.options("--corners", corners, "--overscan", "8")
+            options.video = path
+            capture = Capture(io.BytesIO())
+            decode(capture, options)
+            normalized = capture.picture(0)
+            view = View(options)
+            self.assertEqual(view.pixels, 256 * 224)
+            self.assertEqual(normalized[:8 * 256 * 3], black * (256 * 8))
+            for x, y in dots:
+                start = (y * 256 + x) * 3
+                self.assertGreater(min(normalized[start:start + 3]), 245)
+                self.assertLess(max(normalized[start + 24:start + 27]), 10)

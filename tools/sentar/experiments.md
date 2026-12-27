@@ -148,6 +148,62 @@ Differing raw pictures: 0 []
 Differing audio frames: 4 [240, 244, 246, 268]
 ```
 
+### Does increasing the number of allowed inputs help?
+
+We tried the same Mesen recording from power-on with a beam of eight and one
+retrospective edit. A first list of 20 choices excluded opposing directions and
+missed 74 pictures from row 196 onward. The current 46 choices with one step
+of lookahead still missed 47 pictures starting at row 223. More pad choices
+compete for the same few surviving branches. A poor candidate is weak evidence
+against the recording.
+
+With two steps of lookahead and the 46 choices, sentar reproduced **all 270**
+raw pictures in about five minutes including the audit. It chose 223/270 original
+bytes, including 29/75 during rows 195–269. The original value was among the
+choices for all 270 rows. The audit found 10,128 individual substitutions across
+269 rows. The same four audio frames differed as in the 12-choice experiment.
+This recording influenced the defaults. A blind accuracy test would need
+new recordings.
+
+```sh
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/mesen-encode.mp4" --crop auto --refine 1 \
+    --lookahead 1 --pads .,A,B,BA,T,S,U,D,L,R,LA,RA,LB,RB,LBA,RBA,UL,UR,DL,DR \
+    --progress 50 -o "$TMPDIR/default.rnm"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/mesen-encode.mp4" --crop auto --refine 1 \
+    --lookahead 1 --progress 50 --review "$TMPDIR/wide-default.html" -o "$TMPDIR/wide-default.rnm"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/mesen-encode.mp4" --crop auto --refine 1 \
+    --lookahead 2 --progress 50 --review "$TMPDIR/two-step.html" -o "$TMPDIR/two-step.rnm"
+```
+
+### Dropping every second picture
+
+We took just the even-numbered Mesen pictures before encoding. This left
+135 samples covering 269 console frames. The last sample is at movie row 268,
+so there is no constraint on row 269 and the movie stops before it.
+
+```sh
+ffmpeg -nostdin -loglevel error -i "$TMPDIR/mesen-local.mkv" \
+    -vf "select='not(mod(n,2))',scale=640:480:flags=neighbor,pad=854:480:106:0,noise=alls=6:allf=t+u" \
+    -fps_mode passthrough -pix_fmt yuv420p -c:v libx264 -crf 24 "$TMPDIR/mesen-30.mp4"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/mesen-30.mp4" --crop auto --refine 1 \
+    --pads .,T,A,B,BA,R,RB,RBA,L,LB,LBA,RLB --beam 6 --lookahead 2 --progress 50 \
+    -o "$TMPDIR/sampled.rnm" --review "$TMPDIR/sampled.html"
+```
+
+The raw pictures in ratnes matched on **135/135 sampled frames**. They differed
+on 22 of the 134 unsampled frames, every odd frame from 225 through 267. The
+candidate matched 244/269 original bytes. In particular the candidate held Right
+on row 216, where the source released it. The difference was invisible at this
+sampling phase. The original byte appeared in `possible` on every row but
+was absent from `raw_possible` on row 216. It took a one-row change from
+Right+B to B to recover the source pictures at the missing times.
+
+```text
+0/135 exact pictures, mean RGB error 5.07603, worst 8x8 error 73.0 at video frame 0
+2412 replays preserving the sampled pictures, 257/269 inputs with alternatives. No cheating verdict.
+2380 of these also preserve all 134 unsampled pictures.
+```
+
 ## Simulated off-axis capture
 
 Here the first 190 movie rows were supplied to reconstruct the starting state.
@@ -218,3 +274,33 @@ With this budget the restriction again had no match at row 196. Without it the
 search returned the same 2,048 pairs and the same eight possibilities on row 195.
 The two decoded pictures each differed at 61,018 of 61,440 pixels from the
 replay, so requiring exact RGB equality would have missed the source too.
+
+### How much does the tolerance matter?
+
+To measure sensitivity without selecting one narrow budget, repeat with enough
+headroom for **every** pair and minimize the necessary outlier budget over
+complete histories. This larger search held 31,232 distinct final states.
+
+```sh
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/intro.mp4" --crop auto --prefix "$movie" \
+    --start 195 --skip 195 --frames 2 --exhaustive 72 --outliers 512 --progress 1 \
+    --pads all --max-states 32768 --review "$TMPDIR/margin.html" -o "$TMPDIR/margin.rnm"
+```
+
+```text
+65536 matching histories, 2/2 inputs with alternatives. No cheating verdict.
+Smallest per-picture outlier budget is 183. Without opposing directions, 222.
+Matching histories include 0 to 2 inferred rows with opposing directions.
+```
+
+Of the 65,536 pairs, 20,736 have no opposing directions. At a fixed tolerance
+of 72, increasing the outlier budget can only add matches.
+
+| Allowed outlier pixels per picture | Conclusion for these two pictures |
+| --- | --- |
+| 0–182 | No pair fits. |
+| 183–221 | Every matching pair contains at least one opposing input. |
+| 222 or more | At least one pair without opposing inputs fits. |
+
+The gap is only **39 pixels** on a 61,440-pixel screen. The setup, initial state,
+timing and image model matter. These counts are properties of the fixed experiment.

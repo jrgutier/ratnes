@@ -1,11 +1,16 @@
 """Retrospective single-input edits with the rest of the movie and alignment fixed."""
 from __future__ import annotations
 
+from collections import OrderedDict, deque
 from hashlib import sha256
 import sys
 
 from tools.video.movie_util import format_pad_str
 from .search import extend
+
+
+def first_after(changes, offset):
+    return changes[offset] if offset < len(changes) else None
 
 
 class Sweep:
@@ -16,15 +21,20 @@ class Sweep:
         self.solution = solution
         self.options = options
         self.steps = 0
+        self.reused = 0
+        self.cache = OrderedDict()
+        self.capacity = max(1, (16 << 20) // len(initial))
         self.rows = [[] for _ in solution.pads]
         for step, position in enumerate(solution.alignment):
-            self.rows[position].append(step)
+            if matcher.groups[step]:
+                self.rows[position].append(step)
 
     def cost(self, pos, video):
         return sum(self.matcher.compare(step, video) for step in self.rows[pos])
 
     def baseline(self):
         """Make a checkpoint before each input, including the first unknown one."""
+        self.cache.clear()  # A changed movie has a different suffix.
         self.machine.restore(self.initial)
         self.states = [self.initial]
         self.hashes = []
@@ -41,29 +51,54 @@ class Sweep:
     def trial(self, start, pad, cutoff):
         """Stop on reconvergence, or when even a perfect suffix cannot improve the score."""
         self.machine.restore(self.states[start])
-        same = True
         delta = 0
-        first_change = None
+        changed = []
+        sampled = []
+        pending = deque(maxlen=self.capacity)
         for i in range(start, len(self.solution.pads)):
             video = self.machine.step(pad if i == start else self.solution.pads[i])[0]
             self.steps += 1
             if sha256(video).digest() != self.hashes[i]:
-                if same:
-                    first_change = i
-                same = False
-                if not cutoff:
-                    return None
-                delta += self.cost(i, video) - (self.cumulative[i + 1] - self.cumulative[i])
-            if not same and self.cumulative[i + 1] + delta >= cutoff:
+                changed.append(i)
+                if self.rows[i]:
+                    sampled.append(i)
+                    if not cutoff:
+                        return None
+                    delta += self.cost(i, video) - (self.cumulative[i + 1] - self.cumulative[i])
+            if sampled and self.cumulative[i + 1] + delta >= cutoff:
                 return None
-            if self.machine.save() == self.states[i + 1]:
+            if i + 1 == len(self.solution.pads):
                 break
-        return self.cumulative[-1] + delta, first_change
+            state = self.machine.save()
+            if state == self.states[i + 1]:
+                break
+            # The rest of the inputs and timing are fixed. Reuse a completed
+            # trial only at the very same movie position and full saved bytes.
+            key = (i + 1, state)
+            if key in self.cache:
+                self.reused += 1
+                self.cache.move_to_end(key)
+                rest, first, visible = self.cache[key]
+                delta += rest
+                if first is not None:
+                    changed.append(first)
+                if visible is not None:
+                    sampled.append(visible)
+                break
+            pending.append((key, delta, len(changed), len(sampled)))
+        # Every unfinished or cut-off path exits before this point. Store cost
+        # relative to the baseline and the first different raw picture, if any.
+        for key, prefix, n, m in pending:
+            self.cache[key] = (delta - prefix, first_after(changed, n), first_after(sampled, m))
+            if len(self.cache) > self.capacity:
+                self.cache.popitem(last=False)
+        return self.cumulative[-1] + delta, first_after(changed, 0), first_after(sampled, 0)
 
     def scan(self, improve):
         best = self.cumulative[-1] if improve else 0
         edit = None
         possible = [{pad} for pad in self.solution.pads]
+        raw = [{pad} for pad in self.solution.pads]
         for i, original in enumerate(self.solution.pads):
             # With the same improvement prefer touching fewer buttons.
             choices = sorted(self.options.pads, key=lambda v: (bin(v ^ original).count("1"), v))
@@ -73,13 +108,19 @@ class Sweep:
                 result = self.trial(i, pad, best)
                 if result is None:
                     continue
-                loss, changed = result
-                if changed is None:
+                loss, changed, sampled = result
+                if sampled is None:
                     possible[i].add(pad)
+                    if changed is None:
+                        raw[i].add(pad)
                 elif loss < best:
                     best = loss
-                    edit = (i, pad, changed, best)
-        return edit, possible
+                    edit = (i, pad, changed, sampled, best)
+            if self.options.progress and (i + 1) % self.options.progress == 0:
+                phase = "refine" if improve else "audit"
+                print(f"sentar {phase} {i + 1}/{len(self.solution.pads)} rows, "
+                      f"{self.steps} cumulative trial steps", file=sys.stderr, flush=True)
+        return edit, possible, raw
 
     def run(self, start):
         result = self.solution
@@ -88,13 +129,13 @@ class Sweep:
         edits = []
         before = result.loss
         while True:
-            edit, possible = self.scan(len(edits) < self.options.refine)
+            edit, possible, raw = self.scan(len(edits) < self.options.refine)
             if edit is None:
                 break
-            i, pad, changed, expected = edit
+            i, pad, changed, sampled, expected = edit
             edits.append(dict(frame=start + i, old=format_pad_str(result.pads[i]),
                               new=format_pad_str(pad), first_changed_frame=start + changed,
-                              loss_after=expected))
+                              first_sampled_change=start + sampled, loss_after=expected))
             result.pads[i] = pad
             result.state, result.chain, result.loss = self.baseline()
             if result.loss != expected:
@@ -105,5 +146,10 @@ class Sweep:
         # multiply these counts: two individually invisible edits can interact.
         result.possible = possible
         result.scope = "single_edits"
+        if not all(self.rows):
+            result.scope = "sampled_edits"
+            result.raw_possible = raw
         result.histories = 1 + sum(len(values) - 1 for values in possible)
-        return dict(loss_before=before, loss_after=result.loss, edits=edits, trial_steps=self.steps)
+        return dict(loss_before=before, loss_after=result.loss, edits=edits,
+                    trial_steps=self.steps, reused_suffixes=self.reused,
+                    raw_histories=1 + sum(len(values) - 1 for values in raw))

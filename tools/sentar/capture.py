@@ -92,6 +92,8 @@ def timestamps(path, skip, limit):
         cmd += ["-read_intervals", f"%+#{skip + limit + 64}"]
     result = subprocess.run(cmd + [path], stdout=subprocess.PIPE, check=True)
     rows = json.loads(result.stdout).get("frames", [])[skip:]
+    if limit:
+        rows = rows[:limit]
     try:
         pts = [float(row["best_effort_timestamp_time"]) for row in rows]
     except (ValueError, KeyError) as exc:

@@ -39,7 +39,9 @@ img{display:block;width:100%;image-rendering:pixelated;aspect-ratio:256 / 240}
 #selected{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
 kbd{display:block;font-size:13px;line-height:24px;border:1px solid var(--line);padding:0 7px;color:var(--muted);border-radius:4px}
 kbd.on{border-color:var(--accent);background:var(--accent);color:white;font-weight:700}
+kbd.mixed{border-style:dashed}
 #alternatives{overflow-wrap:anywhere;line-height:1.8}
+#bounds{margin-top:16px;border-left:3px solid var(--accent);padding:4px 14px}
 footer{border-top:1px solid var(--line);margin-top:20px;padding:16px 0;color:var(--muted);font-size:13px}
 footer code{overflow-wrap:anywhere}
 footer p+p{margin-top:7px}
@@ -78,7 +80,8 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
   <p id="stats"></p>
   <h2>Candidate input</h2>
   <div id="selected"></div>
-  <div id="alternatives"></div>
+  <p id="alternatives"></p>
+  <p id="bounds" hidden></p>
   <footer>
     <p id="scope"></p>
     <p>Brighter pixels indicate larger channel differences. Gray areas were excluded. The outline marks the worst 8×8 tile.
@@ -106,9 +109,21 @@ write("sampling", samples.length === data.picture_count ? "One bar per picture" 
 write("start", "Video frame " + data.first);
 write("end", "Video frame " + (data.first + data.picture_count - 1));
 write("hash", data.movie_sha256);
+if (data.constraints) {
+  const c = data.constraints;
+  const without = c.minimum_outliers_without_opposites;
+  const exclusion = without === null ? "No history fits within this budget without opposing directions." :
+    "Excluding opposing directions requires a budget of " + without + " pixels.";
+  el("bounds").hidden = false;
+  write("bounds", "Among " + data.pad_count + " allowed pad values at channel tolerance " + data.tolerance +
+    " and up to " + data.outliers + " outlier pixels per picture, matching histories have " +
+    c.min_opposing_frames + " to " + c.max_opposing_frames + " inferred rows with opposing directions. " +
+    "The smallest sufficient budget is " + c.minimum_outliers + " pixels. " + exclusion);
+}
 write("scope", {
   all_matches:"Alternatives come from all matching histories within the specified bounds.",
   retained_ties:"Alternatives come from tied branches retained by the beam. Other inputs may also fit.",
+  sampled_edits:"Individual alternatives preserve every sampled replay picture. An asterisk marks those changing an unsampled picture.",
   single_edits:"Each alternative preserves every replay picture when changed alone. Combined edits can differ."
 }[data.history_scope]);
 let current = peak;
@@ -135,11 +150,19 @@ function choose(i) {
   ["Right","Left","Down","Up","Start","Select","B","A"].forEach((label,k) => {
     const key = document.createElement("kbd");
     key.textContent = label;
-    if (row.pad[k] !== ".") key.className = "on";
+    if (row.pad[k] !== ".") key.classList.add("on");
+    if (row.common[k] === "?") {
+      key.classList.add("mixed");
+      key.textContent += " ?";
+    }
     el("selected").append(key);
   });
-  const others = row.possible.filter(pad => pad !== row.pad).map(pad => pad.replaceAll(".","") || "Idle");
-  write("alternatives", others.length ? "Other choices · " + others.join(", ") : "No alternative found for this row.");
+  const others = row.possible.filter(pad => pad !== row.pad).map(pad => {
+    const hidden = row.raw_possible && !row.raw_possible.includes(pad);
+    return (pad.replaceAll(".","") || "Idle") + (hidden ? "*" : "");
+  });
+  write("alternatives", others.length ? "? marks differing buttons. Other choices · " + others.join(", ") :
+    "No alternative found for this row.");
 }
 samples.forEach(({picture:p},i) => {
   const button = document.createElement("button");

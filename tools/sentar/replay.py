@@ -6,11 +6,11 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from tools.video.movie_util import format_pad_str
+from tools.video.movie_util import PAD_ORDER, format_pad_str
 from tools.video.pipe_client import default_ratnes_cmd
 from .capture import digest
 from .emulator import Machine, advance, append_inputs, record_prefix
-from .search import Search, Solution, extend, find_start
+from .search import Search, Solution, extend, find_start, opposing
 from .refine import Sweep
 from .review import Gallery
 from .vision import Matcher, Renderer
@@ -37,7 +37,7 @@ def replay(command, options, movie, capture, matcher, winner, start, gallery):
                 position += 1
             for index in matcher.groups[step]:
                 score, metrics = matcher.inspect(index, video)
-                loss += score
+                loss = loss + score if options.exhaustive is None else max(loss, score)
                 if gallery:
                     gallery.consider(index, video, metrics)
                 seconds = capture.index[index][0]
@@ -58,18 +58,43 @@ def summary(pictures, inputs):
                 missing_pictures=len(inputs) - observed, repeated_pictures=len(pictures) - observed)
 
 
+def count_label(ways):
+    # Avoid hitting the interpreter's limit for decimal integer conversion.
+    return str(ways) if ways.bit_length() < 12000 else hex(ways)
+
+
+def input_row(frame, pad, choices):
+    common = list(format_pad_str(pad))
+    for bit in range(len(PAD_ORDER)):
+        if any((pad ^ other) & (128 >> bit) for other in choices):
+            common[bit] = "?"
+    return dict(frame=frame, pad=format_pad_str(pad), common="".join(common),
+                possible=[format_pad_str(p) for p in sorted(choices)])
+
+
+def constraints(winner, start):
+    stats = winner.directions
+    required = [start + i for i, choices in enumerate(winner.possible) if all(map(opposing, choices))]
+    return dict(minimum_outliers=winner.loss, minimum_outliers_without_opposites=stats.budget_without,
+                histories_without_opposites=count_label(stats.without),
+                min_opposing_frames=stats.minimum, max_opposing_frames=stats.maximum,
+                forced_opposing_rows=required)
+
+
 def finish(report, command, options, movie, capture, matcher, winner, gallery):
-    pads, possible, ways = winner.pads, winner.possible, winner.histories
     start = report["start_frame"]
-    append_inputs(movie, report["start_offset"]["idle"], pads)
+    append_inputs(movie, report["start_offset"]["idle"], winner.pads)
     pictures = replay(command, options, movie, capture, matcher, winner, start, gallery)
-    inputs = [dict(frame=start + i, pad=format_pad_str(pad),
-                   possible=[format_pad_str(p) for p in sorted(possible[i])])
-              for i, pad in enumerate(pads)]
+    inputs = [input_row(start + i, pad, winner.possible[i]) for i, pad in enumerate(winner.pads)]
+    if winner.raw_possible is not None:
+        for row, choices in zip(inputs, winner.raw_possible):
+            row["raw_possible"] = [format_pad_str(pad) for pad in sorted(choices)]
+    if winner.directions is not None:
+        report["constraints"] = constraints(winner, start)
     report.update(status="replayed", movie_sha256=digest(movie),
                   replay_chain_sha256=winner.chain.hex(), slips=winner.slips,
                   history_scope=winner.scope, loss=winner.loss,
-                  histories=str(ways) if ways.bit_length() < 12000 else hex(ways),
+                  histories=count_label(winner.histories),
                   inputs=inputs, pictures=pictures, summary=summary(pictures, inputs))
     return movie.read_text(encoding="utf-8")
 

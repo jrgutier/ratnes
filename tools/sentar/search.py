@@ -1,13 +1,45 @@
 """Search frame inputs. Only identical saved bytes may share an emulated future."""
 from __future__ import annotations
 
+from bisect import insort
 from dataclasses import dataclass, field
 from hashlib import sha256
 import sys
+from typing import Optional
+
+from tools.video.movie_util import parse_pad_str
 
 # About the loss from ten entirely different pixels. Charge both insertions and
 # deletions, even a pair that cancels out before the end of the recording.
 SLIP_COST = 1680
+
+HORIZONTAL = parse_pad_str("RL")
+VERTICAL = parse_pad_str("UD")
+
+
+def opposing(pad):
+    return pad & HORIZONTAL == HORIZONTAL or pad & VERTICAL == VERTICAL
+
+
+@dataclass(frozen=True)
+class Directions:
+    """Exact statistics over a set of complete input histories up to a given step."""
+    minimum: int = 0
+    maximum: int = 0
+    without: int = 1
+    budget_without: Optional[int] = 0
+
+    def append(self, pad, outliers):
+        if opposing(pad):
+            return Directions(self.minimum + 1, self.maximum + 1, 0, None)
+        if not self.without:
+            return self
+        return Directions(self.minimum, self.maximum, self.without, max(self.budget_without, outliers))
+
+    def union(self, other):
+        budgets = [d.budget_without for d in (self, other) if d.without]
+        return Directions(min(self.minimum, other.minimum), max(self.maximum, other.maximum),
+                          self.without + other.without, min(budgets, default=None))
 
 
 @dataclass(eq=False)
@@ -31,10 +63,12 @@ class Node:
     pressed: int = 0
     ways: int = 1
     forecast: float = 0
+    directions: Optional[Directions] = None
+    opposed: int = 0
 
     def rank(self):
         return (self.loss + self.slips * SLIP_COST + self.forecast,
-                self.slips, self.changes, self.pressed, self.pad)
+                self.slips, self.opposed, self.changes, self.pressed, self.pad)
 
 
 def extend(chain, video):
@@ -50,9 +84,13 @@ def merge(table, node):
         return
     if old.rank() <= node.rank():
         node, old = old, node
-    if (node.loss, node.slips) == (old.loss, old.slips):
+    # In exhaustive mode every survivor qualifies, including histories that
+    # reach these same bytes needing more outliers than the representative.
+    if node.directions is not None or (node.loss, node.slips) == (old.loss, old.slips):
         node.trace.parents.extend(old.trace.parents)
         node.ways += old.ways
+        if node.directions is not None:
+            node.directions = node.directions.union(old.directions)
     table[key] = node
 
 
@@ -68,12 +106,10 @@ def witness(winner):
     return pads[::-1], alignment[::-1]
 
 
-def support(frontier, winner):
+def support(tails, length):
     """Project complete surviving paths, excluding alternatives that later failed."""
-    tails = [n for n in frontier if (n.loss, n.slips, n.trace.end) ==
-             (winner.loss, winner.slips, winner.trace.end)]
     layer = {n.trace for n in tails}
-    possible = [set() for _ in range(winner.trace.end)]
+    possible = [set() for _ in range(length)]
     while layer:
         earlier = set()
         for trace in layer:
@@ -116,10 +152,16 @@ class Search:
             return
         state = self.machine.save() if count else parent.state
         trace = Trace(parent.trace.end + count, [(parent.trace, pad)])
+        # In exhaustive mode rank representatives by the smallest sufficient
+        # per-picture budget. Every continuation takes max(prefix, suffix).
+        loss = max(parent.loss, value) if self.exhaustive else parent.loss + value
         node = Node(state, trace, video if self.options.jitter else b"", chain, pad,
-                    parent.loss + value, parent.slips + abs(count - 1),
+                    loss, parent.slips + abs(count - 1),
                     parent.changes + bin(parent.pad ^ pad).count("1"),
-                    parent.pressed + count * bin(pad).count("1"), parent.ways)
+                    parent.pressed + count * bin(pad).count("1"), parent.ways,
+                    opposed=parent.opposed + count * opposing(pad))
+        if self.exhaustive:
+            node.directions = parent.directions.append(pad, value)
         merge(table, node)
 
     def expand(self, frontier, i):
@@ -146,24 +188,33 @@ class Search:
         width = self.options.beam
         if self.exhaustive or len(frontier) <= width:
             return frontier
-        # Peek ahead with the pad held. Forecasts are used only for pruning.
-        # The next step still branches over every pad from the saved child.
         end = min(i + 1 + self.options.lookahead, len(self.matcher.groups))
-        if i + 1 < end:
-            for node in frontier:
-                self.machine.restore(node.state)
-                for step in range(i + 1, end):
-                    video = self.machine.step(node.pad)[0]
-                    self.stats["forecast_steps"] += 1
-                    node.forecast += self.matcher.compare(step, video) / (2 ** (step - i))
-        frontier.sort(key=Node.rank)
         self.stats["pruned"] += len(frontier) - width
-        for node in frontier[:width]:
+        if i + 1 == end:
+            return sorted(frontier, key=Node.rank)[:width]
+        # Forecasts only add loss. Visit the lowest bounds first, skipping
+        # trials that cannot make the beam even with a perfect future. Break
+        # ties by expansion order, as in a stable sort on the complete ranks.
+        finalists = []
+        for ordinal, node in sorted(enumerate(frontier), key=lambda pair: pair[1].rank()):
+            if len(finalists) == width and (node.rank(), ordinal) >= finalists[-1][:2]:
+                break
+            self.machine.restore(node.state)
+            for step in range(i + 1, end):
+                video = self.machine.step(node.pad)[0]
+                self.stats["forecast_steps"] += 1
+                node.forecast += self.matcher.compare(step, video) / (2 ** (step - i))
+                if len(finalists) == width and (node.rank(), ordinal) >= finalists[-1][:2]:
+                    break
+            insort(finalists, (node.rank(), ordinal, node))
+            if len(finalists) > width:
+                finalists.pop()
             node.forecast = 0
-        return frontier[:width]
+        return [node for _, _, node in finalists]
 
     def run(self):
-        frontier = [Node(self.machine.save(), Trace(0))]
+        directions = Directions() if self.exhaustive else None
+        frontier = [Node(self.machine.save(), Trace(0), directions=directions)]
         total = len(self.matcher.groups)
         for i in range(total):
             children = self.expand(frontier, i)
@@ -191,11 +242,21 @@ class Solution:
     loss: int
     slips: int
     scope: str
+    directions: Optional[Directions]
+    raw_possible: Optional[list] = None
 
     @classmethod
     def extract(cls, frontier, exhaustive):
         winner = frontier[0]
         pads, alignment = witness(winner)
-        possible, ways = support(frontier, winner)
+        directions = winner.directions
+        if exhaustive:
+            for node in frontier[1:]:
+                directions = directions.union(node.directions)
+            tails = frontier
+        else:
+            tails = [n for n in frontier if (n.loss, n.slips, n.trace.end) ==
+                     (winner.loss, winner.slips, winner.trace.end)]
+        possible, ways = support(tails, winner.trace.end)
         return cls(pads, alignment, possible, ways, winner.state, winner.chain, winner.loss,
-                   winner.slips, "all_matches" if exhaustive else "retained_ties")
+                   winner.slips, "all_matches" if exhaustive else "retained_ties", directions)

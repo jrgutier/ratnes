@@ -71,6 +71,9 @@ def page(report, gallery):
         samples.append(dict(picture=picture, row=row, images=images))
     fields = ("summary", "picture_count", "mode", "region", "history_scope", "movie_sha256")
     model = {key: report[key] for key in fields}
+    if "constraints" in report:
+        model.update(constraints=report["constraints"], tolerance=report["settings"]["exhaustive"],
+                     outliers=report["settings"]["outliers"], pad_count=len(report["pads"]))
     model.update(samples=samples, first=report["pictures"][0]["video_frame"], input_count=len(report["inputs"]))
     template = Path(__file__).with_name("review.html").read_text(encoding="utf-8")
     return template.replace("__MODEL__", json.dumps(model, allow_nan=False).replace("<", "\\u003c"))

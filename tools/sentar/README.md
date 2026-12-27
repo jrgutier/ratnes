@@ -23,7 +23,7 @@ are needed. Use a local Linux ratnes executable via `--ratnes PATH`, `$RATNES` o
 the normal build directory. Use a checked executable for untrusted inputs.
 
 ```sh
-python3 tools/sentar game.nes capture.mp4 --frames 120 -o guess.rnm --review guess.html
+python3 tools/sentar game.nes capture.mp4 --frames 120 --refine 1 -o guess.rnm --review guess.html
 python3 tools/video export game.nes -m guess.rnm -o replay.mp4
 ```
 
@@ -35,7 +35,7 @@ on a volume with room for the compressed frame cache.
 
 ```sh
 tools/builder.sh dev
-python3 tools/sentar --builder /games/game.nes capture.mp4 --frames 120 -o guess.rnm
+python3 tools/sentar --builder /games/game.nes capture.mp4 --frames 120 --refine 1 -o guess.rnm
 ```
 
 All output files must be new. `--report PATH` moves the JSON. All indices are zero-based.
@@ -64,8 +64,9 @@ python3 tools/sentar game.nes clip.mkv --prefix opening.fm2 --start 190 \
   cannot in general be recovered this way.
 - `--pads` is the alphabet of allowed controller bytes. Use `.` for idle and
   combinations of `RLDUTSBA` for Right, Left, Down, Up, Start, Select, B, A.
-  The default tries 20 common choices. `--pads all` includes all 256 bytes,
-  even opposing directions. `--pads no-opposites` tries all 144 bytes without
+  The default `--pads common` tries 46 choices. These include any zero, one or two directions
+  with any combination of A and B, plus Start alone and Select alone.
+  `--pads all` includes all 256 bytes. `--pads no-opposites` tries all 144 bytes without
   Left+Right or Up+Down. This is a search restriction, not a judgment about a
   controller or a category. The second controller stays released in the inferred
   segment. No resets, subframe inputs or game-specific RAM rules are inferred.
@@ -108,9 +109,10 @@ bit, capped at 56 per channel to limit outliers. A nonidentical picture costs at
 one. A timing edit costs 1,680. For registration, a sparse sample picks the shift.
 When states coincide, equally good incoming histories share the same future.
 
-`--beam 8` keeps eight states per step. A held-input forecast of `--lookahead 1`
-step helps with delayed reactions. Forecast costs halve at each step and affect only
-pruning. Ties favour fewer timing edits, then fewer button changes and held buttons.
+`--beam 8` keeps eight states per step. A held-input forecast of `--lookahead 2`
+steps helps with delayed reactions. Forecast costs halve at each step and affect only
+pruning. Ties favour fewer timing edits, then fewer rows with opposing directions,
+then fewer button changes and held buttons.
 Expect roughly pictures × beam × pad choices × (1 + lookahead) frame evaluations
 at native rate. A wider beam and a more focused pad list can help. The best result
 may still be a poor fit. Even one surviving history does not imply uniqueness.
@@ -119,17 +121,25 @@ may still be a poor fit. Even one surviving history does not imply uniqueness.
 after the beam discarded it. Holding the timing map and all other inputs fixed, try
 every allowed substitution in every inferred movie row. Replay its suffix until it
 rejoins the original savestate, reaches the end or cannot beat the best loss even
-with a perfect remaining suffix. Apply the best strict improvement and repeat up to
+with a perfect remaining suffix. If two trials reach identical saved bytes at
+the same row, their remaining costs and first later picture differences can be
+reused. The cache is cleared after each edit. Apply the best strict improvement and repeat up to
 N changes. This is a local search. It can miss fixes requiring several changes at
 once. Each pass takes up to a quadratic number of frame steps in the clip length,
 times the number of pad choices. Use short clips.
 
-`--audit` checks each single-row substitution against **every raw emulated frame**
+`--audit` checks each single-row substitution against **raw emulated pictures**
 through the end of the clip, including unobserved frames. It stops on a different
-raw picture or exact state reconvergence. This runs automatically after refinement.
+sampled picture or exact state reconvergence. This runs automatically after refinement.
 Each alternative in this mode is a witness for one change to the chosen movie.
 The test is stricter than looking alike after capture. The last input of a game
 with delayed reactions can remain completely unknown.
+
+When there are gaps, `history_scope` is `sampled_edits`. An edit in `possible`
+preserves all emulated pictures at recorded times. The subset in `raw_possible`
+also preserves the missing pictures. The review marks choices in the difference
+with an asterisk. For example, in a 30 Hz recording an edit may affect only
+the pictures between samples. No amount of denoising can recover that evidence.
 
 **Exhaustive mode** is for short, well-aligned clips.
 
@@ -141,12 +151,35 @@ python3 tools/sentar game.nes lossless.mkv --start 7 --frames 5 \
 `--exhaustive T` retains every history satisfying a hard bound of T on **each**
 unmasked 8-bit RGB channel on every picture. Zero means exact normalized RGB.
 `--outliers N` allows up to N pixels per picture to exceed T. A pixel counts once
-even if all three channels differ. The first shift within bounds is accepted, and
-each pad history is counted once regardless of how many shifts fit. Timing and start must be fixed. Equal complete
+even if all three channels differ. The best shift minimizes the number of outliers.
+Each pad history counts once regardless of how many shifts fit. Timing and start
+must be fixed. Equal complete
 savestates share all future trials, with a graph of incoming edges for counting and
 finding alternatives. A picture alone never identifies a state. This can grow
 exponentially. Exceeding `--max-states` stops the run as inconclusive. This is a
 finite search in Python, outside the formal proofs of the emulator.
+
+### Check a proposed restriction
+
+For a short clip, try `--pads all --exhaustive T --outliers N`. Set T and N from
+other footage of the same setup before testing the disputed clip. The
+`constraints` object in a successful exhaustive report gives the following.
+
+- `minimum_outliers` is the smallest **per-picture** pixel budget at tolerance
+  T that allows any history. This is the maximum over pictures for the chosen
+  replay, minimized over matching histories. The replay attains it.
+- `minimum_outliers_without_opposites` repeats the calculation excluding every
+  row with Left+Right or Up+Down. A null value means none fit within N.
+  `histories_without_opposites` counts such histories at the original budget N.
+- `min_opposing_frames` and `max_opposing_frames` bound the number of rows
+  containing either opposing pair across whole histories. `forced_opposing_rows`
+  gives the specific rows on which all histories agree that a pair occurred.
+  A pair might be required somewhere even if its exact position is uncertain.
+
+These conclusions apply only to the inferred segment, allowed pads and initial
+state, and only within the timing and image bounds. If no history fits at all,
+the model itself failed to explain the pictures. No conclusion about a particular
+restriction follows. See the [measured example](experiments.md#testing-a-specific-input-restriction).
 
 ## Read the report
 
@@ -171,11 +204,14 @@ and no images.
   and worst 8×8 tile MAE and origin. These use full precision. A small screen-wide
   error can still hide a visibly misplaced sprite. Inspect the worst frames.
 - `inputs` lists the chosen pad and the possible pads at each inferred row.
+  `common` indicates the value of each bit across these choices in `RLDUTSBA`
+  order. A dot means released, a letter pressed and `?` unknown.
   These are marginal sets. Mixing choices from separate histories may fail.
   `histories` counts matching input strings in exhaustive mode. In beam mode it
   counts retained histories tied in loss, slip count and length, including distinct
   alignments. With `--audit` or `--refine` it instead counts the chosen movie plus
-  individual substitutions preserving its raw pictures. Check `history_scope`
+  individual substitutions preserving its sampled raw pictures. In that case
+  `refinement.raw_histories` counts replays preserving every picture. Check `history_scope`
   for the distinction. Counts are decimal strings or hexadecimal for very large counts.
 - The report also records the search limits, input alphabet, screen geometry and
   SHA-256 hashes of the video, ROM, prefix if any, executable and resulting movie.

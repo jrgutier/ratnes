@@ -43,19 +43,22 @@ def loss(rendered, observed, size):
     return sum(delta.translate(_LOSS))
 
 
-def within(a, b, tolerance, outliers):
-    """One bad pixel counts once, even if all three of its channels disagree."""
+def count_outliers(a, b, tolerance, limit):
+    """Count bad pixels once each. Return None as soon as the budget is exceeded."""
     if a == b:
-        return True
-    if not outliers:
-        return tolerance > 0 and all(abs(x - y) <= tolerance for x, y in zip(a, b))
+        return 0
+    if not limit:
+        if tolerance and all(abs(x - y) <= tolerance for x, y in zip(a, b)):
+            return 0
+        return None
+    count = 0
     for i in range(0, len(a), 3):
         if (abs(a[i] - b[i]) > tolerance or abs(a[i + 1] - b[i + 1]) > tolerance
                 or abs(a[i + 2] - b[i + 2]) > tolerance):
-            outliers -= 1
-            if outliers < 0:
-                return False
-    return True
+            count += 1
+            if count > limit:
+                return None
+    return count
 
 
 class View:
@@ -142,11 +145,17 @@ class Observation:
 
     def compare(self, pixels, high, tolerance):
         if tolerance is not None:
-            # Exhaustive runs check all channels and all allowed offsets exactly.
+            # Find the smallest sufficient outlier budget over all allowed offsets.
+            best, offset = None, None
+            limit = self.view.outliers
             for shift in self.view.shifts:
-                if within(pixels, self.view.extract(self.rgb, *shift), tolerance, self.view.outliers):
-                    return 0, shift
-            return None, None
+                count = count_outliers(pixels, self.view.extract(self.rgb, *shift), tolerance, limit)
+                if count is not None:
+                    best, offset = count, shift
+                    if count == 0:
+                        break
+                    limit = count - 1
+            return best, offset
         shift = (0, 0)
         if self.samples and self.center != pixels:
             sample = pixels[::37]
@@ -189,7 +198,8 @@ class Matcher:
             if score is None:
                 total = None
                 break
-            total += score
+            # The budget is per picture, including repeated observations of one step.
+            total = total + score if self.tolerance is None else max(total, score)
         self.cache[key] = total
         if len(self.cache) > 96:
             self.cache.popitem(last=False)
@@ -202,4 +212,7 @@ class Matcher:
         score, shift = observation.compare(pixels, packed(pixels, _HIGH), self.tolerance)
         if score is None:
             raise ValueError("fresh replay violates the requested pixel tolerance")
-        return score, self.view.metrics(actual, observation.rgb, shift, self.tolerance)
+        metrics = self.view.metrics(actual, observation.rgb, shift, self.tolerance)
+        if self.tolerance is not None and metrics["outliers"] != score:
+            raise ValueError("recount disagrees with image comparison")
+        return score, metrics

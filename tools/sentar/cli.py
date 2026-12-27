@@ -10,21 +10,23 @@ import subprocess
 import sys
 import tempfile
 
-from tools.video.movie_util import PAD_ORDER, parse_pad_str
+from tools.video.movie_util import PAD_ORDER
 from tools.video.pipe_client import PipeClientError
 from .capture import Capture, HEIGHT, WIDTH, decode, digest
 from .replay import ROOT, solve
 from .review import page
-
-DEFAULT_PADS = ".,A,B,BA,T,S,U,D,L,R,LA,RA,LB,RB,LBA,RBA,UL,UR,DL,DR"
+from .search import opposing
 
 
 def pads(text):
+    if text.lower() == "common":
+        directions = ("", "U", "D", "L", "R", "UL", "UR", "DL", "DR", "RL", "UD")
+        choices = [d + a or "." for d in directions for a in ("", "A", "B", "BA")]
+        text = ",".join(choices + ["T", "S"])
     if text.lower() == "all":
         return list(range(256))
     if text.lower() == "no-opposites":
-        forbidden = (parse_pad_str("RL"), parse_pad_str("UD"))
-        return [p for p in range(256) if all(p & pair != pair for pair in forbidden)]
+        return [p for p in range(256) if not opposing(p)]
     result = []
     for token in text.upper().split(","):
         token = token.strip()
@@ -88,10 +90,10 @@ def arguments():
     search.add_argument("--prefix", help="known .rnm or .fm2 opening, on the same host as the ROM")
     search.add_argument("--start", type=int, help="known movie rows or idle frames before picture 0")
     search.add_argument("--find-start", type=int, default=0, metavar="N", help="try 0..N additional idle frames")
-    search.add_argument("--pads", type=pads, default=DEFAULT_PADS,
-                        help="comma-separated combinations, no-opposites or all")
+    search.add_argument("--pads", type=pads, default="common",
+                        help="comma-separated combinations like .,R,RA,T or common, no-opposites, all")
     search.add_argument("--beam", type=int, default=8, help="surviving branches per step")
-    search.add_argument("--lookahead", type=int, default=1, help="future held-input frames for ranking")
+    search.add_argument("--lookahead", type=int, default=2, help="future held-input frames for ranking")
     search.add_argument("--jitter", type=int, default=0, help="allow up to N frames of accumulated drift")
     search.add_argument("--refine", type=int, default=0, metavar="N",
                         help="try up to N single-input corrections with full suffix replay, then audit")
@@ -198,12 +200,24 @@ def publish(options, report, text, gallery):
           f"mean RGB error {info['mean_mae']}, worst 8x8 error {info['worst_tile_mae']} "
           f"at video frame {info['worst_video_frame']}")
     label = {"all_matches": "matching histories", "retained_ties": "retained ties (heuristic)",
-             "single_edits": "replays including single-input alternatives"}[report["history_scope"]]
+             "single_edits": "replays including single-input alternatives",
+             "sampled_edits": "replays preserving the sampled pictures"}[report["history_scope"]]
     count = report["histories"]
     if len(count) > 18:
         count = (f"{len(count)}-digit count of" if count.isdecimal() else "Large number of")
     print(f"{count} {label}, {info['ambiguous_inputs']}/{len(report['inputs'])} "
           "inputs with alternatives. No cheating verdict.")
+    if report["history_scope"] == "sampled_edits":
+        print(f"{report['refinement']['raw_histories']} of these also preserve all "
+              f"{info['missing_pictures']} unsampled pictures.")
+    if "constraints" in report:
+        c = report["constraints"]
+        baseline = c["minimum_outliers_without_opposites"]
+        restricted = (str(baseline) if baseline is not None else "no match within budget")
+        print(f"Smallest per-picture outlier budget is {c['minimum_outliers']}. "
+              f"Without opposing directions, {restricted}.")
+        print(f"Matching histories include {c['min_opposing_frames']} to "
+              f"{c['max_opposing_frames']} inferred rows with opposing directions.")
     return 0
 
 

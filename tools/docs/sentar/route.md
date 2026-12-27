@@ -103,8 +103,8 @@ search. A score in the table below is the displayed points value.
 | `pole` | Revisit a staircase jump and branch at the flag base. Use `observations`, `score`, and optionally `timer`, `contact` or `reach`. |
 | `warp` | Search the lower warp room from a prefix before takeoff. Set `observations`, `take`, `reverse`, expected landing tick `land`, latest entry tick `end` and source picture range `crop`. |
 | `upper` | Search upper warp platforms with `observations`, `reverse`, hidden tick range `hidden` and one-based target `world`. |
-| `clip` | Search a low ceiling using `take`, `reverse`, `end`, target `scroll`, maximum `coins` and minimum world coordinate `min_x`. |
-| `pipe` | Revisit the last jump to preserve `destination` through a pipe. Supply `end` (earliest entry) and `scroll`. |
+| `clip` | Search a low ceiling using `take`, `reverse`, `end`, target `scroll`, maximum `coins` and minimum world coordinate `min_x`. Optional `screen_x` searches releases after braking to line up the player as well as the camera. With `screen_x`, set `backwards` to `true` for a jump facing left. |
+| `pipe` | Revisit the last jump to preserve `destination` through a pipe. Supply `end` (target entry tick) and `scroll` just before entry. |
 | `short` | Search a short jump in `take` and a descending pipe entry. |
 | `phase` | Test title delays in `delays` using projectile `marks` of the form [tick, signed velocity, screen Y, world X]. Replay the generated prefix at the selected delay. |
 | `landing` | Begin just before a jump from rest. Search a second launch near tick `second` and require mode 5 at `contact` and `score` at `end`. Use `observations` to rank the surviving paths. |

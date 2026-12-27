@@ -18,7 +18,9 @@ from tools.sentar import smb_flags as flags
 from tools.sentar import smb_jumps as jumps
 from tools.sentar import smb_movie as movie
 from tools.sentar import smb_opening as opening
+from tools.sentar import smb_pipes as pipes
 from tools.sentar import smb_route as route
+from tools.sentar import smb_warp as warp
 from tools.sentar.capture import Capture, RGB_SIZE
 from tools.sentar.smb_replay import movie_bytes
 from tools.sentar.smb_trace import Trace, encode
@@ -101,6 +103,40 @@ class TestRoute(unittest.TestCase):
         x = route.search(Model(), p)
         self.assertEqual(x["pads"], [130, 131, 130])
         self.assertEqual(x["stages"][-1]["through"], 1)
+
+    def test_clip_targets_and_early_turn(self):
+        job = dict(method="clip", name="ceiling", end=8, scroll=41, coins=0, min_x=0,
+                   take=[1, 2], reverse=[4, 6])
+        route.check(dict(plan(), stages=[dict(job, screen_x=123, backwards=True)]))
+        for bad in (dict(backwards=True), dict(screen_x=256), dict(screen_x=12, backwards=1)):
+            with self.assertRaises(ValueError):
+                route.check(dict(plan(), stages=[dict(job, **bad)]))
+
+        class Clip(Model):
+            def step(self, state, key):
+                r = bytearray(super().step(state, key))
+                r[0x214], r[0x217], r[0x57] = 160, 123, 40
+                r[0x71c] = 41 if key == 2 else 42
+                return bytes(r)
+
+        model = Clip()
+        _, path = pipes.under(model, model.reset, 1, job, 3, 2, 6, 2, -1, (1, 1))
+        self.assertEqual(path[1:4], bytes([66, 67, 131]))
+        loss, _, keys = min(pipes.release_choices(model, model.reset, path, 5, dict(job, screen_x=123)))
+        self.assertEqual((loss, keys[-1]), (0, 2))
+
+    def test_lower_warp_respects_pose_and_scroll_masks(self):
+        target = [11, 9, 123, 158, -1, 0, 0, 0, -1, 0]
+        model = Model()
+
+        def loss(row):
+            return warp.lower_loss(model, model.reset, bytes(14), 1, [row])[0]
+
+        self.assertEqual(loss(target), 0)
+        target[8] = 1000
+        self.assertEqual(loss(target), 85)
+        target[8], target[4] = -1, 100
+        self.assertEqual(loss(target), 33)
 
     def test_facing_and_wrap(self):
         c = bytearray(2070)

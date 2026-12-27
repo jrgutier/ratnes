@@ -7,6 +7,7 @@ whether a different route can exist.
 """
 from __future__ import annotations
 
+from functools import lru_cache
 from itertools import product
 
 from .smb_beam import BRAKE, advance, error, facing, points, world_x
@@ -15,6 +16,7 @@ from .smb_vision import sprite
 
 HEADINGS = (RUN, BRAKE, B)
 HOPS = tuple(p | A for p in HEADINGS)
+CONTACT_LIMIT = 9
 
 
 def collision_key(c, p):
@@ -26,14 +28,18 @@ def collision(lift, seed, heading, pole):
     """Keep velocity, facing and fractional X through contact with the base."""
     frontier = [(0., seed, b"")]
     best = None
-    for i in range(9):
+    for i in range(CONTACT_LIMIT):
         branches = {}
         for cost, c, path in frontier:
             old = path[-1] if path else heading
             pads = HOPS if c[0x1d] == 0 else HOPS + HEADINGS if old & A else HEADINGS
             for p in pads:
-                d = lift.step(c, p)
                 q = cost + CHANGES[p ^ old] + .1 * (p != old) + .008 * (p != RUN)
+                if best and q >= best[0]:
+                    # We stop at the earliest contact. An equal cost here
+                    # cannot improve its tie break or start a later layer.
+                    continue
+                d = lift.step(c, p)
                 if d[14] == 5:
                     if best is None or q < best[0]:
                         best = q, d, path + bytes([p])
@@ -125,18 +131,23 @@ def flag(lift, initial, history, job, targets):
     hits = [v[1] for v in pts if v[6] == job["score"] and v[1] >= launch]
     impact = min(hits, default=launch + 84) - 1
     options = []
+    # Distinct staircase approaches often reach a byte-for-byte identical
+    # machine. Cache the local search, but measure every distinct prefix.
+    solve = lru_cache(maxsize=512)(collision)
     for c, path, events in approaches(lift, history, anchor, launch, job.get("reach", 3), pole):
-        solution = collision(lift, c, path[-1], pole)
+        if "contact" in job and not 1 <= job["contact"] - start - len(path) <= CONTACT_LIMIT:
+            continue
+        solution = solve(lift, c, path[-1], pole)
         if not solution or points(solution[1]) != job["score"]:
             continue
         cost, d, rest = solution
         trial = path + rest
-        loss, offset = measure(lift, pts, trial, start, anchor, impact, cost)
         time = int("".join(map(str, d[0x7f8:0x7fb])))
         if "timer" in job and time != job["timer"]:
             continue
         if "contact" in job and start + len(trial) != job["contact"]:
             continue
+        loss, offset = measure(lift, pts, trial, start, anchor, impact, cost)
         options.append((loss, offset, events, trial, time))
     if not options:
         raise ValueError("no immediate award met the requested score and timing")

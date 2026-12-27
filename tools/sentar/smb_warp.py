@@ -88,13 +88,17 @@ def lower_loss(lift, c, path, first, targets):
             j = o[1] + offset
             if j in cells:
                 x, y, scroll = cells[j]
-                loss += abs(x - o[2]) + abs(y - o[3]) + .33 * abs(scroll - o[4])
+                if o[8] >= 0:
+                    loss += abs(x - o[2]) + abs(y - o[3])
+                if o[4] >= 0:
+                    loss += .33 * abs(scroll - o[4])
         scores.append((loss, offset))
     return min(scores)
 
 
 def lower(lift, seed, prefix, job, targets):
-    use = [v for v in targets if job["crop"][0] <= v[0] <= job["crop"][1]]
+    use = [v for v in targets if job["crop"][0] <= v[0] <= job["crop"][1]
+           and (v[8] >= 0 or v[4] >= 0)]
     candidates = []
     for _, q, a in lower_pool(lift, seed, prefix, job):
         for delay in range(7):

@@ -10,10 +10,12 @@ from .smb_vision import sprite
 from .smb_warp import span
 
 
-def under(lift, seed, first, job, launch, hold, brake, length, hop):
+def under(lift, seed, first, job, launch, hold, brake, length, hop, turn=(0, 0)):
     c, keys, next_jump = seed, bytearray(), None
     for t in range(first, job["end"] + 1):
         p = BRAKE if brake <= t < brake + length else RUN
+        if launch - turn[0] <= t < launch + turn[1]:
+            p = BRAKE
         if launch <= t < launch + hold:
             p |= A
         if t > launch + 12 and c[0x1d] == 0 and next_jump is None:
@@ -31,7 +33,47 @@ def under(lift, seed, first, job, launch, hold, brake, length, hop):
     return c, bytes(keys)
 
 
+def release_choices(lift, seed, path, start, job):
+    """Try different exits from a wall after a running jump.
+
+    The camera can reach the same pixel with different player positions.
+    Score them separately and break ties near the center of a pixel.
+    """
+    for offset, hold, pad in product(range(20), range(1, 10), (B, 128, 0)):
+        i = start + offset
+        if i < 0 or i + hold > len(path):
+            continue
+        trial = path[:i] + bytes([pad]) * hold + path[i + hold:]
+        c = advance(lift, seed, trial)
+        if c[14] != 8 or c[0x1d] or sprite(c)[1] != 161 or c[0x57] != 40:
+            continue
+        loss = abs(camera(c) - job["scroll"]) + 3 * abs(sprite(c)[0] - job["screen_x"])
+        yield loss, abs(c[0x400] - 128), trial
+
+
+def tune_exit(lift, seed, first, job):
+    for launch, hold in product(span(job["take"]), range(2, 8)):
+        turns = product(range(1, 4), range(4)) if job.get("backwards") else [(0, 0)]
+        for turn in turns:
+            for brake, length, hop in product(span(job["reverse"]), range(10, 26), (-1, 0)):
+                result = under(lift, seed, first, job, launch, hold, brake, length, hop, turn)
+                if not result:
+                    continue
+                c, h = result
+                if abs(sprite(c)[0] - job["screen_x"]) <= 2:
+                    yield from release_choices(lift, seed, h, brake + length - first, job)
+
+
 def clip(lift, seed, prefix, job):
+    if "screen_x" in job:
+        best, count = None, 0
+        for candidate in tune_exit(lift, seed, len(prefix) + 1, job):
+            count += 1
+            if best is None or candidate[:2] < best[:2]:
+                best = candidate
+        if best is None:
+            raise ValueError("no wall approach reached the target")
+        return prefix + best[2], dict(options=count, loss=best[0])
     lengths = (0, 3, 6, 9, 12, 14, 17, 20)
     choices = []
     for launch, hold in product(span(job["take"]), range(2, 10)):
@@ -80,7 +122,7 @@ def try_pipe(lift, seed, job, last, take, length, reverse):
                 if d[14] == 3 and d[0x750] == dest:
                     d = advance(lift, d, bytes(51))
                     if d[0x750] == dest:
-                        return bytes(path) + bytes([DOWN]), t, vx, camera(d)
+                        return bytes(path) + bytes([DOWN]), t, vx, camera(c)
             if vx < -14:
                 return None
         if t < take + length:
@@ -109,7 +151,7 @@ def pipe(lift, initial, history, job):
                 if not result:
                     continue
                 path, t, vx, scroll = result
-                loss = (abs(t - (job["end"] - 3)) + abs(scroll - job["scroll"]) * 1.5
+                loss = (abs(t - job["end"]) + abs(scroll - job["scroll"]) * 1.5
                         + abs(length - original) * 1.5 + abs(delta) + abs(vx) * .33)
                 choices.append((loss, prefix + path, t))
     if not choices:

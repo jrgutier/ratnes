@@ -23,7 +23,7 @@ OPTIONAL = {
     "phase": "",
     "warp": "",
     "upper": "",
-    "clip": "",
+    "clip": "screen_x backwards",
     "pipe": "",
     "short": "",
 }
@@ -141,6 +141,11 @@ def check_job(job, observations):
                 raise ValueError(f"invalid {key} interval")
     if method == "beam":
         check_beam(job)
+    if method == "clip":
+        if "screen_x" in job and not integer(job["screen_x"], 0, 255):
+            raise ValueError("invalid clip screen position")
+        if "backwards" in job and ("screen_x" not in job or type(job["backwards"]) is not bool):
+            raise ValueError("backwards must be a boolean used with screen_x")
     if method == "pole" and not integer(job.get("reach", 3), 0, 10):
         raise ValueError("invalid staircase window")
     if method == "phase":

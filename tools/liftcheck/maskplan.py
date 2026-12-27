@@ -5,7 +5,7 @@ The answers only rank candidates. They do not authorize a proof transfer.
 """
 import argparse
 from bisect import bisect_right
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 import csv
 from functools import lru_cache
 import hashlib
@@ -102,6 +102,33 @@ def _blocks(data, kinds, decode, prev=-1, groups=None):
     return prev, groups
 
 
+def _prefix_cache():
+    """Bound a sweep by the bytes and histogram entries it actually retains."""
+    recent = OrderedDict()
+    size = groups = 0
+
+    def prefix(data, kinds, decode):
+        nonlocal size, groups
+        key = data, kinds
+        hit = recent.get(key)
+        if hit is not None:
+            recent.move_to_end(key)
+            return hit
+        prev, counts = _blocks(data, kinds, decode)
+        size += len(data)
+        groups += len(counts)
+        # A single prefix has at most 2,051 cells. Sparse histograms can
+        # share space even when the whole plan contains many distinct masks.
+        while size > 2 << 20 or groups > 32768 or len(recent) >= 512:
+            (old, _), (_, values) = recent.popitem(last=False)
+            size -= len(old)
+            groups -= len(values)
+        recent[key] = prev, counts
+        return prev, counts
+
+    return prefix
+
+
 def _weights(data, kinds, decode, prefix):
     """Share a long prefix when the last conflicts vary between rows."""
     size = BLOCK_CELLS * CELL.size
@@ -142,9 +169,7 @@ class Plan:
         seen = set()
         decode = lru_cache(maxsize=512)(_decode) if counts and self.count > 1 else None
         if decode is not None:
-            # Each histogram contains at most one entry per mask or cell.
-            capacity = min(128, 32768 // max(1, min(2051, len(self.masks))))
-            prefix = lru_cache(maxsize=capacity)(_blocks)
+            prefix = _prefix_cache()
         for _ in range(self.count):
             kinds = len(self.masks)
             key, pc, n = QUERY.unpack_from(self.body, position)
@@ -158,8 +183,7 @@ class Plan:
                 # Unrelated rows rarely share work. Fall back to one pass.
                 info = decode.cache_info()
                 if info.misses >= 64 and info.hits * 4 < info.misses:
-                    prefix.cache_clear()
-                    decode = None
+                    prefix = decode = None
             else:
                 _, groups = _decode(data, kinds, counts)
             position += n * CELL.size

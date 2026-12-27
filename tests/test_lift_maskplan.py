@@ -149,6 +149,38 @@ class MaskPlan(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "invalid conflict"):
                     next(stream)
 
+    def test_prefix_cache_reuses_sparse_counts_and_evicts_the_oldest(self):
+        # Exercise the limits on record count, key bytes and distinct terms.
+        n = plans.BLOCK_CELLS
+        for length, dense, capacity in ((2 * n, False, 512),
+                                        (31 * n, False, (2 << 20) // (31 * n * plans.CELL.size)),
+                                        (31 * n, True, 32768 // (31 * n))):
+            with self.subTest(length=length, dense=dense):
+                cache = plans._prefix_cache()
+                tail = b"".join(plans.CELL.pack(c, c if dense else 0)
+                                for c in range(1, length))
+
+                def lookup(k):
+                    data = plans.CELL.pack(0, 2048 + k) + tail
+                    return cache(data, 4096, plans._decode)[1]
+
+                first, second = lookup(0), lookup(1)
+                for k in range(2, capacity):
+                    lookup(k)
+                self.assertIs(lookup(0), first)
+                lookup(capacity)
+                self.assertIs(lookup(0), first)
+                rebuilt = lookup(1)
+                self.assertIsNot(rebuilt, second)
+                self.assertEqual(rebuilt, second)
+
+    def test_cached_prefix_still_validates_a_smaller_mask_table(self):
+        cache = plans._prefix_cache()
+        data = b"".join(plans.CELL.pack(i, 7) for i in range(2 * plans.BLOCK_CELLS))
+        cache(data, 8, plans._decode)
+        with self.assertRaisesRegex(ValueError, "invalid conflict"):
+            cache(data, 7, plans._decode)
+
     def test_unrelated_blocks_and_short_rows_match_cell_lists(self):
         rng = random.Random(22)
         rows = [(key, 7, [(c, rng.randrange(1, 8)) for c in range(size)])

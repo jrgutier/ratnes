@@ -84,10 +84,17 @@ def packed(rows, masks, words, bits=BITS):
     for _, _, weights in rows:
         for i, n in weights.items():
             n -= dense[i] if dense is not None else common.get(i, 0)
-            # A single remaining conflict starts at bit zero. Its packed
-            # term is just the mask index, with no shift to encode.
+            # Most residual counts fit in two bits. Emit their terms in
+            # the same low-to-high order as the general loop below.
             if n == 1:
                 terms.append(i)
+                continue
+            if not n:
+                continue
+            if n <= 3:
+                if n == 3:
+                    terms.append(i)
+                terms.append((1 << 28) | i)
                 continue
             while n:
                 bit = (n & -n).bit_length() - 1

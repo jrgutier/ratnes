@@ -366,6 +366,22 @@ class PackedScores(unittest.TestCase):
         self.assertEqual(initial, maskgpu.bitsets(planes + [0] * (maskgpu.BITS - 2), 128))
         self.assertEqual(original, [weights for _, _, weights in rows])
 
+    def test_residual_bits_preserve_mask_order_at_small_counts(self):
+        masks = [1, 2, 4, 8]
+        rows = [(n, 0, {3: 2 + n, 2: 3, 0: n % 4 + 1, 1: 4 - n % 4})
+                for n in range(16)]
+        offsets, terms, _ = maskgpu.packed(rows, masks, 128)
+        expected = []
+        starts = [0]
+        for _, _, weights in rows:
+            for i, count in weights.items():
+                left = count - min(w[i] for _, _, w in rows)
+                expected.extend((bit << 28) | i for bit in range(maskgpu.BITS)
+                                if left & (1 << bit))
+            starts.append(len(expected))
+        self.assertEqual(offsets, struct.pack("<17I", *starts))
+        self.assertEqual(terms, struct.pack("<%dI" % len(expected), *expected))
+
     def test_no_common_mask_after_last_intersection(self):
         rows = [(0, 0, {1: 3, 2: 4}), (1, 0, {2: 5}), (2, 0, {1: 1})]
         masks = [7, 5, 6]

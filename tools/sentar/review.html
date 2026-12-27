@@ -67,6 +67,7 @@ i.missing{background:var(--gold)}
 i.present{background:#a9b9b8}
 #seek{accent-color:var(--accent);flex:1;min-width:56px;margin:12px 0}
 #bounds{margin-top:16px;border-left:3px solid var(--accent);padding:4px 14px}
+#forced{margin-top:10px}
 footer{border-top:1px solid var(--line);margin-top:20px;padding:16px 0;color:var(--muted);font-size:13px}
 footer code{overflow-wrap:anywhere}
 footer p+p{margin-top:7px}
@@ -129,6 +130,7 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
     with different raw pixels. A dash means no difference through the end of the clip.</p>
   </div>
   <p id="bounds" hidden></p>
+  <button id="forced" hidden></button>
   <footer>
     <p id="scope"></p>
     <p>Brighter pixels indicate larger channel differences. Gray areas were excluded. The outline marks the worst 8×8 tile.
@@ -160,16 +162,35 @@ write("sampling", samples.length === data.picture_count ? "One bar per picture" 
 write("start", "Video frame " + data.first);
 write("end", "Video frame " + (data.first + data.picture_count - 1));
 write("hash", data.movie_sha256);
+const forced = data.constraints?.forced_opposing_rows || [];
 if (data.constraints) {
   const c = data.constraints;
   const without = c.minimum_outliers_without_opposites;
   const exclusion = without === null ? "No history fits within this budget without opposing directions." :
     "Excluding opposing directions requires a budget of " + without + " pixels.";
+  const low = c.min_opposing_frames, high = c.max_opposing_frames;
+  const count = low === high ? low + (low === 1 ? " inferred row" : " inferred rows") :
+    low + " to " + high + " inferred rows";
   el("bounds").hidden = false;
   write("bounds", "Among " + data.pad_count + " allowed pad values at channel tolerance " + data.tolerance +
     " and up to " + data.outliers + " outlier pixels per picture, matching histories have " +
-    c.min_opposing_frames + " to " + c.max_opposing_frames + " inferred rows with opposing directions. " +
+    count + " with opposing directions. " +
     "The smallest sufficient budget is " + c.minimum_outliers + " pixels. " + exclusion);
+  if (forced.length) {
+    el("forced").hidden = false;
+    let index = 0;
+    const label = () => write("forced", "Inspect opposing directions on row " + forced[index] +
+      (forced.length > 1 ? " (" + (index + 1) + " / " + forced.length + ")" : ""));
+    label();
+    el("forced").onclick = () => {
+      const frame = forced[index];
+      const sample = samples.findIndex(s => s.picture.movie_frame === frame);
+      if (sample < 0) browse(frame);
+      else choose(sample);
+      index = (index + 1) % forced.length;
+      label();
+    };
+  }
 }
 write("scope", {
   all_matches:"Alternatives come from all matching histories within the specified bounds.",
@@ -236,7 +257,9 @@ function browse(frame) {
   el("follow").disabled = selected === samples[current].picture.movie_frame;
   const row = data.inputs[selected - first];
   const pair = paired ? "   ·   P1 / P2   " + inputLabel(row.pad) : "";
-  write("alignment", "Showing rows " + left + "–" + right + "   ·   Selected row " + selected + "   ·   " + at + pair);
+  const required = forced.includes(selected) ? "   ·   Opposing directions in every match" : "";
+  write("alignment", "Showing rows " + left + "–" + right + "   ·   Selected row " + selected +
+    "   ·   " + at + pair + required);
   showPad(row);
 }
 el("seek").oninput = e => browse(e.target.valueAsNumber);

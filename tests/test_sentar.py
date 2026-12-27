@@ -233,13 +233,16 @@ class SentarReplay(unittest.TestCase):
         self.assertEqual(report["inputs"][0]["common"], "R?......")
 
     def test_all_histories_must_use_both_directions(self):
+        review = self.folder / "required.html"
         report = self.run_clip(frames(self.rom, [0xC0, 0]), "--pads", ".,R,RL",
-                               "--exhaustive", 0, "--outliers", 127)
+                               "--exhaustive", 0, "--outliers", 127, "--review", review)
         self.assertEqual(report["histories"], "1")
         self.assertEqual(report["constraints"]["forced_opposing_rows"], [7])
         self.assertIsNone(report["constraints"]["minimum_outliers_without_opposites"])
         self.assertEqual(report["constraints"]["histories_without_opposites"], "0")
         self.assertEqual(report["constraints"]["min_opposing_frames"], 1)
+        payload = review.read_text().split('<script id="model" type="application/json">')[1].split("</script>")[0]
+        self.assertEqual(json.loads(payload)["constraints"], report["constraints"])
 
     def test_repeated_observations_need_the_maximum_pixel_budget(self):
         picture = frames(self.rom, [0])[0]

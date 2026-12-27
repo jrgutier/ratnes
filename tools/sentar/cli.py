@@ -185,6 +185,25 @@ def validate(parser, opts):
             parser.error(f"choose a new file in an existing directory for {path}")
 
 
+def print_constraints(c):
+    baseline = c["minimum_outliers_without_opposites"]
+    restricted = str(baseline) if baseline is not None else "no match within budget"
+    print(f"Smallest per-picture outlier budget is {c['minimum_outliers']}. "
+          f"Without opposing directions, {restricted}.")
+    low, high = c["min_opposing_frames"], c["max_opposing_frames"]
+    if low == high:
+        unit = "row" if high == 1 else "rows"
+        print(f"Every match has {low} inferred {unit} with opposing directions.")
+    else:
+        print(f"Matching histories include {low} to {high} inferred rows with opposing directions.")
+    rows = c["forced_opposing_rows"]
+    if rows:
+        where = ", ".join(map(str, rows[:10]))
+        rest = f" (and {len(rows) - 10} more)" if len(rows) > 10 else ""
+        unit = "row" if len(rows) == 1 else "rows"
+        print(f"All matches require opposing directions on movie {unit} {where}{rest}.")
+
+
 def publish(options, report, text, gallery):
     if text is not None:
         with options.output.open("x", encoding="utf-8", newline="\n") as file:
@@ -214,10 +233,13 @@ def publish(options, report, text, gallery):
             "Stopped at the first matching movie")
         print(f"{action}. Alternatives unchecked. No cheating verdict.")
         return 0
-    label = {"all_matches": "matching histories", "retained_ties": "retained ties (heuristic)",
-             "single_edits": "replays including single-input alternatives",
-             "sampled_edits": "replays preserving the sampled pictures"}[report["history_scope"]]
     count = report["histories"]
+    labels = {"all_matches": ("matching history", "matching histories"),
+              "retained_ties": ("retained history (heuristic)", "retained ties (heuristic)"),
+              "single_edits": ("replay after checking single-input alternatives",
+                               "replays including single-input alternatives"),
+              "sampled_edits": ("replay preserving the sampled pictures", "replays preserving the sampled pictures")}
+    label = labels[report["history_scope"]][0 if count == "1" else 1]
     if len(count) > 18:
         count = (f"{len(count)}-digit count of" if count.isdecimal() else "Large number of")
     print(f"{count} {label}, {info['ambiguous_inputs']}/{len(report['inputs'])} "
@@ -226,13 +248,7 @@ def publish(options, report, text, gallery):
         print(f"{report['refinement']['raw_histories']} of these also preserve all "
               f"{info['missing_pictures']} unsampled pictures.")
     if "constraints" in report:
-        c = report["constraints"]
-        baseline = c["minimum_outliers_without_opposites"]
-        restricted = (str(baseline) if baseline is not None else "no match within budget")
-        print(f"Smallest per-picture outlier budget is {c['minimum_outliers']}. "
-              f"Without opposing directions, {restricted}.")
-        print(f"Matching histories include {c['min_opposing_frames']} to "
-              f"{c['max_opposing_frames']} inferred rows with opposing directions.")
+        print_constraints(report["constraints"])
     return 0
 
 

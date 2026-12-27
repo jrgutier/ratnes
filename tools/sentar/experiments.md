@@ -8,6 +8,7 @@ clips. They give no estimate of accuracy on arbitrary runs or real cameras.
 
 | Experiment | Result to look for |
 | --- | --- |
+| [Test cartridge](#when-the-buttons-are-visible) | 12/12 bytes recovered uniquely from noisy H.264 |
 | [Opening from power-on](#from-power-on) | 270/270 pictures restored, 245/270 pad bytes |
 | [Later gameplay](#later-gameplay-with-the-default-inputs) | Reopening the last 30 rows corrected a drift at the end |
 | [Different emulator](#independent-mesen-recording) | Different colors still permitted the same picture sequence in ratnes |
@@ -19,6 +20,67 @@ clips. They give no estimate of accuracy on arbitrary runs or real cameras.
 Picture counts here compare **raw ratnes outputs** from the original and
 recovered movies. The CLI's `exact pictures` compares the replay with the
 decoded recording instead. Ordinary compression can make that number zero.
+
+## When the buttons are visible
+
+This example uses only the [test harness](../../tests/test_sentar.py), the
+project builder and local FFmpeg. It makes a temporary cartridge that moves
+one sprite for each controller bit. All eight bits affect the picture at
+once. It gives a useful check on bit order and timing before trying games
+where some inputs can be invisible. Start from the repository root.
+
+```sh
+tools/builder.sh dev
+export TMPDIR="$(mktemp -d "$HOME/nas/mini/scratch/sentar.XXXXXXXX")"
+PYTHONPATH=tests python3 -B -c '
+import os
+from pathlib import Path
+from test_sentar import sprite_rom
+Path(os.environ["TMPDIR"], "buttons.nes").write_bytes(sprite_rom())
+'
+tools/builder.sh run env RATNES=/work/build/ratnes-dev PYTHONPATH=tests python3 -B -c '
+import sys, tempfile
+from pathlib import Path
+from test_sentar import frames, sprite_rom
+with tempfile.TemporaryDirectory() as folder:
+    game = Path(folder, "buttons.nes")
+    game.write_bytes(sprite_rom())
+    keys = bytes.fromhex("00 ff a5 5a 01 02 04 08 10 20 40 80")
+    sys.stdout.buffer.write(b"".join(frames(game, keys, start=7)))
+' | ffmpeg -nostdin -v error -f rawvideo -pix_fmt rgb24 -s 256x240 -r 60 -i pipe:0 \
+    -vf 'scale=640:480:flags=neighbor,noise=alls=12:allf=t+u' \
+    -pix_fmt yuv420p -c:v libx264 -crf 28 "$TMPDIR/buttons.mp4"
+python3 -B tools/sentar --builder --send-rom "$TMPDIR/buttons.nes" "$TMPDIR/buttons.mp4" \
+    --start 7 --frames 12 --pads all --exhaustive 80 --review "$TMPDIR/buttons.html" -o "$TMPDIR/buttons.rnm"
+python3 -B - "$TMPDIR/buttons.json" <<'PY'
+import json, sys
+from tools.video.movie_util import parse_pad_str
+with open(sys.argv[1]) as f:
+    report = json.load(f)
+recovered = bytes(parse_pad_str(row["pad"]) for row in report["inputs"])
+print(recovered.hex(" "))
+assert recovered == bytes.fromhex("00 ff a5 5a 01 02 04 08 10 20 40 80")
+assert report["histories"] == "1"
+assert report["constraints"]["forced_opposing_rows"] == [8]
+PY
+```
+
+The search tried all 256 bytes at every step. Just one survived each
+picture, so it needed 3,072 trials in total. The largest observed absolute
+channel difference was 52. A bound of 80 still admitted only the original
+history. Inspect row 8 in the review for the second byte, `ff`, which holds
+all buttons including both pairs of opposing directions. This result depends
+on the cartridge making every bit visible, a known seven-row opening, fixed
+timing and the stated tolerance. The same conditions rarely hold in a game.
+
+```text
+0/12 exact pictures, mean RGB error 0.04763, worst 8x8 error 8.17188 at video frame 5
+1 matching history, 0/12 inputs with alternatives. No cheating verdict.
+Smallest per-picture outlier budget is 0. Without opposing directions, no match within budget.
+Every match has 1 inferred row with opposing directions.
+All matches require opposing directions on movie row 8.
+00 ff a5 5a 01 02 04 08 10 20 40 80
+```
 
 ## From power-on
 

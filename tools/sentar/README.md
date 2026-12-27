@@ -24,6 +24,9 @@ the normal build directory. The ROM can also be a ZIP containing a single
 `.nes` file. sentar records both hashes and binds the movie to the cartridge.
 Use a checked executable for untrusted inputs.
 
+For a complete example without a commercial game, try the
+[12-frame test cartridge](experiments.md#when-the-buttons-are-visible).
+
 ```sh
 python3 tools/sentar game.nes capture.mp4 --frames 120 --refine 1 -o guess.rnm --review guess.html
 python3 tools/video export game.nes -m guess.rnm -o replay.mp4
@@ -297,6 +300,9 @@ the reported alternatives disagree on a button. Orange marks a missing picture.
 Browsing inputs keeps the picture panels fixed. Choose “Back to shown picture”
 to return to the associated input. For two controllers, switch players to
 inspect each button history. Alternatives still show both players together.
+In exhaustive mode, if every matching history requires opposing directions
+on specific rows, a button below the history cycles through those rows.
+It selects the corresponding picture too when it is in the gallery.
 The HTML embeds screen images and inputs.
 The JSON contains measurements for **every** picture and no images.
 

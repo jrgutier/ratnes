@@ -1,0 +1,232 @@
+"""OpenCL conflict propagation for reprice.py, with bounded query batches."""
+from contextlib import ExitStack, contextmanager
+from itertools import islice
+from pathlib import Path
+import struct
+
+if __package__:
+    from . import maskcl, maskplan
+else:
+    import maskcl
+    import maskplan
+
+
+GROUP = 128
+BITS = 12  # The plan checks the upper bound of 2,051 distinct cells per query.
+LIMIT = 64 << 20
+RESIDENT = 512 << 20
+SCORE = struct.Struct("<4I")
+COUNTS = struct.Struct("<8I")
+NONE = 0xffffffff
+
+
+def shape(width, kinds, cuts):
+    """Cap each allocation and keep all OpenCL word offsets in 32 bits."""
+    if min(width, kinds, cuts) <= 0:
+        raise ValueError("expected nonempty receivers, masks and filters")
+    blocks = (width + 32 * GROUP - 1) // (32 * GROUP)
+    words = blocks * GROUP
+    if words * 4 * max(kinds, cuts) > LIMIT:
+        raise ValueError("mask or fee table exceeds the GPU batch limit, use the CPU")
+    # One term per bit of a weight, at most one term per original cell.
+    stride = max(4 * words * BITS, SCORE.size * blocks * cuts, 4 * 2051)
+    if stride > LIMIT:
+        raise ValueError("one GPU query exceeds the batch limit, use the CPU")
+    return words, min(1024, LIMIT // stride)
+
+
+def bitsets(values, words):
+    return b"".join(x.to_bytes(4 * words, "little") for x in values)
+
+
+def integers(values):
+    return struct.pack("<%dI" % len(values), *values)
+
+
+def packed(rows, masks, words):
+    """Charge the common terms once, without losing repeated equal masks."""
+    common, initial = maskplan.shared(rows, masks)
+    initial.extend([0] * (BITS - len(initial)))
+    offsets = [0]
+    terms = []
+    for _, _, weights in rows:
+        for i, n in maskplan.residual(weights, common):
+            while n:
+                bit = (n & -n).bit_length() - 1
+                terms.append((bit << 28) | i)
+                n &= n - 1
+        offsets.append(len(terms))
+    # A batch can consist entirely of shared contributions. No reads from
+    # the unused term occur, but OpenCL forbids allocating a zero-size buffer.
+    return integers(offsets), integers(terms or [0]), bitsets(initial, words)
+
+
+def queries(plan):
+    pcs = {m: i for i, m in enumerate(plan.masks)}
+    for key, pc, weights in plan.weights():
+        yield key, pcs[pc], weights
+
+
+def upload(q, stack, data):
+    return q.buffer(stack, len(data), data)
+
+
+def propagate(q, stack, plan, rows, words, masks):
+    pcs = upload(q, stack, integers([pc for _, pc, _ in rows]))
+    costs = q.buffer(stack, len(rows) * words * BITS * 4)
+    with ExitStack() as temp:
+        parts = packed(rows, plan.masks, words)
+        offsets, terms, initial = [upload(q, temp, data) for data in parts]
+        q.launch("propagate", len(rows) * words, GROUP, masks, offsets, terms, initial, costs)
+    return pcs, costs
+
+
+def scan(q, size, words, masks, pcs, costs, filters, cuts, width=None, start=0):
+    with ExitStack() as stack:
+        length = size * cuts * SCORE.size
+        partial = q.buffer(stack, length * (words // GROUP))
+        out = q.buffer(stack, length)
+        q.launch("scan", size * cuts * words, GROUP, masks, pcs, costs,
+                 filters, partial, maskcl.U32(cuts), maskcl.U32(start))
+        q.launch("collect", size * cuts, 0, partial, out)
+        if width is not None:
+            length = COUNTS.size * cuts
+            totals = q.buffer(stack, length)
+            q.launch("totals", cuts * GROUP, GROUP, out, totals,
+                     maskcl.U32(size), maskcl.U32(width))
+            return q.read(totals, length)
+        return q.read(out, length)
+
+
+def accumulate(batches, cuts):
+    """Check each device reduction before combining disjoint query batches."""
+    totals = [[0] * 5 for _ in range(cuts)]
+    for rows, data in batches:
+        if len(data) != COUNTS.size * cuts:
+            raise RuntimeError("incomplete GPU summary")
+        for bucket, counts in zip(totals, COUNTS.iter_unpack(data)):
+            exact, one, many, missing, distance, bad, pad1, pad2 = counts
+            if (bad or pad1 or pad2 or exact + one + many + missing != len(rows)
+                    or not one + 2 * many <= distance <= one + 2051 * many):
+                raise RuntimeError("invalid GPU summary")
+            for i in range(5):
+                bucket[i] += counts[i]
+    return totals
+
+
+def unpack(data, rows, cuts, width):
+    if len(data) != SCORE.size * len(rows) * cuts:
+        raise RuntimeError("incomplete GPU result")
+    stream = SCORE.iter_unpack(data)
+    for key, _, _ in rows:
+        scores = []
+        for _ in range(cuts):
+            distance, first, tied, eligible = next(stream)
+            if (distance, first, tied, eligible) == (NONE, NONE, 0, 0):
+                scores.append((None, -1, 0, 0))
+            elif distance <= 2051 and first < width and 1 <= tied <= eligible <= width:
+                scores.append((distance, first, tied, eligible))
+            else:
+                raise RuntimeError("invalid GPU score")
+        yield key, scores
+
+
+def setup(stack, plan, words, name):
+    flags = ("-cl-std=CL1.2 -DWORDS=%du -DBITS=%d" % (words, BITS)).encode()
+    source = Path(__file__).with_name("maskrank.cl").read_bytes()
+    q = maskcl.Queue(stack, name, source, flags)
+    return q, upload(q, stack, bitsets(plan.masks, words))
+
+
+def validate(width, active):
+    if any(mask < 0 or mask.bit_length() > width for mask in active):
+        raise ValueError("invalid receiver filter")
+
+
+def stream_batches(plan, active, name, summary):
+    width, cuts = len(plan.receivers), len(active)
+    words, limit = shape(width, len(plan.masks), cuts)
+    validate(width, active)
+    stream = queries(plan)
+    with ExitStack() as stack:
+        q, masks = setup(stack, plan, words, name)
+        filters = upload(q, stack, bitsets(active, words))
+        while True:
+            rows = list(islice(stream, limit))
+            if not rows:
+                return
+            with ExitStack() as batch:
+                pcs, costs = propagate(q, batch, plan, rows, words, masks)
+                data = scan(q, len(rows), words, masks, pcs, costs, filters, cuts,
+                            width if summary else None)
+            yield rows, data
+
+
+def gpu(plan, active, name):
+    for rows, data in stream_batches(plan, active, name, False):
+        yield from unpack(data, rows, len(active), len(plan.receivers))
+
+
+def totals(plan, active, name):
+    return accumulate(stream_batches(plan, active, name, True), len(active))
+
+
+def save_batches(q, stack, plan, words, masks, limit):
+    stream = queries(plan)
+    batches = []
+    while True:
+        rows = list(islice(stream, limit))
+        if not rows:
+            break
+        pcs, costs = propagate(q, stack, plan, rows, words, masks)
+        batches.append(([(key, pc, None) for key, pc, _ in rows], pcs, costs))
+    if sum(len(keys) for keys, _, _ in batches) != plan.count:
+        raise ValueError("unexpected resident GPU query count")
+    return batches
+
+
+@contextmanager
+def resident(plan, name):
+    """Retain fixed distances across price changes. Stream the individual reports."""
+    width, kinds = len(plan.receivers), len(plan.masks)
+    words, limit = shape(width, kinds, 1)
+    if 4 * (kinds * words + plan.count * (1 + words * BITS)) > RESIDENT:
+        raise ValueError("plan exceeds resident GPU storage, use streaming reprice.py")
+    with ExitStack() as stack:
+        q, masks = setup(stack, plan, words, name)
+        batches = save_batches(q, stack, plan, words, masks, limit)
+
+        def results(active, summary):
+            if q is None:
+                raise RuntimeError("GPU session is closed")
+            cuts = len(active)
+            _, capacity = shape(width, kinds, cuts)
+            validate(width, active)
+            with ExitStack() as edit:
+                filters = upload(q, edit, bitsets(active, words))
+                for keys, pcs, costs in batches:
+                    # The scratch space per row grows with the number of
+                    # filters. Scan a slice of the same saved distances.
+                    for start in range(0, len(keys), capacity):
+                        if q is None:
+                            raise RuntimeError("GPU session is closed")
+                        rows = keys[start:start + capacity]
+                        data = scan(q, len(rows), words, masks, pcs, costs, filters,
+                                    cuts, width if summary else None, start)
+                        yield rows, data
+
+        def details(active):
+            for keys, data in results(active, False):
+                yield from unpack(data, keys, len(active), width)
+
+        def evaluate(active, *, summary=False):
+            if q is None:
+                raise RuntimeError("GPU session is closed")
+            if summary:
+                return accumulate(results(active, True), len(active))
+            return details(active)
+
+        try:
+            yield evaluate
+        finally:
+            q = None

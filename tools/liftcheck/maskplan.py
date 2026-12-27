@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Save compact mask comparisons for repeated price or availability sweeps.
+
+The answers only rank candidates. They do not authorize a proof transfer.
+"""
+import argparse
+from collections import defaultdict
+import csv
+import hashlib
+from pathlib import Path
+import struct
+import sys
+
+if __package__:
+    from . import compatibility, frontier
+else:
+    import compatibility
+    import frontier
+
+
+MAGIC = b"RMSK1"
+HEADER = struct.Struct("<5sIII")
+LABEL = struct.Struct("<Q")
+QUERY = struct.Struct("<QIH")
+CELL = struct.Struct("<HI")
+HASH_SIZE = 32
+INPUTS = ("source", "queries", "destination", "receivers")
+
+
+def label(value):
+    if not 0 <= value < 1 << 64:
+        raise ValueError("mask plan labels must fit in 64 bits")
+    return value
+
+
+def encode(footprint, receivers, queries):
+    """Store each distinct conflict bitset once, including PC eligibility."""
+    if len(footprint) != HASH_SIZE * len(INPUTS):
+        raise ValueError("expected exactly four input digests")
+    body = bytearray()
+    positions = {}
+    seen = set()
+    for key, eligible, conflicts in queries:
+        if key in seen:
+            raise ValueError("duplicate query")
+        seen.add(key)
+        pc = positions.setdefault(eligible, len(positions))
+        cells = sorted(conflicts)
+        body.extend(QUERY.pack(label(key), pc, len(cells)))
+        for c, bits in cells:
+            body.extend(CELL.pack(c, positions.setdefault(bits, len(positions))))
+    header = bytearray(HEADER.pack(MAGIC, len(receivers), len(seen), len(positions)))
+    header.extend(footprint)
+    for key in receivers:
+        header.extend(LABEL.pack(label(key)))
+    size = (len(receivers) + 7) // 8
+    for bits in positions:
+        header.extend(bits.to_bytes(size, "little"))
+    header.extend(body)
+    return header
+
+
+def take(data, position, size):
+    if position + size > len(data):
+        raise ValueError("truncated mask plan")
+    return data[position:position + size]
+
+
+class Plan:
+    def __init__(self, data):
+        data = memoryview(data)
+        tag, width, self.count, kinds = HEADER.unpack_from(data)
+        if tag != MAGIC or not min(width, self.count, kinds):
+            raise ValueError("invalid mask plan header")
+        offset = HEADER.size
+        size = HASH_SIZE * len(INPUTS)
+        self.footprint = take(data, offset, size)
+        offset += size
+        size = width * LABEL.size
+        self.receivers = [k for k, in LABEL.iter_unpack(take(data, offset, size))]
+        if len(set(self.receivers)) != width:
+            raise ValueError("duplicate receiver")
+        offset += size
+        size = (width + 7) // 8
+        table = take(data, offset, size * kinds)
+        self.masks = [int.from_bytes(table[i:i + size], "little")
+                      for i in range(0, len(table), size)]
+        if any(bits.bit_length() > width for bits in self.masks):
+            raise ValueError("mask has stray bits")
+        self.body = data[offset + len(table):]
+
+    def queries(self):
+        position = 0
+        seen = set()
+        for _ in range(self.count):
+            key, pc, n = QUERY.unpack_from(self.body, position)
+            if key in seen or pc >= len(self.masks) or n > 2051:
+                raise ValueError("invalid query")
+            seen.add(key)
+            position += QUERY.size
+            groups = defaultdict(list)
+            prev = -1
+            for c, index in CELL.iter_unpack(take(self.body, position, n * CELL.size)):
+                if not prev < c <= 2050 or index >= len(self.masks):
+                    raise ValueError("invalid conflict")
+                groups[index].append(c)
+                prev = c
+            position += n * CELL.size
+            yield key, self.masks[pc], groups
+        if position != len(self.body):
+            raise ValueError("trailing mask plan bytes")
+
+    def weights(self):
+        """Discard cell identities when only the number of missing cells matters."""
+        for key, pc, groups in self.queries():
+            yield key, pc, {i: len(cells) for i, cells in groups.items()}
+
+    def rank(self, filters):
+        """Apply every fee filter to one sum. Keep all ties in receiver order."""
+        for key, pc, groups in self.queries():
+            counts = ((self.masks[i], len(cells)) for i, cells in groups.items())
+            planes = compatibility.distances(counts)
+            for cutoff, mask in filters.items():
+                eligible = mask & pc
+                distance, ties = compatibility.minimum(planes, eligible)
+                first = ties & -ties
+                missing = sorted(c for i, cells in groups.items()
+                                 if self.masks[i] & first for c in cells)
+                yield key, cutoff, compatibility.Result(eligible, ties, distance, tuple(missing))
+
+
+def shared(rows, masks):
+    """Sum the minimum multiplicity of each conflict mask across a batch."""
+    common = rows[0][2].copy()
+    for _, _, weights in rows[1:]:
+        common = {i: min(n, weights[i]) for i, n in common.items() if i in weights}
+        if not common:
+            break
+    return common, compatibility.distances((masks[i], n) for i, n in common.items())
+
+
+def residual(weights, common):
+    for i, n in weights.items():
+        left = n - common.get(i, 0)
+        if left:
+            yield i, left
+
+
+def prices(data, labels, exclude, cutoffs):
+    """Group equal prices and accumulate the affordable suffix once."""
+    offers = {}
+    groups = set()
+    for row in frontier.records(data, ("label", "fee")):
+        key = frontier.number(row["label"])
+        if key in offers:
+            raise ValueError("duplicate price label")
+        group = row.get("group", "")
+        if group:
+            groups.add(group)
+        offers[key] = (frontier.number(row["fee"]), group)
+    if set(offers) != set(labels):
+        raise ValueError("expected exactly one price for every receiver")
+    if set(exclude) - groups:
+        raise ValueError("unknown excluded group")
+    buckets = defaultdict(int)
+    for i, key in enumerate(labels):
+        fee, group = offers[key]
+        if group not in exclude:
+            buckets[fee] |= 1 << i
+    remaining = sorted(buckets)
+    active = 0
+    filters = dict.fromkeys(cutoffs)
+    for cutoff in sorted(filters, reverse=True):
+        while remaining and remaining[-1] >= cutoff:
+            active |= buckets[remaining.pop()]
+        filters[cutoff] = active
+    return offers, filters
+
+
+def stamps(paths):
+    stats = (p.stat() for p in paths)
+    return [(s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns) for s in stats]
+
+
+def build(args):
+    paths = (args.book, args.queries, args.into or args.book, args.receivers)
+    before = stamps(paths)
+    queries, receivers, source, index = compatibility.prepare(args)
+    inputs = {path: bytes.fromhex(frontier.digest(path)) for path in dict.fromkeys(paths)}
+    if before != stamps(paths):
+        raise ValueError("input changed during indexing")
+    comparisons = index.comparisons(source, queries.values())
+    records = ((k, pc, cells) for k, (pc, cells) in zip(queries, comparisons))
+    raw = encode(b"".join(inputs[p] for p in paths), receivers, records)
+    with args.out.open("xb") as stream:
+        stream.write(raw)
+    print(hashlib.sha256(raw).hexdigest())
+
+
+def load(path, expected):
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("mask plan digest mismatch")
+    return Plan(raw)
+
+
+def count(bits):
+    if hasattr(int, "bit_count"):
+        return bits.bit_count()
+    return bin(bits).count("1")
+
+
+def sweep(args):
+    plan = load(args.plan, args.expect)
+    fees, filters = prices(args.fees.read_bytes(), plan.receivers, set(args.exclude),
+                           args.cutoff)
+    out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
+    out.writerow(("label", "cutoff", "eligible", "first", "fee", "distance", "ties", "cells"))
+    for key, cutoff, result in plan.rank(filters):
+        i = (result.winners & -result.winners).bit_length() - 1
+        first = plan.receivers[i] if i >= 0 else None
+        fee = fees[first][0] if first is not None else None
+        out.writerow((key, cutoff, count(result.eligible), first, fee, result.distance,
+                      count(result.winners), ",".join(map(str, result.cells))))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True)
+    save = commands.add_parser("build", help="index selected byte masks in a new file")
+    save.add_argument("book", type=Path)
+    save.add_argument("queries", type=Path)
+    save.add_argument("receivers", type=Path)
+    save.add_argument("--into", type=Path)
+    save.add_argument("--out", required=True, type=Path)
+    save.set_defaults(action=build)
+    rank = commands.add_parser("sweep", help="rank receivers at one or more minimum fees")
+    rank.add_argument("plan", type=Path)
+    rank.add_argument("fees", type=Path, help="TSV with label, fee and optional group")
+    rank.add_argument("--expect", required=True, help="SHA-256 printed by build")
+    rank.add_argument("--cutoff", type=frontier.number, action="append", required=True)
+    rank.add_argument("--exclude", action="append", default=[], help="omit a receiver group")
+    rank.set_defaults(action=sweep)
+    args = parser.parse_args()
+    try:
+        args.action(args)
+    except (OSError, ValueError, csv.Error, struct.error) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()

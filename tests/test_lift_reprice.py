@@ -1,0 +1,286 @@
+"""Compare repricing against per-cutoff CPU searches and a scalar oracle."""
+import hashlib
+import os
+from pathlib import Path
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from tools.liftcheck import maskgpu, maskplan, reprice
+
+
+def tiny():
+    return maskplan.encode(bytes(128), [53, 19, 32, 17], [
+        (100, 0b1111, [(0, 0b0011), (1, 0b0111)]),
+        (101, 0b0001, []),
+        (102, 0, []),
+    ])
+
+
+FEES = b"label\tfee\tgroup\n32\t4\tB\n19\t5\tA\n17\t2\tB\n53\t8\tA\n"
+HEADER = b"scenario\tgroup\tfee\n"
+CHANGES = HEADER + b"boost\tB\t5\ncheap\tA\t0\nwithout\tA\t-\ncombo\tB\t6\ncombo\tA\t-\n"
+
+
+class Repricing(unittest.TestCase):
+    def test_repeat_pricing(self):
+        self.check_session(None)
+
+    def check_session(self, gpu):
+        plan = maskplan.Plan(tiny())
+        cutoffs = [0, 4, 5, 9]
+        offers, original = maskplan.prices(FEES, plan.receivers, set(), cutoffs)
+        with reprice.prepare(plan, FEES, cutoffs, gpu) as evaluate:
+            with self.assertRaises(ValueError):
+                evaluate(HEADER + b"invalid\tmissing\t1")
+            for data in (CHANGES, HEADER + b"none\tA\t-\nnone\tB\t-", CHANGES):
+                changes = reprice.scenarios(data, offers)
+                masks, indices = reprice.filters(plan.receivers, offers, changes, original)
+                scores = list(reprice.cpu(plan, masks))
+                self.assertEqual(list(evaluate(data)), list(reprice.summarize(scores, indices)))
+                expected = reprice.details(scores, indices, plan.receivers, offers, changes)
+                self.assertEqual(list(evaluate(data, detail=True)), list(expected))
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            evaluate(CHANGES)
+
+    def test_resident_limits(self):
+        plan = maskplan.Plan(tiny())
+        for cutoffs in ([], [-1]):
+            with self.assertRaises(ValueError), reprice.prepare(plan, FEES, cutoffs):
+                self.fail("invalid cutoffs")
+        plan.count = 100000
+        with self.assertRaisesRegex(ValueError, "resident CPU"), reprice.prepare(plan, FEES, [0]):
+            self.fail("excessive CPU plan")
+        with self.assertRaisesRegex(ValueError, "resident GPU"), maskgpu.resident(plan, "unused"):
+            self.fail("excessive GPU plan")
+
+    def test_cached_base_survives_edits(self):
+        plan = maskplan.Plan(tiny())
+        rows = list(reprice.costs(plan))
+        baseline = [15, 3, 3, 0]
+        cache = reprice.base_cache(rows, 4, baseline)
+        self.assertIsNotNone(cache)
+        for masks in ([15, 3, 0, 2, 8], [15, 3, 0, 4], [15, 3, 0, 2, 8]):
+            self.assertEqual(list(reprice.score(rows, masks, baseline, cache)),
+                             list(reprice.cpu(plan, masks)))
+        with self.assertRaisesRegex(ValueError, "base receiver"):
+            list(reprice.score(rows, [15, 1, 0], baseline, cache))
+        self.assertIsNone(reprice.base_cache(rows, 1 << 29, baseline))
+
+    @unittest.skipUnless(os.environ.get("RATNES_MASK_GPU"), "requires an OpenCL GPU")
+    def test_resident_opencl(self):
+        self.check_session(os.environ["RATNES_MASK_GPU"])
+
+    def test_independent_edits_and_ties(self):
+        plan = maskplan.Plan(tiny())
+        offers, original = maskplan.prices(FEES, plan.receivers, set(), [5, 0, 9])
+        changes = reprice.scenarios(CHANGES, offers)
+        masks, pairs = reprice.filters(plan.receivers, offers, changes, original)
+        self.assertLess(len(masks), len(pairs))
+        for (name, cutoff), i in pairs.items():
+            expected = 0
+            for j, label in enumerate(plan.receivers):
+                price, group = offers[label]
+                new = changes[name].get(group, price)
+                if new is not None and new >= cutoff:
+                    expected |= 1 << j
+            self.assertEqual(masks[i], expected)
+        scores = dict(reprice.cpu(plan, masks))
+        self.assertEqual(scores[100][pairs["base", 5]], (2, 0, 2, 2))
+        self.assertEqual(scores[100][pairs["boost", 5]], (0, 3, 1, 4))
+        self.assertEqual(scores[100][pairs["cheap", 5]], (None, -1, 0, 0))
+        self.assertEqual(scores[101][pairs["cheap", 0]], (0, 0, 1, 1))
+        self.assertEqual(scores[101][pairs["without", 0]], (None, -1, 0, 0))
+
+    def test_input_validation(self):
+        offers, _ = maskplan.prices(FEES, [53, 19, 32, 17], set(), [0])
+        self.assertIsNone(reprice.scenarios(HEADER + b"ok\tA\t-", offers)["ok"]["A"])
+        for line in (b"base\tA\t1", b"1\tA\t4", b"ok\tbad\t12", b"ok\tA\t-2", b"ok\tA",
+                     b"ok\tA\t0\nok\tA\t4", b"ok\t\t3", b"ok\tA\t"):
+            with self.assertRaises(ValueError, msg=line):
+                reprice.scenarios(HEADER + line, offers)
+
+    def test_reuse_with_additions_and_removing_all_best_choices(self):
+        rng = random.Random(3234)
+        for width in (1, 8, 65, 180):
+            plan, _, _ = vectors(width)
+            offers = {j: (rng.randrange(5), str(j % 7)) for j in plan.receivers}
+            cutoffs = [3, 8, 0, 1, 2]
+            original = {c: sum(1 << j for j, (p, _) in offers.items() if p >= c)
+                        for c in cutoffs}
+            variants = {"base": {}}
+            for n in range(32):
+                variants[n] = {g: rng.choice([0, 2, 3, 8, None]) for _, g in offers.values()
+                               if rng.randrange(4) == 0}
+            masks, _ = reprice.filters(plan.receivers, offers, variants, original)
+            self.assertEqual(list(reprice.cpu(plan, masks, original.values())),
+                             list(reprice.cpu(plan, masks)))
+
+    def test_shared_counts_across_batches_and_retained_ties(self):
+        # Three winners in the first batch. Dropping the loser changes only
+        # the eligible count, then removing the first winner changes the tie.
+        rows = [(i, 15, [(j, 15) for j in range(i + 1)] + [(40, 8)]) for i in range(32)]
+        rows.extend([(32, 15, []), (33, 3, [(7, 1)]), (34, 0, [(7, 8)])])
+        plan = maskplan.Plan(maskplan.encode(bytes(128), range(4), rows))
+        scores = dict(reprice.cpu(plan, [15, 7, 6, 8], [15]))
+        for i in range(32):
+            self.assertEqual(scores[i], [(i + 1, 0, 3, 4), (i + 1, 0, 3, 3),
+                                         (i + 1, 1, 2, 2), (i + 2, 3, 1, 1)])
+        self.assertEqual(scores[32][0], (0, 0, 4, 4))
+        self.assertEqual(scores[33][0], (0, 1, 1, 2))
+        self.assertEqual(scores[34], [(None, -1, 0, 0)] * 4)
+
+    def test_cli_reports_and_pin(self):
+        with tempfile.TemporaryDirectory() as d:
+            files = [Path(d) / f for f in ("test.mask", "fees.tsv", "changes.tsv")]
+            for path, data in zip(files, (tiny(), FEES, CHANGES)):
+                path.write_bytes(data)
+            args = [sys.executable, "-B", reprice.__file__, *files, "--cutoff", "5",
+                    "--cutoff", "9", "--expect", hashlib.sha256(tiny()).hexdigest()]
+            summary = subprocess.check_output(args, text=True).splitlines()
+            self.assertEqual(len(summary), 11)
+            self.assertEqual(summary[1], "base\t5\t1\t0\t1\t1\t2")
+            self.assertEqual(summary[2], "base\t9\t0\t0\t0\t3\t0")
+            details = subprocess.check_output(args + ["--details"], text=True).splitlines()
+            self.assertEqual(len(details), 31)
+            self.assertIn("base\t5\t100\t2\t53\t8\t2\t2", details)
+            self.assertIn("combo\t5\t100\t2\t17\t6\t0\t1", details)
+            self.assertIn("boost\t9\t100\t0\t\t\t\t0", details)
+            files[0].write_bytes(tiny() + b"x")
+            bad = subprocess.run(args, text=True, capture_output=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn("digest mismatch", bad.stderr)
+            self.assertEqual(bad.stdout, "")
+
+
+def vectors(width):
+    rng = random.Random(8157 + width)
+    all_bits = (1 << width) - 1
+    shared = rng.getrandbits(width)
+    options = [shared, all_bits, rng.getrandbits(width), rng.getrandbits(width)]
+    records = [(1, all_bits, [(i, shared) for i in range(2051)])]
+    for key in range(2, 9):
+        cells = [(i, shared if i < 27 else rng.choice(options)) for i in range(24 * key)]
+        records.append((key, rng.getrandbits(width), cells))
+    masks = [0, 1, 1 << (width - 1), all_bits, rng.getrandbits(width)]
+    plan = maskplan.Plan(maskplan.encode(bytes(128), range(width), records))
+    return plan, masks, records
+
+
+class PackedScores(unittest.TestCase):
+    def test_propagation_matches_scalar(self):
+        for width in (1, 31, 32, 33, 4096, 4097):
+            plan, filters, records = vectors(width)
+            words, _ = maskgpu.shape(width, len(plan.masks), len(filters))
+            self.assertGreaterEqual(words * 32, width)
+            rows = list(maskgpu.queries(plan))
+            offsets, terms, initial = maskgpu.packed(rows, plan.masks, words)
+            offsets = [n for n, in struct.iter_unpack("<I", offsets)]
+            terms = [n for n, in struct.iter_unpack("<I", terms)]
+            planes = [int.from_bytes(initial[i:i + 4 * words], "little")
+                      for i in range(0, len(initial), 4 * words)]
+            scores = dict(reprice.cpu(plan, filters))
+            for r, (key, pc, cells) in enumerate(records):
+                weights = terms[offsets[r]:offsets[r + 1]]
+                for i in {0, width // 2, width - 1}:
+                    value = sum((m >> i & 1) << k for k, m in enumerate(planes))
+                    value += sum((plan.masks[t & 0x0fffffff] >> i & 1) << (t >> 28)
+                                 for t in weights)
+                    self.assertEqual(value, sum(m >> i & 1 for _, m in cells))
+                for i, mask in enumerate(filters):
+                    result = next(row for k, _, row in plan.rank({0: mask}) if k == key)
+                    first = (result.winners & -result.winners).bit_length() - 1
+                    self.assertEqual(scores[key][i], (result.distance, first,
+                                                      maskplan.count(result.winners),
+                                                      maskplan.count(mask & pc)))
+
+    def test_limits_and_empty_terms(self):
+        plan = maskplan.Plan(tiny())
+        row = list(maskgpu.queries(plan))[1]
+        offsets, terms, shared = maskgpu.packed([row], plan.masks, 128)
+        self.assertEqual((offsets, terms), (bytes(8), bytes(4)))
+        self.assertFalse(any(shared))
+        for shape in [(0, 1, 1), (1, 0, 1), (1, 1, 0), (1 << 26, 33, 1)]:
+            with self.assertRaises(ValueError):
+                maskgpu.shape(*shape)
+        for mask in (16, -1):
+            with self.assertRaises(ValueError):
+                list(maskgpu.gpu(plan, [mask], "unused"))
+
+    def test_device_response_format(self):
+        rows = [(3, 0, {})]
+        missing = struct.pack("<4I", 0xffffffff, 0xffffffff, 0, 0)
+        tied = struct.pack("<4I", 2051, 3, 2, 2)
+        self.assertEqual(list(maskgpu.unpack(missing + tied, rows, 2, 8)),
+                         [(3, [(None, -1, 0, 0), (2051, 3, 2, 2)])])
+        for data in (b"", bytes(16), struct.pack("<4I", 2052, 0, 1, 1),
+                     struct.pack("<4I", 2, 8, 1, 1), struct.pack("<4I", 2, 6, 3, 1)):
+            with self.assertRaises(RuntimeError):
+                list(maskgpu.unpack(data, rows, 1, 8))
+
+    def test_summary_reduction(self):
+        def counts(*fields):
+            return maskgpu.COUNTS.pack(*fields)
+        edge = counts(1, 1, 1, 1, 2052, 0, 0, 0)
+        empty = counts(0, 0, 0, 4, 0, 0, 0, 0)
+        parts = [(range(4), edge + empty), (range(4), empty + edge)]
+        self.assertEqual(maskgpu.accumulate(parts, 2), [[1, 1, 1, 5, 2052]] * 2)
+        for invalid in (b"", edge + empty, counts(1, 1, 1, 1, 2053, 0, 0, 0),
+                        counts(1, 1, 1, 1, 2, 0, 0, 0), counts(4, 0, 0, 0, 0, 1, 0, 0),
+                        counts(4, 0, 0, 0, 0, 0, 0, 1), counts(4, 1, 0, 0, 1, 0, 0, 0)):
+            with self.assertRaisesRegex(RuntimeError, "GPU summary"):
+                maskgpu.accumulate([(range(4), invalid)], 1)
+
+    @unittest.skipUnless(os.environ.get("RATNES_MASK_GPU"), "requires an OpenCL GPU")
+    def test_opencl(self):
+        device = os.environ["RATNES_MASK_GPU"]
+        for width in (1, 32, 33, 4096, 4097, 32993):
+            plan, masks, _ = vectors(width)
+            cpu = list(reprice.cpu(plan, masks))
+            self.assertEqual(list(reprice.ranks(plan, masks, device)), cpu)
+            indices = {("check", i): i for i in range(len(masks))}
+            totals = maskgpu.totals(plan, masks, device)
+            self.assertEqual(list(reprice.report(totals, indices)),
+                             list(reprice.summarize(cpu, indices)))
+        plan = maskplan.Plan(maskplan.encode(bytes(128), [1], [(i, 1, []) for i in range(1025)]))
+        self.assertEqual(list(reprice.ranks(plan, [0, 1], device)),
+                         list(reprice.cpu(plan, [0, 1])))
+
+    @unittest.skipUnless(os.environ.get("RATNES_MASK_GPU"), "requires an OpenCL GPU")
+    def test_multibatch_resident(self):
+        records = [(i, 15 if i < 1024 else 1, [(j, 15) for j in range(i % 5)]) for i in range(1025)]
+        plan = maskplan.Plan(maskplan.encode(bytes(128), range(4), records))
+        with maskgpu.resident(plan, os.environ["RATNES_MASK_GPU"]) as run:
+            for masks in ([0, 1, 15], [8], [0, 1, 15]):
+                indices = {("test", i): i for i in range(len(masks))}
+                cpu = list(reprice.cpu(plan, masks))
+                self.assertEqual(list(run(masks)), cpu)
+                self.assertEqual(list(reprice.report(run(masks, summary=True), indices)),
+                                 list(reprice.summarize(cpu, indices)))
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            run([1])
+
+    @unittest.skipUnless(os.environ.get("RATNES_MASK_GPU"), "requires an OpenCL GPU")
+    def test_resident_many_filters(self):
+        # A wide price edit needs smaller scratch batches than the original
+        # propagation. Make offsets observable in both the PC and cost masks.
+        records = [(i, 1023 ^ (1 << (i % 10)), [(0, i), (1, 1023 - i)])
+                   for i in range(130)]
+        plan = maskplan.Plan(maskplan.encode(bytes(128), range(10), records))
+        active = list(range(701))
+        with mock.patch.object(maskgpu, "LIMIT", 1 << 20):
+            saved = maskgpu.shape(10, len(plan.masks), 1)[1]
+            scan = maskgpu.shape(10, len(plan.masks), len(active))[1]
+            self.assertLess(scan, saved)
+            self.assertLess(saved, plan.count)
+            cpu = list(reprice.cpu(plan, active))
+            indices = {("test", i): i for i in active}
+            with maskgpu.resident(plan, os.environ["RATNES_MASK_GPU"]) as run:
+                self.assertEqual(list(run(active)), cpu)
+                self.assertEqual(list(reprice.report(run(active, summary=True), indices)),
+                                 list(reprice.summarize(cpu, indices)))
+                self.assertEqual(list(run([3])), list(reprice.cpu(plan, [3])))

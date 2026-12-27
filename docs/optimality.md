@@ -284,6 +284,846 @@ small relational domains that would discharge them, tested on synthetic images o
   of its physics. Addresses of the game's variables appear only where a statement or a
   measurement needs them.
 
+### Distributed continuation search
+
+A search can divide an opening into **starts**, the distinct entry states for the next
+section. A **visit** is one arrival from the primary book, identified by its root and row.
+Several visits can share a start. Each must admit the same destination slot, and the
+cheapest arrival must pay enough. A worker can generate a joint book for a small group
+of starts independently. The proof still requires assembling all visits and running the
+unchanged checker on the complete certificate.
+
+Use `python3 tools/liftcheck/batch.py` on Python 3.9 or later with the standard library.
+This tool schedules work. It needs an existing extraction, a coverage search, and a local
+writer for the continuation format. It has no game data or network client. Keep the
+catalogue, assignments, results and logs in private storage. The scheduler never copies
+the primary book or game image into the queue.
+
+* `--source` is a TSV with columns `root`, `row`, `seed`, `charge`. The source has one row
+  per visit. Start numbers are zero-based indices into the `--seeds` BSD1 catalogue
+  (248-byte base rows). All starts must appear.
+* `--coverage` has the same visits and charges plus `choices`, a comma-separated list
+  like `old=7,other=21` of compatible book names and slots, or an empty field. Only
+  choices shared by every visit of a start can be reused. Give each reusable book a
+  `--credit NAME=UNITS`, including its terminal fee. The first adequate credit wins.
+  These are proposals to check later against the actual books.
+* To replan for a higher target, use `--previous FILE` in place of `--coverage`.
+  This takes a complete TSV assignment with exactly the fields `seed`, `root`,
+  `row`, `price`, `stage`, `slot`, `fee`, `payment`. The stage names the book.
+  Each visit must occur once, with the original seed and a price equal to its source
+  charge. Payment must equal price plus the book's fixed nonnegative fee.
+* Each `--offer BOOK TSV` adds a new book's direct transfers for some or all visits.
+  It takes exactly `root`, `row`, `seed`, `price`, `slot`, `paid`. The fee is
+  `paid - price` and must be the same for the whole book. Offers can accompany
+  either input above or stand alone. Only a common slot for **every** visit earns
+  credit. The order is explicit credits first, previous books in order of first
+  appearance, then offers in command order. The plan records the input digests
+  and the queue includes the combined coverage table.
+  Keep conditional transfers separate until their conditions have been enforced
+  by the primary book. Neither a projected row nor an unchecked `collect` handoff
+  establishes a direct transfer.
+* For this price convention the strict cutoff is
+  `(target - prefix) * scale + 1`. For every remaining start the planner takes the
+  least depth d from 1 through the configured maximum that satisfies
+  `min(charge) + (d + 1) * scale >= cutoff`. The last interval is counted once.
+  Set `--max-depth` to the limit your writer supports (default 7). A larger required
+  depth is an error. Optional `--groups` is a TSV with
+  `seed` and `group` giving one numeric group for each remaining start. Within a group the
+  planner sorts by decreasing depth and then start number and splits at `--size`.
+  Use `--uniform-depth` to give every start in a job the same depth. For example,
+  `--max-depth 12 --uniform-depth` keeps ten-step and eleven-step starts in separate
+  jobs even if they share a group. A maximum above 9 requires this option.
+* Both `plan` and `pool` take repeatable `--sum-limit LEFT RIGHT LIMIT` options.
+  Use this when the writer adds two bytes, such as a base offset and an index.
+  For example, two starts can have maxima (12, 2) and (4, 10). Joining them
+  allows (12, 10), so `--sum-limit 0x20 0x21 15` keeps them apart. Addresses
+  are distinct RAM cells in 0..2047, and the sum is an integer in 0..510.
+  Decimal and hexadecimal with a `0x` prefix both work.
+
+  The planner reads the largest allowed value in each start's local mask and
+  uses 255 for a missing mask. It applies these rules in order within each
+  pending group and depth restriction, before splitting by size. For one rule
+  a start with maxima `a,b` can share any cutoff in `[a, LIMIT - b]`.
+  Taking the earliest ending interval's upper endpoint repeatedly gives the
+  minimum number of groups for feasible starts under that rule alone. A start
+  already above the limit can only share a job with identical maxima for that
+  rule. The planner retains every start. Pooling and widening happen first, so
+  these limits cannot undo combinations already introduced by a merge.
+  The campaign digest covers the ordered rules. They guide scheduling only.
+  They imply no bound on later states, and the checker still checks every transfer.
+
+For example, create a plan on the coordinator and pass its printed campaign digest
+to the workers through a trusted channel. These values are illustrative.
+
+```sh
+batch=tools/liftcheck/batch.py
+python3 "$batch" plan "$QUEUE" --primary "$PRIMARY" --image "$IMAGE" \
+  --source arrivals.tsv --coverage menu.tsv --seeds starts.seed \
+  --prefix 2 --scale 10 --target 6 --credit old=21 --size 16
+
+python3 "$batch" work "$QUEUE" --expect "$ID" --image "$IMAGE" \
+  --writer "$ADAPTER" --config "$CONFIG" --timeout 900 --limit 2
+python3 "$batch" status "$QUEUE" --expect "$ID" --json
+python3 "$batch" collect "$QUEUE" handoff.tsv --expect "$ID"
+```
+
+For a second campaign on the same starts, use a fresh queue. For example, with
+an audited assignment and two further books, the planner can identify the starts
+that still need a longer continuation.
+
+```sh
+python3 "$batch" plan "$NEXT" --primary "$PRIMARY" --image "$IMAGE" \
+  --source arrivals.tsv --seeds starts.seed --previous assignment.tsv \
+  --offer east east.tsv --offer west west.tsv \
+  --prefix 2 --scale 10 --target 7 --size 16
+```
+
+On a shared filesystem each invocation takes one fresh job by default. `--limit N`
+runs at most N sequentially. An atomic directory creation claims each job. A worker
+publishes a finished directory in one rename. A failure stops that invocation, saves
+the log in `failures/` and leaves the job available for an explicit retry with
+`--job N` (zero-based). This keeps a failing job from blocking other starts. After a
+machine loss, confirm the old process has stopped before removing its empty
+`running/N` claim. Running jobs never count toward coverage.
+
+For a long trial add `--history DIR` to `work`. Choose a private directory outside
+the queue. Every attempt gets its own directory, so retries keep the earlier writer
+logs and progress files. The worker writes `attempt.json` last. It contains the
+campaign and job, writer and configuration digests, timeout in seconds, elapsed
+nanoseconds through candidate checks, exit code when available, outcome and log
+digests. A locally validated candidate includes its receipt digest. If a writer
+times out, the last progress entry can help size the next run. History never
+contributes coverage and stays local during export and merge.
+
+On Linux and macOS, completed runs report the individual child's peak resident
+memory in KiB as `maxrss_kib`. This is useful for estimating job sizes. Allow
+extra room for the worker, concurrent jobs and changes to the search.
+
+On Linux, `work --reserve-mib 3072` checks `MemAvailable` in `/proc/meminfo` before
+launch and about once a second during the writer run. If less than 3 GiB remains,
+the worker stops the process group, releases the claim and exits with code 2. A
+fresh job stays pending so another machine can take it. An explicit retry retains
+any previous failure. With `--history`, the attempt records the threshold, the
+lowest observed availability in KiB and a `memory` outcome if the guard fired.
+This measures host pressure. Keep a separate hard limit on the writer for bursts
+between samples or a smaller memory allowance inside a container.
+
+The locally chosen executable receives `CONFIG IMAGE OUTPUT` as three absolute paths
+in a fresh working directory. It may read `sample.ids`, `sample.seed`, `depths` and
+`span`. The environment variables `BWSEED` and `BWPROGRESS` name the local seed and
+progress files. `RS6_DEPTH` and `span` give the maximum depth of the job. For jobs
+through depth 9, `RS6_ORDER` and `depths` contain one depth digit per start. For
+longer jobs the writer must support a single shared decimal `RS6_DEPTH`. In those
+jobs `depths` has one decimal number per line and `RS6_ORDER` is unset to prevent
+reading a depth of 12 as two separate starts. The adapter must use the given order, fail on incomplete generation,
+and write its joint book beginning with `RLTJ` to OUTPUT only on success. Set bounds
+on the writer's memory and threads on that host. The scheduler times out the whole
+process group. It rechecks the local image, writer and config after a successful
+run and records the writer and config digests, the exact assignment and
+the hashes of the book and log. An adapter that calls another program should check
+and record that program's identity too.
+
+Some writers also emit a second joint book with individual frame contracts.
+If assembly uses those contracts, add `--with-frames` to `plan` or `pool`.
+The adapter must then write both `candidate.rltj` and `candidate-frames.rltj`
+in its working directory. Each must start with `RLTJ` and contain a payload.
+The job receipt binds both files. Export and merge transfer both, and
+`collect` adds a `frames_sha256` column that stays empty for reused slots.
+Two results with the same main book and different frame books conflict.
+Without this flag the worker retains only the main book and its usual
+metadata. Existing queues keep their original digests. The format check
+does not establish that the frame contracts are valid or connect to the
+same entries. Verify those properties during assembly and checker replay.
+
+For disconnected workers, export a fresh queue, transfer it privately and assign
+distinct job numbers. A second export can return just the completed jobs by repeating
+`--job`. Transfer that directory back to the coordinator and merge it.
+
+```sh
+python3 "$batch" export "$QUEUE" outbound --expect "$ID"
+python3 "$batch" work outbound --expect "$ID" --job 0 --writer "$ADAPTER" \
+  --config "$CONFIG" --image "$IMAGE"
+python3 "$batch" export outbound inbound --expect "$ID" --job 0
+python3 "$batch" merge "$QUEUE" inbound --expect "$ID" --source-expect "$ID"
+```
+
+For more than a few jobs, use a fixed schedule across the independent
+queues. The following example assigns four jobs to two workers. The first
+worker is twice as fast and can fit a 16 GiB job. The second can fit 3 GiB.
+The units of work are estimated milliseconds on a reference machine.
+
+```sh
+printf '2 16384\n1 3072\n' > workers.tsv
+printf '0 32000 7400\n1 12000 2200\n2 13000 2700\n3 6000 700\n' > costs.tsv
+python3 "$batch" schedule "$QUEUE" --expect "$ID" --shards 2 \
+  --weights costs.tsv --workers workers.tsv
+```
+
+The output lists zero-based jobs in execution order for each worker. Send
+the printed `schedule` digest, both data files and the campaign digest
+to each worker. On worker 1 use the command below. Worker 2 changes
+`--shard 1 2` to `--shard 2 2`. Each runs at most four fresh jobs in series.
+Use the same export and merge procedure for results.
+
+```sh
+python3 "$batch" work outbound --expect "$ID" --shard 1 2 --limit 4 \
+  --weights costs.tsv --workers workers.tsv --expect-schedule "$SCHEDULE" \
+  --writer "$ADAPTER" --config "$CONFIG" --image "$IMAGE"
+```
+
+The schedule covers the full campaign, including completed jobs. Progress
+on one host never moves a job to a different worker. Each worker skips
+completed, busy and failed jobs as usual. Explicit `--job` retries are
+separate. The schedule digest pins the campaign and the ordered assignments.
+The worker checks it before claiming work. Recompute it after splitting a
+queue. Keep using the host's runtime memory guard and hard process limits.
+
+Without either file, assignments are round-robin. With `--weights` alone
+give one job number and work estimate per line. With both files add the
+estimated peak MiB as a third field. Give one relative speed and maximum
+job size in MiB per line in `--workers`, in shard order. Separate fields
+by whitespace. All estimates, budgets and speeds are positive integers.
+The scheduler places jobs that fit the fewest workers first. Within that
+group it takes the most expensive job first and chooses the eligible
+worker with the earliest predicted finish time. If no worker fits a
+job, planning stops before launching anything.
+
+If a job times out or needs more memory than a worker has, split it in a
+**new queue**. For example, the first command divides oversized failed jobs
+into pieces of at most eight starts. The second shows how to select a
+specific pending or failed job instead.
+
+```sh
+python3 "$batch" split "$QUEUE" smaller --expect "$ID" --failed --size 8
+python3 "$batch" split "$QUEUE" retry --expect "$ID" --job 3 --size 4
+```
+
+Use `--pending` to split all oversized, unclaimed pending jobs, including
+ones released by a memory guard. Repeat `--job` to select multiple job
+numbers. Each listed job must be larger than the requested size and
+neither running nor complete. The new campaign keeps the original visits,
+charges, reuse decisions, depths and ordering within each job. It rechecks
+and copies finished candidates with new receipts, including frame books
+when required. It needs disk space for those copies. Only the selected
+jobs change size. Unfinished jobs have no claims or failure history in
+the new queue. The original queue and its workers remain independent.
+Use the **new digest and job numbers** for workers on the new queue.
+If a worker finishes in the original queue after the split, `merge` can
+still bring over a result for an unchanged assignment.
+
+A new grouping can import identical ordered assignments from an older plan if all
+other inputs, prices and credits match. Supply each plan's own digest. Conflicting
+books for the same assignment are errors. Both `status` and `collect` verify receipts
+and return 1 while jobs are missing. Malformed data or a worker error returns 2.
+`collect` only creates a new file for a complete plan. It lists the proposed book
+and slot for every original visit. **No queue status is a proof.** Before making a
+claim, reconstruct the transfers from the primary, check state containment and
+priced paths including shared terminals, and verify the assembled packet with
+`liftcheck` and the intended expectation flags.
+
+### Sharing continuations across primary books
+
+If two primary books reach the same start, a single writer job can try to
+serve both. Use `pool` with a separate selection of visits for each book.
+Each `--input` gives a distinct name, primary file, BSD1 catalogue, visit
+TSV and number of frames still needed after that book's prefix. All inputs
+must use the same image, scale and writer conventions.
+
+```sh
+python3 "$batch" pool "$QUEUE" --image "$IMAGE" --scale 10 --size 16 \
+  --input first first.rltj first.seed first.tsv 4 \
+  --input second second.rltj second.seed second.tsv 6
+```
+
+Use the usual `root`, `row`, `seed`, `charge` columns. Only the listed visits
+are scheduled. Other starts in either catalogue are ignored. The plan records
+hashes of both primaries, both complete catalogues and the selected visit files.
+Root and row numbers may coincide across inputs. Within one input the pair
+must identify exactly one visit.
+
+The planner requires the same initial BSD1 tables. It compares the complete
+row header, local byte masks and ordered pair descriptions, including the
+contents of each relation. Two different relation numbers may name the same
+table. Equal numbers alone do not establish a match.
+
+Use `--merge-cell 7 --merge-cell 8` to combine starts without introducing
+extra combinations of values. In the first pass, starts that differ only in
+the mask for RAM byte 7 get one row with the union of those masks. The second
+pass does the same for byte 8, requiring the new masks on byte 7 to agree.
+For example, three starts with values (0,0), (1,0) and (0,1) reduce to two
+rows. Neither includes (1,1). Pair constraints and price terms stay in the
+comparison. Specify each byte once, in decimal or hex. Order can affect
+the number of rows. Try the most repetitive byte first and inspect
+`settings.pool.counts` in `plan.json` for the size after each pass.
+With this option the planner reads each catalogue in seed order, hashes
+even the unused rows, and keeps the relation table and the distinct groups
+in memory. The handoff still identifies every original visit and charge.
+
+To try a broader start, supply `--widen CELL` once per RAM address, in decimal
+or with a `0x` prefix. This option is mutually exclusive with `--merge-cell`.
+The planner unions the selected local masks only when
+everything else agrees. An absent local mask leaves the byte unrestricted by
+that row. This can introduce additional combinations of values. If the writer
+cannot close the broader start, keep those inputs separate. `--min-depth`
+requests a longer search on every pooled start. The configured maximum still
+applies.
+
+The queue uses the longest remaining duration as its target. In the example
+the first book's charges increase by 20 units for scheduling, preserving their
+margin against the longer target. A single continuation must cover the worst
+visit. Use the standard `work`, `export`, `merge`, `status` and `collect`
+commands with the printed campaign digest. The handoff restores the original
+root, row, seed and charge, adding `origin` and `pool_seed` to identify the
+source and the shared start. Check every original arrival against the resulting
+receiver and its price. A pooled job cannot establish coverage of unlisted
+visits or replace a checker replay.
+
+### Finding shortfalls after splitting an arrival
+
+Once the primary partitions some visits, a single price for each original start
+can hide which branches need work. Use `margins` on the expanded assignment.
+It reads three private tables and writes no queue.
+
+```sh
+python3 tools/liftcheck/batch.py margins --source arrivals.tsv --layout layout.tsv \
+  --routes routes.tsv --target 8 --prefix 2 --scale 10 --pending work.tsv --json
+```
+
+* Use the same `--source` as for `plan`. Give the expected partition separately in
+  `--layout`, with columns `seed`, `arm`, `dest`. List all arms of each start,
+  numbered from zero. An unsplit start has only arm zero. Derive this layout
+  from the original splitting plan so a lost branch is detectable.
+* `--routes` has one row for every arm at every original visit. Its columns are
+  `root`, `original_row`, `seed`, `arm`, `new_index`, `dest`, `stage`, `slot`,
+  `price`, `fee`, `total`. The new row numbers (`new_index`) run from zero
+  within each root. Every visit to a destination must name the same book
+  (`stage`) and slot. Each book has a fixed fee including the terminal payment.
+  The price before paying the fee must equal the original charge for a direct
+  transfer and be at least that charge for a split transfer. The total must be
+  the sum of the price and fee.
+
+The report gives margins against the same strict cutoff as `plan`. In the example,
+the cutoff is 61 units and a total of 60 falls short by one. If several destinations
+use the same slot, `--pending` lists it once with the largest deficit, a visit at
+that deficit, and the number of additional whole intervals needed if the entry
+price stays fixed. It requires a new file. JSON includes the input digests and
+separate counts for visits, starts, destinations and book slots.
+
+To estimate what a longer restart could buy, repeat `--project-credit ROOT UNITS`
+once per affected root. A credit applies once per visit. For example,
+`--project-credit 1 10` adds 10 units to the projected margins of root 1.
+The tool still validates the original payments and keeps the original report.
+JSON puts the estimates under `projection`. The usual `--pending` file always
+uses the original margins. Choose `--projected-pending FILE` instead for a work
+list based on the estimate. It records the assumed credit for the worst visit
+to each slot. A candidate restart must still be linked and checked.
+
+A successful report means the tables agree arithmetically. Check that the
+actual partitions cover the original states, that every destination accepts
+its arrivals, and that the checker validates the prices. Keep these conditional
+assignments separate from the direct transfers used by `plan`.
+
+### Finding which continuations a change reaches
+
+Use [`impact.py`](../tools/liftcheck/impact.py) to compare routes before
+and after a proposed edit. Supply the compact joint books serving the
+affected gates, including the original and proposed destinations.
+
+```sh
+python3 tools/liftcheck/impact.py --edits edits.tsv --save-index graph.json \
+  --output endpoints.tsv packet/first.rltj packet/second.rltj
+```
+
+In `edits.tsv`, use the four tab-separated columns `source`, `exit`, `old`
+and `new`, with decimal integers. Each gate row has the label
+`2147483648 + 65536 * gate + row`. Give the source label, the exit number
+starting at zero, and the old and proposed gate labels. The tool checks the
+old destination at that exact exit. To track a route that stays in place,
+repeat its old label in `new`. List an exit only once. Each change applies
+on every visit, including a return to the same row.
+
+For further queries, set `INDEX_SHA256` to the first report's
+`index_sha256`. A saved index describes the books at the time of the scan.
+Loading it verifies the index digest and skips the books. Rebuild it when
+their bonds change. Keep the index, input tables and reports private.
+
+```sh
+python3 tools/liftcheck/impact.py --index graph.json --expect "$INDEX_SHA256" \
+  --edits edits.tsv --cuts stops.tsv --output frontier.tsv
+```
+
+For a distributed scan, assign disjoint sets of books to workers. Each
+worker can run `--save-index` without an edit list. Collect the index
+files and each worker's `index_sha256` through a trusted channel. Merge
+them with one `--shard` per index. You can scan changed books locally in
+the same command.
+
+```sh
+python3 tools/liftcheck/impact.py --save-index left.json packet/first.rltj
+python3 tools/liftcheck/impact.py --save-index right.json packet/second.rltj
+python3 tools/liftcheck/impact.py --shard left.json "$LEFT_SHA256" \
+  --shard right.json "$RIGHT_SHA256" --save-index merged.json \
+  --edits edits.tsv --output updated.tsv packet/third.rltj
+```
+
+Leave out the previous index for a replaced book. If its shard also contains
+unchanged books, rebuild that shard. The merge rejects overlapping gate
+rows. It retains source paths as recorded by the workers, so the index
+digest depends on paths and input order. Compare the reported book hashes
+with the intended packet before using the results to schedule work.
+
+An optional `stops.tsv` contains one column named `label`. A walk stops at
+the first listed gate row on each path. Otherwise it follows all links,
+including unpaid returns, and reports every row with an exit to a member.
+A row with both kinds of exit is reported and its gate links are followed.
+Repeated exits count separately in `member_exits`.
+
+In the output, `before` and `after` are hexadecimal bit sets. Bit zero
+represents the first data row of `edits.tsv`, bit one the second, and so
+on. Each bit records which selected exits can lead to that endpoint. Only
+newly arrived bits need to travel farther, so cycles reach a fixed point.
+`origins_without_endpoint` counts selected exits with no path to a cut or
+member. A path in this graph may be infeasible on the machine. The tool
+does not check masks, prices, coverage of all possible starts or proof
+listings. Use it to assign work and replay the assembled proof separately.
+
+### Comparing sets of proposed continuations
+
+Use [`offers.py`](../tools/liftcheck/offers.py) with a saved routing index
+to find which combinations of work could cover the selected exits. Use
+the same edits as above. The search follows the proposed destinations,
+including any later redirects on a return.
+
+```sh
+python3 tools/liftcheck/offers.py --index graph.json --expect "$INDEX_SHA256" \
+  --edits edits.tsv --needs needs.tsv --offers offers.tsv --plans
+```
+
+Both input tables are tab-separated, with a header.
+
+* In `needs.tsv` give `source`, `exit`, `need` once for every edit. Use
+  zero if the selected exit already has sufficient credit.
+* In `offers.tsv` give `label`, `group`, `gain` once per candidate gate
+  row and work group. Use a positive gain in the same units as the need.
+  Group names begin with a letter and may also contain digits, underscores,
+  dots and hyphens. A group can offer replacements at several rows.
+
+Each path to a member needs one replacement with enough gain. A replacement
+ends that path, so the calculation never adds gains at successive rows.
+It assumes the same deficit throughout the old path and allows a visit to
+skip an offer. Check these assumptions if an edge has slack or several
+visits must share a fixed destination.
+
+In the JSON report, pick at least one group from **each** list in
+`requirements`. For instance, `[["early","left"],["early","right"]]`
+allows either `early` alone or both `left` and `right`. An empty outer
+list means no work is required. An empty inner list means a path has no
+adequate offer. `profiles` groups exits with identical requirements and
+`blocked` counts exits with an uncovered path. For positive needs, the
+tool rejects a reachable row with no route to a member.
+
+The calculation propagates alternatives backwards, discarding a list
+when a subset already imposes a stronger requirement. This handles returns
+without enumerating paths. The optional `--plans` lists every selection
+with no redundant group. Omit it if there are many independent choices.
+Both the requirements and the minimal selections can grow exponentially.
+These projections guide scheduling. Each chosen replacement still needs
+its incoming masks, prices, proof body and final assembly checked.
+
+### Looking for an existing continuation
+
+Before generating a new suffix, try the receiver entries already on disk.
+[`compatibility.py`](../tools/liftcheck/compatibility.py) compares the program
+counter and the allowed values of each RAM byte and the A, X and Y registers.
+It reads declarations from compact, single-sided RLTJ books (versions 5–7).
+Supply a tab-separated file for the queries and another for the receivers.
+Both have headers `label` and `contract`. Use unique nonnegative decimal
+labels and zero-based contract numbers. A query can also have an `exit`
+column. A blank or absent exit selects the contract entry. Exit numbers
+start at zero. Receivers must be entries.
+
+```sh
+python3 tools/liftcheck/compatibility.py source.rltj queries.tsv receivers.tsv \
+    --into suffix.rltj --nearest --list > candidates.tsv
+```
+
+Omit `--into` to search the same book. Each output row gives the query label,
+the number of receivers with a compatible PC, the number of matches and the
+first matching label in receiver file order. A match requires every projected
+source value to fit the receiver, including its file-wide RAM sets. The tool
+groups receivers by byte mask and intersects bitsets of receiver positions.
+`--list` includes every match in the last column.
+
+For a query with no match, `--nearest` finds the eligible receiver with the
+fewest failing byte positions. Ties use file order. `first` then names this
+near miss, `distance` gives the count and `cells` lists its decimal positions
+(2048–2050 denote A, X and Y). When no PC fits, these fields stay blank.
+A near miss always has zero matches.
+
+Use this report to choose what to try or where to refine a split. Even a
+zero distance leaves checks for other machine state, joint constraints,
+timing, prices and coverage. Replay the assembled proof with `liftcheck`.
+
+### Repeating a receiver search at several prices
+
+When the entries are unchanged, [`maskplan.py`](../tools/liftcheck/maskplan.py)
+can save the PC and byte comparisons from the same selections. Build the
+plan once and record its SHA-256. Choose a new output filename. Labels
+must fit in unsigned 64 bits.
+
+```sh
+pin=$(python3 tools/liftcheck/maskplan.py build source.rltj queries.tsv receivers.tsv \
+    --into suffix.rltj --out trial.mask)
+python3 tools/liftcheck/maskplan.py sweep trial.mask fees.tsv --expect "$pin" \
+    --cutoff 640 --cutoff 1280 > nearest.tsv
+```
+
+`fees.tsv` has columns `label`, `fee` and optionally `group`. Supply every
+receiver label once and a nonnegative integer fee in the same units as
+the cutoffs. The sweep retains receivers at or above each cutoff. Repeat
+`--exclude NAME` to omit groups, for example when the search would link
+back to its own source. Fees are supplied by the caller.
+
+Each row reports one query and cutoff. `eligible` counts receivers that
+pass the PC, group and fee filters. `first` and `fee` identify the first
+receiver at the minimum distance in the original receiver order. `ties`
+counts all receivers at that distance. `cells` lists the first one's
+failing positions. With no eligible receiver, the distance stays blank.
+
+The plan stores one bit per receiver for each distinct conflict pattern.
+The sweep counts the failing positions once per query and reuses the
+counts across cutoffs. It runs without the original books. Rebuild if
+either book, either selection or its order changes. The digest identifies
+the saved plan and cannot detect subsequent edits to the source files.
+Keep plans with the private search inputs. Check every selected link and
+the full claim with the ordinary checker.
+
+### Comparing changes to receiver groups
+
+Use [`reprice.py`](../tools/liftcheck/reprice.py) when several proposed
+changes affect the same receivers. For example, before rebuilding a group,
+exclude it to see how many queries still have an exact byte match elsewhere.
+Use the plan and digest above and give the receivers in `fees.tsv` group names.
+
+```sh
+printf 'scenario\tgroup\tfee\nwithout\tnorth\t-\nlonger\tsouth\t1920\n' > changes.tsv
+python3 tools/liftcheck/reprice.py trial.mask fees.tsv changes.tsv \
+    --expect "$pin" --cutoff 640 --cutoff 1280
+```
+
+This example assumes groups named `north` and `south`. The first output
+scenario, `base`, uses the original fees. Each named scenario starts again
+from those fees. Use one row per changed group within the scenario. An
+integer replaces every fee in the group, including zero as a valid fee.
+The value `-` makes the whole group unavailable even at cutoff zero.
+
+For each scenario and cutoff, the columns `exact`, `one_cell`, `multiple` and
+`unavailable` count queries whose nearest receiver has zero, one or several
+missing byte positions, or which have no eligible receiver. `missing_cells`
+sums the minimum distances over queries with an eligible receiver. Read it
+alongside `unavailable`. Add `--details` for a row per query and cutoff,
+including the selected receiver and its revised fee. Ties keep the original
+receiver order. Even an exact byte match needs separate checks of joint
+constraints, charges and the full transfer.
+
+Run related scenarios together. The tool combines equal receiver sets and
+sums the conflicts shared by a batch of queries once. On CPU, when an
+edit only removes receivers, any surviving winner keeps the same distance.
+If every winner survives, the tool also reuses the first choice and tie count.
+The eligible count always reflects the edit. On little-endian Linux,
+`--gpu "RTX 5090"` selects a single OpenCL GPU by a case-insensitive
+substring of its name. This optional path requires an installed OpenCL
+loader and a driver supporting OpenCL 1.2. Each work item compares 32
+receivers at once, using integer bitsets for all 2,051 possible positions.
+The GPU processes bounded batches of queries. It reports an error if a
+table exceeds the per-buffer budget or the device fails. Omit `--gpu` to
+run on CPU. GPU initialization can dominate small evaluations.
+
+#### Trying changes in a running search
+
+When each trial depends on the previous report, keep the distances in
+memory between calls. Start Python in the repository root and pass the
+plan digest from the original build as `pin`.
+
+```python
+from pathlib import Path
+from tools.liftcheck import maskplan, reprice
+
+def compare(pin, device=None):
+    plan = maskplan.load(Path("trial.mask"), pin)
+    fees = Path("fees.tsv").read_bytes()
+    with reprice.prepare(plan, fees, [1280, 1920], gpu=device) as evaluate:
+        for group in ("north", "south"):
+            edit = f"scenario\tgroup\tfee\nremove\t{group}\t-\n".encode()
+            print(group, list(evaluate(edit)))
+```
+
+Use `compare(pin, "RTX 5090")` for OpenCL. The CPU form is `compare(pin)`.
+Each call includes the base case and applies changes to the original fees.
+Pass `detail=True` to `evaluate` for the per-query report. Use the session
+from one thread and leave the plan unchanged. Leaving the `with` block
+releases its resources. A GPU session keeps multiple batches of up to 1,024
+queries each, with a 512 MiB budget for saved masks, program counters and
+distances. Each device buffer is limited to 64 MiB. Summary reports add
+the counts on the device and transfer only the totals per batch. Request
+details when you need individual winners. The CPU session budgets 96 MiB
+for saved distances and up to 64 MiB for reusing the base winners.
+For plans that exceed the session budget, use the streaming command above.
+Changes to source or receiver states require a new plan and a fresh check
+of proposed links.
+
+### Checking a few gate books before replaying the whole proof
+
+Use `tools/liftcheck/screen.py` to isolate a failure or divide a first pass
+between machines. For each gate table, `liftcheck` checks the books in command
+order, then asks whether all gate rows are served. A worker can therefore
+catch a bad contract or transfer without reading every other book in that table.
+**A screen cannot establish a bound.** Run the original complete command and
+its negative controls before relying on any proposed repair.
+
+Put the private input files in one directory with simple filenames. Include
+`cases.json`, a list of named argument lists. The arguments follow the local
+image path in a `liftcheck` command. For example, a small synthetic case can
+use the following format.
+
+```json
+[
+  {
+    "name": "chain",
+    "args": [
+      "prefix", "--blocks", "pages", "--jobs", "1",
+      "--via", "0000&FF=01,0001&FF=00", "--via-delay", "2",
+      "--segment", "table", "--remaining", "3", "--gates", "0", "gates",
+      "--gate-joint", "a", "--gate-joint", "b", "--gate-joint", "c",
+      "--expect-before", "5", "--expect-clock", "from-start",
+      "--expect-flags", "3", "--expect-goals", "0001&FF=01", "--expect-shifts", "any"
+    ]
+  }
+]
+```
+
+Use a single segment, one job and at least two distinct books in the gate
+table you want to split. The default is table zero.
+If the segment uses auxiliary tables, put `--also TABLE` with its optional
+`--also-joint FILE` before the handoffs (`--hand T COUNT U ROW`). Declare
+both tables before a handoff. Put all handoffs before the first `--gates`
+and each table's books together immediately after its `--gates T FILE`.
+Keep `--threads` out of the case.
+
+For a small first gate followed by a large group at `--gates 1 later`,
+pass `--gate-table 1` to the scheduler, each worker and the collector.
+Every worker keeps the small gate and all its books, all auxiliary tables
+and the original handoffs in place. Only books from table 1 are distributed.
+Use distinct gate filenames so a missing row in the first gate cannot
+be mistaken for the expected missing row in `later`. Each worker repeats
+the earlier checks, so grouping several books per invocation can save time.
+
+Put the lowercase SHA-256 of each input and
+`cases.json` in `SHA256SUMS`, one digest and filename per line. Supply the
+digest of that manifest separately from a trusted source. The image and the
+checker stay local. The worker only needs the manifest, case file, shared
+inputs and its own books. To see the exact files to send, run the first
+command on the source machine. Run the second on the worker.
+
+```sh
+python3 tools/liftcheck/screen.py packet --expect "$PIN" --case chain --shard 1 2 --files
+python3 tools/liftcheck/screen.py packet --expect "$PIN" --case chain --shard 1 2 \
+  --checker build/liftcheck --image game.nes --threads 2 > first.jsonl
+```
+
+For an existing packet with its own manifest, `--manifest PACKET.sha256`
+selects that file. A separate `--case-file PATH SHA256` supplies a pinned
+case list without changing any packet bytes. In this mode `--files` lists
+only files inside the packet. Distribute the external case list and its
+trusted digest separately. Each result records both digests.
+
+Shards are one-based and take books round-robin. Use `--book NAME` repeatedly
+to select books in a specific order before sharding. When runtimes differ,
+pass the same `--weights costs.tsv` to every worker. Use one filename and
+positive integer per line, separated by whitespace. Give each selected
+book one weight, such as its elapsed milliseconds from an earlier run.
+The scheduler assigns the heaviest book first to the shard with the least
+work assigned so far. Ties use selection order, then shard number. Use
+the same book selection, order and weights for every shard. For different
+machine speeds or memory budgets use the same `--workers` format as
+`batch.py schedule`, with rows of `BOOK WORK MIB` in the weights file.
+An idle shard needs no packet files and produces no output.
+
+Use `--schedule N` to print all assignments before transferring any large
+files. It needs only the manifest and the pinned case list, plus any
+weights and worker limits. Give each worker the same settings and the
+printed `schedule` digest. For example, on worker two of three, use
+
+```sh
+python3 tools/liftcheck/screen.py packet --expect "$PIN" --case chain \
+  --weights costs.tsv --workers workers.tsv --shard 2 3 --expect-schedule "$SCHEDULE" --files
+```
+
+Supply the same digest for replay. It covers the manifest, case list,
+case name, ordered assignments and group size. A change to the partition
+on any worker fails before replay. Each record also includes the actual
+book digests, including any separately pinned replacement.
+
+If a worker stops, give it its own partial log and the original schedule
+digest. For example, to resume the second worker and write a fresh log, run
+
+```sh
+python3 tools/liftcheck/screen.py packet --expect "$PIN" --case chain \
+  --weights costs.tsv --workers workers.tsv --shard 2 3 --expect-schedule "$SCHEDULE" \
+  --checker build/liftcheck --image game.nes --resume partial.jsonl > second.jsonl
+```
+
+The worker copies completed missing-gate records with the same thread count
+into the new log and retries everything else. It checks the packet, schedule,
+case, checker and image digests, the book group, command and diagnostic
+before reusing a record. Malformed lines, duplicate jobs and records from
+another shard fail before any replay. Keep complete JSON lines only. To stage
+the retry, add `--files` to the same command and omit the redirection. This
+lists the packet inputs still needed, so completed groups need no transfer.
+Use the new log alone for this shard in `--collect`. Do not append to the
+input log or combine `--resume` with `--replace`. The worker logs are trusted
+for scheduling only. The final stock check still reads the full packet.
+
+Each checker thread can hold a decoded contract. Before assigning a compact
+RLTJ file (formats 5 through 7), inspect its largest listings with
+
+```sh
+python3 tools/liftcheck/bookstats.py --threads 6 --row-budget 130000 packet/a packet/b
+```
+
+The tool reads the declarations and skips the encoded listings. It emits
+one JSON record per file with its SHA-256, total rows, and the largest
+contracts by side and index, both zero-based. For each thread count up to
+the requested maximum, `concurrent_rows` sums that many largest listings.
+`fitting_threads` gives the highest useful count that fits the supplied row
+budget. Zero means that even one listing is too large for that budget. Use
+this to flag work for another machine or a smaller proof. Choose a budget
+from local measurements on similar books. Tables, exits and the number of
+facts per row also affect memory. Counts describe the file layout only and
+provide no evidence of coverage.
+
+If one book has unusually large contracts, use `--thread-cap BOOK N` to limit the threads used for
+that book. Repeat the option for other large books. Each invocation uses
+the smallest of `--threads` and the caps on the books in the group.
+On Linux, `--rss-limit-mib N` samples the checker's peak resident memory
+from `/proc` about every 50 ms. It stops the job as inconclusive if a
+sample exceeds N MiB. This is a sampled guard and can miss short peaks.
+`--reserve-mib` watches the available memory of the whole host.
+
+For example, suppose a worker using six threads stopped while checking
+book `b`. To retry it with two threads while retaining completed jobs on
+the same schedule, run
+
+```sh
+python3 tools/liftcheck/screen.py packet --expect "$PIN" --case chain \
+  --expect-schedule "$SCHEDULE" --threads 6 --thread-cap b 2 \
+  --rss-limit-mib 3200 --reserve-mib 1024 --resume partial.jsonl \
+  --checker build/liftcheck --image game.nes > retry.jsonl
+```
+
+The schedule digest covers assignments and grouping. The effective thread
+count is checked for each resumed group, so changing one cap only triggers
+rechecks where the count changes. Reuse the same caps with `--weights-out`
+to account for mixed thread counts on a worker. Retain those settings when
+using the timings to estimate future work.
+
+Save each worker's standard output in its own JSON Lines file. A coordinator
+can check coverage without copying the books back. Use the original schedule
+options and supply local copies of the expected image and checker for hashing.
+For example, after a two-worker round-robin run, collect both logs with
+
+```sh
+python3 tools/liftcheck/screen.py packet --expect "$PIN" --case chain \
+  --schedule 2 --expect-schedule "$SCHEDULE" --checker build/liftcheck --image game.nes \
+  --collect first.jsonl second.jsonl --weights-out next.tsv --pad-mib 256
+```
+
+The report lists the jobs in shard order and totals the recorded seconds
+on each shard. It checks the exact assignment, book digests, arguments,
+tool and image hashes and reclassifies the recorded output. Exit 0 means
+all groups reached missing-gate diagnostics. Exit 1 identifies groups with
+other rejections. A missing, repeated, stopped or inconsistent job causes
+exit 2. Omit `--weights-out` and `--pad-mib` to review a rejected or
+grouped run. Collection assumes trusted worker logs and never executes
+their commands. A full replay still has to check every bond and the claim.
+Keep replacement trials separate from the original packet's logs.
+
+For a complete run of individual books with only missing-gate diagnostics,
+`--weights-out` creates a new file for the next schedule. The work estimate
+is elapsed milliseconds rounded up, at least one, multiplied by the original
+worker's relative speed. Without `--workers`, this assumes equal throughput.
+Calibrate speeds for the thread counts in use. The optional `--pad-mib`
+adds a third column for use with `--workers`. It rounds the measured peak
+resident set up to MiB and adds the chosen margin. Pick a margin for the
+machine and expected changes to the books. This estimate cannot enforce
+a memory limit. Continue to use runtime guards.
+
+By default each book
+runs alone. Use `--group N` to share the loading cost across up to N books
+per invocation. A failed group may have unchecked books after the first
+failure. Rerun those individually. Every group must omit at least one book.
+
+To test a new version in place of `b`, leave the original packet untouched.
+The replacement needs its own trusted digest and must refer to the same
+gate numbering as the packet.
+
+```sh
+python3 tools/liftcheck/screen.py packet --expect "$PIN" --case chain \
+  --book b --replace b revised.rltj "$REVISED_PIN" \
+  --checker build/liftcheck --image game.nes --timeout 400 --reserve-mib 3072
+```
+
+The worker checks all selected files before invoking the checker. Keep
+them unchanged during the run. The default timeout is 600 seconds per group.
+`--reserve-mib` polls Linux available memory. JSON Lines records the command,
+digests, exit code, output, wall time and, on Linux, peak resident memory
+(`maxrss_kib`) for each completed invocation. Keep these
+records private. The screen exits 0 only when **every** group produces the
+exact missing-row diagnostic for its gate table (`unserved`). This tells
+you how far the checker got. Another checker rejection gives `rejected`
+and exit 1 after the remaining groups. Input errors, interruptions and
+unexpected responses stop the screen with exit 2.
+
+### Making terminal contracts smaller
+
+When many exits go to the same unrestricted, zero-height member, their
+separate RAM facts may add work without helping the next step. The optional
+[`fold.py`](../tools/liftcheck/fold.py) generates a **candidate** for a
+fresh check. Choose a compact, single-sided book with a distinct contract
+for each binding. Confirm the member in the associated certificate first.
+For example, to try gate 2 and terminal member 2, run
+
+```sh
+python3 tools/liftcheck/fold.py packet/b shorter.rltj --expect "$BOOK_SHA256" \
+  --gate 2 --terminal 2
+```
+
+The input digest is for the book itself. The tool groups exits to that
+member only when their row price is at least one frame above the entry
+price. It keeps the price, registers, console state and identical RAM bits
+of each group, and removes local sets, relations and limits from those exits.
+Exits with different prices or machine headers stay separate. It copies
+every other exit with its original destination, including branches that
+return to a gate without paying for a frame.
+
+If the last instructions have many nearly identical rows, try simplifying
+them too. For instance, add `--pc 0x8065 --idle-pc 0x8014 --keep-cell 0x30`
+for a program with a final branch at `$8065` and an idle loop at `$8014`.
+The second address is eligible only when no NMI is pending. Repeat the
+options for additional addresses. At those PCs the tool retains RAM bits,
+register sets and the named RAM sets, and drops other local sets, relations
+and limits. It removes duplicate instruction rows only when they also have
+the same splits. When simplifying listings, it also clears fixed RAM bits
+from the grouped terminal exits. It leaves first rows, calls and contract
+entries intact.
+
+Use a new output path on a filesystem that supports hard links. The JSON
+report gives the candidate's digest and row counts. Dropping facts can
+make a later instruction or transfer fail. Screen the candidate with
+`--replace` as above, then rebuild the manifest and replay the complete
+packet and controls with the original checker. Only the full replay can
+establish a bound.
+
 ## Status
 
 ![Super Mario Bros. optimality progress: bounds, potential, attack campaign, BFS frontier, and stage splits](media/smb-lower-bound.svg)

@@ -1,0 +1,177 @@
+"""Cross-check the compact row screen against a pair-by-pair comparison."""
+import csv
+from dataclasses import replace
+import io
+from pathlib import Path
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tests import compact_book
+from tests.test_lift_book import CELL_A, CELL_X, CELL_Y, Row, exact
+from tests.test_lift_joint import Contract, Joint, Side, pack_joint
+from tools.liftcheck import bookstats, compatibility as screen
+
+PC = 0x8082
+
+
+def compact(entries, kinds=None, version=7):
+    contracts = [Contract(r, [], exits, [r]) for r, exits in entries]
+    joint = Joint([Side(contracts, set())], kinds=kinds or {}, pairs=[], relations=[],
+                  terms=None if version == 5 else [], weights=[] if version == 7 else None,
+                  bonds=[(0, [0], [])])
+    return compact_book.compact(pack_joint(joint))
+
+
+def scalar(query, defaults, target, keys):
+    result = {}
+    for i, key in enumerate(keys):
+        row = target.rows[key]
+        if row.pc is not None and row.pc != query.pc:
+            continue
+        missed = []
+        for c, base in enumerate(defaults):
+            offered = query.cells.get(c, base)
+            allowed = row.cells.get(c, target.defaults[c]) & target.defaults[c]
+            if offered & ~allowed:
+                missed.append(c)
+        result[i] = tuple(missed)
+    return result
+
+
+class Masks(unittest.TestCase):
+    def test_sparse_index_against_scalar(self):
+        rng = random.Random(426)
+        for width in (1, 4, 7, 16, 63, 64, 257):
+            def projection(count):
+                defaults = tuple(rng.randrange(1, 16) for _ in range(width))
+                rows = {}
+                for i in range(count):
+                    cells = {c: rng.randrange(1, 16) for c in range(width) if rng.randrange(3) == 0}
+                    rows[i] = screen.Row(rng.choice([None, 0, 1, 2]), cells)
+                return screen.Projection(defaults, rows)
+
+            source = projection(19)
+            target = projection(73)
+            keys = [*target.rows, 0, 0]
+            index = screen.Index(target, keys)
+            answers = [scalar(r, source.defaults, target, keys) for r in source.rows.values()]
+            for nearest in (False, True):
+                for answer, hit in zip(answers, index.compare(source, source.rows, nearest)):
+                    eligible = sum(1 << i for i in answer)
+                    distance = min(map(len, answer.values()), default=None)
+                    if not nearest and distance:
+                        distance = None
+                    best = [i for i in answer if len(answer[i]) == distance]
+                    cells = answer[best[0]] if best else ()
+                    self.assertEqual(hit, screen.Result(eligible, sum(1 << i for i in best),
+                                                        distance, cells))
+
+    def test_carries_preserve_ties_and_ineligible_columns(self):
+        for count in (1, 2, 3, 7, 63, 64, 255, 256, 2048, 2051):
+            failures = [0b1011] * count + [0b1000]
+            self.assertEqual(screen.closest(failures, 0b1011), (count, 0b0011))
+        self.assertEqual(screen.closest([], 15), (0, 15))
+
+    def test_weighted_counts_are_unsigned(self):
+        self.assertEqual(screen.distances([(0, 11), (7, 0)]), [])
+        for pair in ((-1, 1), (7, -1)):
+            with self.assertRaises(ValueError):
+                screen.distances([pair])
+
+    def test_partial_bits_listed_sets_and_exact_override(self):
+        row = Row("outer", PC, 1, {1: exact(19), 2: (0, 1)}, a=(1, 1), y=exact(4),
+                  ones=[(2, 1), (CELL_A, 2), (CELL_X, 3), (CELL_X, 4)])
+        for version in (5, 6, 7):
+            data = compact([(row, [])], {1: 4, 2: 2}, version)
+            self.assertEqual(data[4], version)
+            answer = screen.extract(data, [(0, -1)])
+            self.assertEqual(answer.rows[0, -1], screen.Row(PC, {
+                1: 1 << 19, 2: 5, CELL_A: 10, CELL_X: 1, CELL_Y: 16}))
+            # On reception, even a known byte must fit its table.
+            index = screen.Index(answer, answer.rows)
+            hit, = index.compare(answer, answer.rows, True)
+            self.assertEqual(hit, screen.Result(1, 1, 1, (1,)))
+
+    def test_exit_delta_is_relative_to_previous_exit(self):
+        root = Row("root", PC, 8, {45: exact(19)})
+        first = replace(root, pc=0x8057, ram={46: exact(20)}, ones=[(CELL_A, 1)])
+        final = replace(first, ram={46: exact(20), 47: exact(42)})
+        second = replace(root, g=6)
+        data = compact([(root, [first, final]), (second, [root])])
+        picked = screen.extract(data, [(0, 1), (1, -1)])
+        self.assertEqual(picked.rows[0, 1], screen.Row(0x8057, {
+            46: 1 << 20, 47: 1 << 42, CELL_A: 15}))
+        self.assertEqual(picked.rows[1, -1], screen.Row(PC, {45: 1 << 19}))
+
+    def test_invalid_indices_and_masks(self):
+        root = Row("first", PC, 8, {})
+        data = compact([(root, [root])])
+        for picked in ([], [(-1, 0)], [(0, -2)], [(0, 1)], [(1, 0)]):
+            with self.assertRaises(ValueError):
+                screen.extract(data, picked)
+        for row in (replace(root, a=(4, 1)), replace(root, ones=[(CELL_X, 999)]),
+                    replace(root, ones=[(2051, 0)]),
+                    replace(root, ram={1: exact(8)}, ones=[(1, 4)])):
+            with self.assertRaises(ValueError):
+                screen.extract(compact([(row, [])]), [(0, -1)])
+        reader = bookstats.Reader(data)
+        reader.tables()
+        altered = bytearray(data)
+        struct.pack_into("<I", altered, reader.kinds_at + 48, 99)
+        with self.assertRaises(ValueError):
+            screen.extract(altered, [(0, -1)])
+
+
+class CompatibilityCommand(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = self.root / "source.rltj"
+        self.dest = self.root / "dest.rltj"
+        self.queries = self.root / "queries.tsv"
+        self.receivers = self.root / "receivers.tsv"
+        first = Row("first", PC, 7, {})
+        changed = replace(first, ram={5: exact(1)})
+        other = replace(first, pc=0x8057)
+        self.source.write_bytes(compact([(first, [changed, other])], {5: 3}))
+        self.dest.write_bytes(compact([(first, []), (changed, [])], {5: 3, 11: 4}))
+        self.queries.write_text("label\tcontract\texit\n42\t0\t0\n7\t0\t1\n")
+        self.receivers.write_text("label\tcontract\n25\t0\n")
+
+    def cli(self, *args, status=0):
+        cmd = [sys.executable, "-B", screen.__file__, self.source, self.queries,
+               self.receivers, *args]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, status, result.stderr)
+        if status:
+            self.assertIn("error:", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(result.stdout, "")
+            return
+        self.assertEqual(result.stderr, "")
+        return list(csv.reader(io.StringIO(result.stdout), delimiter="\t"))[1:]
+
+    def test_receiver_labels_and_pc_filter(self):
+        self.receivers.write_text("label\tcontract\n4\t0\n3\t0\n")
+        first, other = self.cli("--list", "--nearest")
+        self.assertEqual(first, ["42", "2", "2", "4", "0", "", "4,3"])
+        self.assertEqual(other, ["7", "0", "0", "", "", "", ""])
+
+    def test_cross_book_default_and_nearest(self):
+        self.receivers.write_text("label\tcontract\n25\t1\n9\t0\n")
+        self.assertEqual(self.cli("--into", self.dest)[0], ["42", "2", "0", "", "", "", ""])
+        first, _ = self.cli("--nearest", "--list", "--into", self.dest)
+        self.assertEqual(first, ["42", "2", "0", "25", "1", "11", ""])
+
+    def test_invalid_selections(self):
+        for invalid in ("label\tcontract\n", "x\ty\n1\t2\n",
+                        "label\tcontract\n1\t0\n01\t0\n",
+                        "label\tcontract\n1\t-1\n",
+                        "label\tcontract\texit\n1\t0\t0\n"):
+            self.receivers.write_text(invalid)
+            self.cli(status=2)

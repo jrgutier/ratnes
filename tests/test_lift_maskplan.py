@@ -1,0 +1,139 @@
+"""Reference checks for repeated continuation searches."""
+import hashlib
+from pathlib import Path
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tests.test_lift_compatibility import PC, Row, compact, exact, scalar
+from tools.liftcheck import compatibility as masks, maskplan as plans
+
+
+def build(rows, receivers=(11, 12, 13)):
+    return plans.encode(bytes(128), receivers, rows)
+
+
+class MaskPlan(unittest.TestCase):
+    def test_four_input_digests_at_fixed_offsets(self):
+        digests = b"".join(bytes([i]) * 32 for i in range(4))
+        plan = plans.Plan(plans.encode(digests, [7], [(11, 1, [])]))
+        self.assertEqual(bytes(plan.footprint), digests)
+        for other in (digests[1:], digests + b"x"):
+            with self.assertRaises(ValueError):
+                plans.encode(other, [7], [(11, 1, [])])
+
+    def test_repriced_subsets_against_scalar(self):
+        rng = random.Random(501)
+        for width in (1, 7, 65, 129, 256):
+            def projection(n):
+                base = tuple(rng.randrange(1, 16) for _ in range(width))
+                table = {}
+                for i in range(n):
+                    cells = {c: rng.randrange(1, 16) for c in range(width) if rng.randrange(3) == 0}
+                    table[i] = masks.Row(rng.choice((None, 0, 1)), cells)
+                return masks.Projection(base, table)
+
+            q = projection(16)
+            r = projection(75)
+            keys = list(r.rows) + [0, 0]
+            index = masks.Index(r, keys)
+            labels = [i * 3 + 7 for i in range(len(keys))]
+            pairs = index.comparisons(q, q.rows)
+            plan = plans.Plan(build(((k, pc, pos) for k, (pc, pos) in zip(q.rows, pairs)), labels))
+            oracle = [scalar(row, q.defaults, r, keys) for row in q.rows.values()]
+            for _ in range(2):
+                filters = {cut: rng.getrandbits(len(keys)) for cut in range(5)}
+                filters[5] = 0
+                for i, cut, hit in plan.rank(filters):
+                    vals = {j: v for j, v in oracle[i].items() if filters[cut] & (1 << j)}
+                    dist = min((len(v) for v in vals.values()), default=None)
+                    best = [j for j in vals if len(vals[j]) == dist]
+                    fail = vals[best[0]] if best else ()
+                    self.assertEqual(hit, masks.Result(sum(1 << j for j in vals),
+                                                        sum(1 << j for j in best), dist, fail))
+
+    def test_all_positions_and_repeated_masks(self):
+        rows = [(0, 7, [(i, 0b111 if i < 2048 else 0b100) for i in range(2051)])]
+        plan = plans.Plan(build(rows))
+        self.assertEqual(len(plan.masks), 2)
+        a, b, c = [v for _, _, v in plan.rank({10: 7, 20: 4, 30: 0})]
+        self.assertEqual(a, masks.Result(7, 3, 2048, tuple(range(2048))))
+        self.assertEqual(b, masks.Result(4, 4, 2051, tuple(range(2051))))
+        self.assertEqual(c, masks.Result(0, 0, None, ()))
+
+    def test_equal_prices_file_order_and_exclusions(self):
+        costs = b"label\tfee\tgroup\n12\t7\thold\n11\t7\tkeep\n13\t12\tkeep\n"
+        _, limits = plans.prices(costs, [13, 12, 11], {"hold"}, [9, 7, 13, 7])
+        self.assertEqual(list(limits.items()), [(9, 1), (7, 5), (13, 0)])
+        with self.assertRaises(ValueError):
+            plans.prices(costs, [13, 12, 11], {"keeeep"}, [0])
+        for extra in (b"", b"1\t2\n", b"2\t-1\n", b"2\t7\n3\t2\n"):
+            with self.assertRaises(ValueError):
+                plans.prices(b"label\tfee\n1\t3\n" + extra, [1, 2], set(), [0])
+
+    def test_invalid_indices_and_record_lengths(self):
+        data = build([(0, 7, [(2, 4)])])
+        for bad in (data[:-1], data + b"x", b"!" + data[1:],
+                    build([(0, 7, [(2, 1), (2, 4)])]), build([(0, 8, [])]),
+                    build([(0, 7, [(2051, 4)])]), build([(0, 3, [])], (1, 1))):
+            with self.assertRaises((ValueError, struct.error)):
+                list(plans.Plan(bad).queries())
+        data[-4:] = struct.pack("<I", 9000)
+        with self.assertRaises(ValueError):
+            list(plans.Plan(data).queries())
+        with self.assertRaises(ValueError):
+            build([(1, 1, []), (1, 7, [])])
+        with self.assertRaises(ValueError):
+            build([(1 << 64, 1, [])])
+
+class MaskPlanCLI(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)
+        self.plan = self.path / "selection.mask"
+        self.fees = self.path / "fees.tsv"
+        one = Row("one", PC, 1, {42: exact(1)})
+        two = Row("two", PC, 1, {42: exact(2)})
+        stop = Row("stop", PC + 1, 1, {})
+        self.book = self.path / "source.rltj"
+        self.dest = self.path / "receiver.rltj"
+        self.book.write_bytes(compact([(two, [one, stop])]))
+        self.dest.write_bytes(compact([(two, []), (one, []), (one, [])]))
+        q, r = self.path / "query.tsv", self.path / "receiver.tsv"
+        q.write_text("label\tcontract\texit\n9\t0\t0\n5\t0\t1\n")
+        r.write_text("label\tcontract\n13\t0\n7\t1\n1\t2\n")
+        self.fees.write_text("label\tfee\tgroup\n7\t1\tA\n1\t1\tA\n13\t3\tB\n")
+        self.build = ("build", self.book, q, r, "--into", self.dest, "--out", self.plan)
+        self.sweep = ("sweep", self.plan, self.fees, "--cutoff", "1", "--expect")
+
+    def run_plan(self, args, status=0):
+        result = subprocess.run([sys.executable, "-B", plans.__file__, *args], text=True,
+                                capture_output=True, cwd=self.path)
+        self.assertEqual(result.returncode, status, result.stderr)
+        return result.stdout if not status else result.stderr
+
+    def test_build_and_reprice_offline(self):
+        digest = self.run_plan(self.build).strip()
+        self.assertEqual(digest, hashlib.sha256(self.plan.read_bytes()).hexdigest())
+        self.assertIn("File exists", self.run_plan(self.build, 2))
+        self.book.unlink()
+        self.dest.unlink()
+        lines = self.run_plan(self.sweep + (digest, "--cutoff", "2")).splitlines()
+        self.assertEqual(lines[1:], ["9\t1\t3\t7\t1\t0\t2\t", "9\t2\t1\t13\t3\t1\t1\t42",
+                                    "5\t1\t0\t\t\t\t0\t", "5\t2\t0\t\t\t\t0\t"])
+        missing = self.run_plan(self.sweep + (digest, "--exclude", "A")).splitlines()
+        self.assertEqual(missing[1], "9\t1\t1\t13\t3\t1\t1\t42")
+        self.fees.write_text("label\tfee\n1\t1\n13\t4\n7\t0\n")
+        self.assertEqual(self.run_plan(self.sweep + (digest,)).splitlines()[1],
+                         "9\t1\t2\t1\t1\t0\t1\t")
+
+    def test_tamper_and_missing_fees(self):
+        digest = self.run_plan(self.build).strip()
+        self.fees.write_text("label\tfee\n7\t2\n")
+        self.assertIn("every receiver", self.run_plan(self.sweep + (digest,), 2))
+        self.plan.write_bytes(self.plan.read_bytes()[:-1])
+        self.assertIn("digest mismatch", self.run_plan(self.sweep + (digest,), 2))

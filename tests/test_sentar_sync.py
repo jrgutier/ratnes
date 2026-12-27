@@ -3060,8 +3060,13 @@ class SentarSyncReplay(unittest.TestCase):
         images = json.loads(model)["press_patches"]
         self.assertEqual(len(images), 2)
         for sample in images:
+            self.assertEqual(sample["size"], 80)
             self.assertEqual(sample["replay"], sample["observed"])
             self.assertNotEqual(sample["without"], sample["observed"])
+        first = images[0]
+        # The square spans y=65..72 without A and 97..104 with A.
+        self.assertLessEqual(first["xy"][1], 65)
+        self.assertGreaterEqual(first["xy"][1] + first["size"], 105)
         args = ["--candidate", self.root / "holds.rnm", "--start", 7, "--track", 0, "--audit-presses", "A"]
         # One wrong button can conflict on the very first simulated row.
         # Testing two holds guarantees the second hits a one-step budget.

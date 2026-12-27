@@ -804,7 +804,7 @@ if (data.press_audit) {
     }
     const m = item.comparison;
     const kind = item.status === "conflict" ? "First conflict" : "First changed sample";
-    const patch = p ? " · 48×48 at " + p.xy.join(", ") + ", unshifted" : "";
+    const patch = p ? " · " + p.size + "×" + p.size + " at " + p.xy.join(", ") + ", unshifted" : "";
     write("press-location", m ? kind + " at picture " + m.video_frame + " · replay row " +
       m.movie_frame + patch : "");
     if (jump) {

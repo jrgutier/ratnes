@@ -10,6 +10,10 @@ from tools.video.movie_util import PAD_ORDER
 from .events import ReplayIndex
 from .vision import absolute
 
+# Include the 8x8 tile plus context on both sides. A small crop can hide
+# the sprite's destination entirely when it moves a few tiles in one row.
+PATCH = 80
+
 
 def buttons(text):
     parts = text.upper().split("/")
@@ -63,7 +67,7 @@ def detail(matcher, video, index):
 
 def patch(rgb, x, y):
     from .review import png
-    w = 48
+    w = PATCH
     pixels = b"".join(rgb[(j * 256 + x) * 3:(j * 256 + x + w) * 3] for j in range(y, y + w))
     return png(pixels, w, w)
 
@@ -71,9 +75,11 @@ def patch(rgb, x, y):
 def illustrate(target, number, matcher, index, video, metrics):
     """Compare the capture and omitted press with the fresh replay at the same location."""
     x, y = metrics.get("worst_luma_xy") or metrics.get("worst_tile_xy") or (124, 116)
-    x, y = max(0, min(208, x - 20)), max(0, min(192, y - 20))
+    margin = (PATCH - 8) // 2
+    x, y = max(0, min(256 - PATCH, x - margin)), max(0, min(240 - PATCH, y - margin))
     rgb = matcher.renderer.rgb(video)
-    target.setdefault(index, []).append(dict(event=number, xy=[x, y], observed=patch(matcher.observe(index).rgb, x, y),
+    target.setdefault(index, []).append(dict(event=number, xy=[x, y], size=PATCH,
+                                             observed=patch(matcher.observe(index).rgb, x, y),
                                              without=patch(rgb, x, y)))
 
 

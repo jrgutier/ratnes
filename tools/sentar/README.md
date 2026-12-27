@@ -1,5 +1,7 @@
 # sentar
 
+[Watch the 56-second demo](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/sentar.mp4) · [Walkthrough and interactive player](../docs/sentar/README.md) · [Public recordings](recordings.md) · [Controlled experiments](experiments.md)
+
 **sentar** runs ratnes backwards in one limited sense. Give it a ROM and a recording.
 It tries different controller inputs in the real emulator, writes a playable
 [`.rnm`](../../docs/movie-format.md) and checks that movie again from power-on.
@@ -1466,7 +1468,7 @@ Use `BA` to try B and A separately or `A/BA` to test both pads.
 Holds are clipped to the measured suffix. A press at a boundary may
 have started earlier or continued later. Check `press_audit.events`
 and select a hold in the HTML review. For up to 256 changed comparisons
-you can inspect the same 48×48 crop of the recording, the replay and
+you can inspect the same 80×80 crop of the recording, the replay and
 the replay with the button released.
 
 | Status | What the experiment found |

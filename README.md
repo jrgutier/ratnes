@@ -166,6 +166,8 @@ If you want to use `ratnes` for speedrun research on *Super Mario Bros.* or anot
 
 ## sentar
 
+[**Watch the 56-second demo**](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/sentar.mp4) · [Step through the examples](tools/docs/sentar/README.md) · [Command reference](tools/sentar/README.md)
+
 [`sentar`](tools/sentar/README.md) takes a recording and a matching ROM, searches for
 controller inputs and replays the resulting [`.rnm`](docs/movie-format.md) from power-on.
 It can also synchronize an untrimmed stream, compare two videos, or look for pieces
@@ -215,6 +217,15 @@ byte for byte.
 ```sh
 python3 tools/sentar inputs tools/sentar/examples/kryisu-reconstruction.rnm tools/sentar/examples/kryisu-hidden.rnm
 ```
+
+For short ambiguous clips, [`--lift`](tools/sentar/README.md#reduce-the-search-with-lifted-controller-reads)
+uses the emulator's lifted controller model to group inputs. On two Mario title
+screen frames, [`--game-lift smb`](tools/sentar/README.md#add-a-game-specific-lift)
+reduced 65,792 frame trials to 1,280 trials plus 1,025 observer checks.
+Both searches found the same **65,536 matching input histories**.
+The [press audit](tools/sentar/recordings.md#what-happens-if-we-remove-the-extra-jump)
+asks a different question. Can you delete a whole button hold and still
+explain every recorded picture?
 
 | Watch the recording | Try the reconstruction |
 | --- | --- |

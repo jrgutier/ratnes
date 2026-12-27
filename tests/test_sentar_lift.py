@@ -218,6 +218,27 @@ class SentarLiftReplay(unittest.TestCase):
         result = self.run_search("badrom", frames(self.rom, [0]), "--exhaustive", 0, "--game-lift", "smb", code=2)
         self.assertIn("cartridge SHA-256", result)
 
+    def test_game_lift_refuses_ambiguous_bus_after_a_masked_read(self):
+        # LDA #8 / AND $0800 ignores every varying bit. The following
+        # opcode, STA ($85), happens to equal the representative's $00.
+        # We cannot use a changed bus to witness a driven cartridge read.
+        # https://www.nesdev.org/wiki/Open_bus_behavior
+        self.rom.write_bytes(masked_history())
+        movie = self.run_search("initial", frames(self.rom, [0]), "--exhaustive", 0, "--pads", ".")
+        with Machine([RATNES], str(self.rom), self.folder / "initial.rnm", self.folder) as machine:
+            machine.skip_movie(7)
+            machine.play(0x85)
+            state = machine.save()
+            self.assertEqual(state[game_lift.RAM], 0x85)
+            picture = machine.play(0)
+            after = machine.save()
+            with subprocess.Popen([str(self.program), str(self.rom)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE) as proc:
+                probe = lift.Probe(proc, "test", dict(rom_sha256=movie["rom_sha256"]))
+                mask = probe.check(state, 0, after, picture, True, [(0, 0xf7)])
+                self.assertFalse(mask.shared)
+                self.assertEqual(probe.stats["game"]["refusals"], dict(bus=1))
+
     def test_two_silent_ports_preserve_first_start_and_all_histories(self):
         self.rom.write_bytes(solid_color_rom(0x22))
         digits = ".,T,A,R,RL"

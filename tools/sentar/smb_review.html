@@ -1,0 +1,341 @@
+<style>
+#recovery{border-block:1px solid var(--rule);padding:16px 0;margin:20px auto}
+#recovery .row{margin:12px 0}
+#recovery summary{font-weight:650;cursor:pointer;padding:10px 0}
+#recovery select,#recovery input{max-width:100%}
+#recovery button:hover{background:#e6eeea}
+#arrows{display:flex;flex-wrap:wrap;gap:8px}
+#arrows span{padding:5px 9px;border:1px solid #5c7068;border-radius:4px;color:#aec4bf}
+#arrows .pressed{color:#062521;background:#74e7be;border-color:#74e7be}
+#arrows .both{background:#ffc16d;color:#302412}
+#deck{padding:16px;background:#142523;color:white;display:flex;align-items:center;gap:24px;flex-wrap:wrap}
+#deck>div{flex:1 1 260px;min-width:0}
+#deck output{display:block;font:14px/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
+#deck small,#deck label{color:#bccecc}
+#ram{width:100%;max-width:300px;display:block;image-rendering:pixelated;margin:8px 0}
+#seek{width:100%;accent-color:var(--accent)}
+#movie{display:block;width:100%;max-height:430px;margin-top:8px;background:#101916}
+#movie[hidden]{display:none}
+#evidence{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+#evidence figcaption{min-height:2.8em}
+#strips{width:min(100%,800px);margin:8px auto}
+#strips figure{max-width:none}
+#strips img{image-rendering:auto;margin-bottom:15px}
+#recovery [hidden]{display:none}
+#recovery th{position:sticky;top:0;background:var(--paper)}
+#recovery .scroller{max-height:330px}
+#notesTable td:last-child{font:14px system-ui, sans-serif;text-align:left}
+#recovery .scroller button{background:none;border:0;padding:0;color:var(--accent);text-decoration:underline}
+#recovery .scroller button:hover{text-decoration:underline double}
+@media(max-width:650px){#evidence{grid-template-columns:1fr 1fr}#evidence figure{max-width:none}}
+</style>
+<div id="recovery">
+<h2>Recovered inputs</h2>
+<p id="coverage"></p>
+<div class="row"><label>Inspect a picture <select id="events"></select></label>
+<div class="row"><button id="backEvent">Previous event</button><button id="nextEvent">Next event</button></div></div>
+<div id="evidence">
+<figure><figcaption>Recording</figcaption><img alt="Recorded game crop"></figure>
+<figure><figcaption>Reference · fixed clock</figcaption><img alt="TAS on a single clock"></figure>
+<figure><figcaption>Room search</figcaption><img alt="Searched RNM playback"></figure>
+</div>
+<p id="hudClock"></p>
+<p id="blink"></p>
+<details hidden id="matches">
+<summary>Compare two clocks</summary>
+<p>Choose one recording for the playfield and use the TAS for the status bar. Each clock is fixed inside a room.
+The red-pixel test fits a horizontal division on even pictures and counts differences on odd pictures.
+Lower counts fit better. No red motion can leave a room inconclusive.</p>
+<div class="scroller"><table id="compareRun"><thead><tr>
+<th>Run</th><th>Room</th><th>Motion</th><th>Row</th><th>TAS only</th><th>Run only</th>
+<th>Split</th><th>Reversed</th><th>Result</th>
+</tr></thead><tbody></tbody></table></div>
+<div id="strips" hidden>
+<div class="row"><select id="stripList" aria-label="Compare strips"></select>
+<div><button id="stripPrev">Previous</button> <button id="stripNext">Next</button></div></div>
+<figure><figcaption></figcaption><img alt="Top of TAS replay"></figure>
+<figure><figcaption></figcaption><img alt="Top of scanned recording"></figure>
+<figure><figcaption></figcaption><img alt="Top of other recording"></figure>
+</div>
+</details>
+<details><summary>View your original recording alongside the inputs</summary>
+<label>Choose the scanned file <input id="chooseVideo" type="file" accept="video/*"></label>
+<p id="localStatus">Local playback only. Browser seeking is approximate. Use the snapshots above for exact pictures.</p>
+</details>
+<video id="movie" hidden controls playsinline preload="metadata"></video>
+<div id="deck">
+<div>
+<output id="frame"></output>
+<div class="row" id="arrows"></div>
+<output id="basis"></output>
+</div>
+<div><small>Replay RAM · changes in mint</small><canvas id="ram" width="64" height="32"></canvas>
+<output id="numbers"></output></div>
+</div>
+<input id="seek" type="range" min="0" value="0" aria-label="Reconstructed input row">
+<div class="row">
+<div class="row"><button id="stepBack">Previous input</button><button id="stepNext">Next input</button></div>
+<label>Go to picture <input type="number" id="jump" min="0" step="1" size="7"></label>
+</div>
+<p id="where"></p>
+<details open><summary>Room replays</summary>
+<p id="counts"></p>
+<div class="scroller"><table id="rooms"><thead><tr>
+<th>Picture</th><th>RNM</th><th>Within 4 px</th><th>RAM matches</th><th>Exit reached</th>
+<th>Score differences</th><th>Coin differences</th><th>Time differences</th>
+</tr></thead><tbody></tbody></table></div>
+<p id="noteAudio"></p>
+</details>
+<details id="list"><summary id="logSummary">All discrepancies</summary>
+<p>These include repeated readings of one difference, timing estimates, missing observations and inconclusive tests.
+Select a picture to inspect its nearest mapped input.</p>
+<div class="row"><label>Filter <select id="kind"></select></label><output id="size"></output></div>
+<div class="scroller"><table id="notesTable"><thead><tr>
+<th>Picture</th><th>Comparison</th><th>Field</th><th>Recording</th><th>Replay</th><th>Notes</th>
+</tr></thead><tbody></tbody></table></div>
+</details>
+</div>
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const {rooms, comparisons, rows, names, logs, clock, audio} = recovery;
+  const txt = (sel, value) => $(sel).textContent = value;
+  const pairText = (a,b) => a + " / " + b;
+  const ratio = v => pairText(v.different,v.both_readable);
+  const seconds = v => v == null ? "" : " · " + v.toFixed(3) + " s";
+  const hex = n => n.toString(16).toUpperCase().padStart(2,"0");
+  const seek = $("#seek"), movie = $("#movie"), events = $("#events");
+  const ctx = $("#ram").getContext("2d");
+  const pixels = ctx.createImageData(64,32);
+  let states, url, chosen = 0, exact = new Map();
+  const pad = ["Right","Left","Down","Up","Start","Select","B","A"].map(label => {
+    const span = document.createElement("span");
+    span.textContent = label;
+    $("#arrows").append(span);
+    return span;
+  });
+  function paint(key) {
+    if(!states) return;
+    const bank = states[key < 0 ? 1 : 0], offset = (key < 0 ? -1-key : key)*2048;
+    const ram = bank.subarray(offset,offset + 2048);
+    for(let i=0;i<2048;i++) {
+      const v = ram[i], diff = offset>0 && v!==bank[offset+i-2048];
+      const p = 4*i;
+      pixels.data[p] = diff ? 116 : 26+v*.58;
+      pixels.data[p+1] = diff ? 231 : 53+v*.54;
+      pixels.data[p+2] = diff ? 190 : 58+v*.57;
+      pixels.data[p+3] = 255;
+    }
+    ctx.putImageData(pixels,0,0);
+    txt("#numbers","X "+hex(ram[0x86])+"   Y "+hex(ram[0xce])+"   VX "+hex(ram[0x57])+"   $0000–07FF");
+  }
+  function update(index, sync=true) {
+    if(!rows.length) return;
+    chosen = Math.max(0,Math.min(rows.length-1,index));
+    const [n,pts,name,frame,basis,link,t,mask,key] = rows[chosen];
+    seek.value = chosen;
+    $("#jump").value = n;
+    $("#stepBack").disabled = !chosen;
+    $("#stepNext").disabled = chosen+1===rows.length;
+    txt("#frame","Picture "+n+seconds(pts)+" · RNM row "+frame);
+    txt("#basis",names[name]+" / "+basis+" / "+link+seconds(t));
+    const legend = {aligned:"Reference inputs at a proposed alignment.",searched:"Estimated by room search.",
+      entrance:"Estimated entry clock.",exit:"Release tail after the search.",
+      fade:"Estimated room boundary.",interpolated:"Estimated from neighboring alignments."};
+    const extra = link==="between" ? " Time estimated between pictures." :
+      link==="restart" ? " New replay anchor." : "";
+    txt("#where",legend[basis]+extra+" RAM comes from replay.");
+    pad.forEach((button,i)=>{
+      const opposite = (i<2 && (mask&192)===192) || (i>=2 && i<4 && (mask&48)===48);
+      button.className = opposite ? "both" : (mask & (128>>i)) ? "pressed" : "";
+    });
+    $("#cursor").hidden = false;
+    $("#cursor").style.left = position(n);
+    paint(key);
+    if(sync && !movie.hidden && Number.isFinite(pts)){
+      movie.pause();
+      movie.currentTime=pts+0.001;
+    }
+  }
+  function find(value, column) {
+    let lo=0,hi=rows.length;
+    while(lo<hi){
+      const mid=(lo+hi)>>1;
+      if(rows[mid][column]<=value) lo=mid+1; else hi=mid;
+    }
+    return Math.max(0,lo-1);
+  }
+  function go(n) {
+    if(!rows.length) return;
+    const i = exact.get(n) ?? find(n,0);
+    update(i);
+    if(rows[i][0]!==n) txt("#where","Picture "+n+" is outside the recovered intervals. Showing picture "+rows[i][0]+".");
+  }
+  function showEvent(i) {
+    if(!comparisons.length) return;
+    events.selectedIndex=i;
+    $("#backEvent").disabled=i===0;
+    $("#nextEvent").disabled=i===comparisons.length-1;
+    const item=comparisons[i];
+    document.querySelectorAll("#evidence figure").forEach((fig,j)=>{
+      fig.hidden=!item[1+j];
+      if(!fig.hidden) fig.querySelector("img").src=item[j+1];
+    });
+    const caption = $("#evidence figure:nth-child(2) figcaption");
+    caption.textContent="Reference · fixed row "+item[4];
+    go(item[0]);
+  }
+  rows.forEach((r,i)=>exact.set(r[0],i));
+  seek.max=Math.max(0,rows.length-1);
+  seek.oninput=()=>update(Number(seek.value));
+  $("#stepBack").onclick=()=>update(chosen-1);
+  $("#stepNext").onclick=()=>update(chosen+1);
+  $("#jump").onchange=e=>go(Number(e.target.value));
+  const changes = new Map((clock.score_events || []).map(item=>[item.video_frame,item]));
+  for(const [n] of comparisons){
+    const e=changes.get(n);
+    const what=e ? " · score "+e.before[0]+" → "+e.after[0] : "";
+    events.add(new Option("#"+n+what));
+  }
+  events.onchange=()=>showEvent(events.selectedIndex);
+  $("#backEvent").onclick=()=>showEvent(events.selectedIndex-1);
+  $("#nextEvent").onclick=()=>showEvent(events.selectedIndex+1);
+  if(!comparisons.length) {
+    $("#evidence").hidden=true;
+    for(const sel of ["#events","#backEvent","#nextEvent"]) $(sel).disabled=true;
+    update(0);
+  } else {
+    showEvent(Math.max(0,comparisons.findIndex(item=>changes.has(item[0]))));
+  }
+  if(!rows.length){
+    for(const sel of ["#seek","#jump","#stepBack","#stepNext","#chooseVideo"]) $(sel).disabled=true;
+    txt("#where","No mapped inputs.");
+  }
+  async function unpack(data){
+    const b=Uint8Array.from(atob(data),c=>c.charCodeAt(0));
+    const stream=new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  if(rows.length) Promise.all(recovery.ram.map(unpack)).then(banks=>{
+    states=banks;
+    paint(rows[chosen][8]);
+  }).catch(()=>txt("#numbers","RAM display requires gzip decompression support."));
+  function button(frame) {
+    const b=document.createElement("button");
+    b.textContent="#"+frame;
+    b.onclick=()=>{
+      const i=comparisons.findIndex(c=>c[0]===frame);
+      if(i>=0) showEvent(i); else go(frame);
+      $("#deck").scrollIntoView({block:"center"});
+    };
+    return b;
+  }
+  txt("#coverage",exact.size+" mapped pictures · "+rooms.length+" independent room searches. "+
+    "An input that fits the video may be one of several.");
+  if(clock.status==="measured"){
+    txt("#hudClock","Reference clock · median offset "+clock.offset+" rows. "+
+      pairText(clock.all_matched,clock.all_readable)+" pictures with readable score, coins and time fit within ±"+
+      clock.radius+" rows. "+pairText(clock.events_matched,clock.score_events.length)+
+      " score transitions fit in the searched rooms. "+
+      (clock.masked ? "The scan excluded the status bar." : "The status bar may have affected alignment."));
+  }
+  txt("#counts","Each movie starts from power-on. RAM matches compare predicted states with Ratnes. "+
+    "Position counts require player and camera agreement. The last three columns count differences among readable pairs.");
+  for(const room of rooms){
+    const tr=$("#rooms tbody").insertRow();
+    tr.insertCell().append(button(room.video_start));
+    for(const value of [room.name,pairText(room.within_four,room.visible),pairText(room.ram_matches,room.predicted_rows),
+                        room.exit_reached?"yes":"no",...["score","coins","timer"].map(k=>ratio(room.hud[k]))]){
+      tr.insertCell().textContent=value;
+    }
+  }
+  if(audio.status==="estimated"){
+    txt("#noteAudio","Audio estimate · "+audio.pitch+"× pitch relative to replay · "+audio.lag_ms+
+      " ms offset. Pitch alone does not measure game speed.");
+  }
+  for(const f of recovery.flashes.rooms){
+    if(f.source.status==="measured" && f.reference.status==="measured"){
+      const shifted = x => x.changes.filter(c=>c.lag!==0).length+" of "+x.changes.length;
+      txt("#blink","Coin icon and playfield changed brightness on different pictures in "+
+        shifted(f.source)+" transitions in the recording and "+shifted(f.reference)+" in the TAS.");
+    }
+  }
+  if(recovery.runs.length){
+    $("#matches").hidden=false;
+    for(const run of recovery.runs) for(const trial of run.rooms){
+      const tr=$("#compareRun tbody").insertRow();
+      const seam=trial.seam, test=seam?.tests?.[1], costs=test?.validation;
+      const details=costs?[test.cut,costs.tas,costs.second,costs.split,costs.reverse]:Array(5).fill("—");
+      const verdict=seam?.status==="split_fits_better"?"split fits better":"inconclusive";
+      for(const v of [run.name,trial.room,trial.motion==null?"—":percent(trial.motion),...details,verdict]){
+        tr.insertCell().textContent=v;
+      }
+    }
+  }
+  if(recovery.strips.length){
+    $("#strips").hidden=false;
+    const select=$("#stripList");
+    for(const q of recovery.strips) select.add(new Option(q.source+" · "+q.room+" · #"+q.n));
+    function selectStrip(i){
+      select.selectedIndex=i;
+      const q=recovery.strips[i];
+      const labels=["TAS #"+q.tas,"Recording #"+q.n+" · tested row "+q.cut,q.source+" #"+q.other];
+      document.querySelectorAll("#strips figure").forEach((fig,j)=>{
+        fig.querySelector("figcaption").textContent=labels[j];
+        fig.querySelector("img").src=q.images[j];
+      });
+      $("#stripPrev").disabled=i===0;
+      $("#stripNext").disabled=i+1===recovery.strips.length;
+    }
+    select.onchange=()=>{selectStrip(select.selectedIndex);go(recovery.strips[select.selectedIndex].n)};
+    $("#stripPrev").onclick=()=>{select.selectedIndex--;select.onchange()};
+    $("#stripNext").onclick=()=>{select.selectedIndex++;select.onchange()};
+    selectStrip(0);
+  }
+  const kinds = $("#kind");
+  kinds.add(new Option("All entries",""));
+  for(const field of new Set(logs.slice(1).map(r=>r[6]))) kinds.add(new Option(field,field));
+  function refresh(){
+    const body = $("#notesTable tbody");
+    body.replaceChildren();
+    let shown=0;
+    for(const row of logs.slice(1)){
+      if(kinds.value && kinds.value!==row[6]) continue;
+      const tr=body.insertRow();
+      tr.insertCell().append(button(Number(row[0])));
+      for(const j of [4,6,7,8,9]) tr.insertCell().textContent=row[j];
+      shown++;
+    }
+    txt("#size",shown+" entries");
+  }
+  txt("#logSummary","All discrepancies · "+(logs.length-1)+" entries");
+  $("#list").ontoggle=()=>{if($("#list").open)refresh()};
+  kinds.onchange=refresh;
+  $("#chooseVideo").onchange=async e=>{
+    const file=e.target.files[0];
+    if(!file) return;
+    if(url) URL.revokeObjectURL(url);
+    url=URL.createObjectURL(file);
+    movie.hidden=false;
+    movie.onloadedmetadata=()=>update(chosen);
+    movie.src=url;
+    txt("#localStatus","Local file selected. Browser seeking is approximate.");
+    if(crypto.subtle && recovery.video && file.size<300*1024*1024){
+      const hash=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
+      if(file===e.target.files[0]){
+        const same=Array.from(new Uint8Array(hash),hex).join("").toLowerCase()===recovery.video;
+        txt("#localStatus",same?"Source hash matches. Browser seeking is approximate." :
+          "Different file. Picture timing may not match this report.");
+      }
+    }
+  };
+  function follow(){
+    if(movie.paused || movie.ended || !rows.length) return;
+    if(rows[0][6]!==null){
+      const i=find(movie.currentTime,6);
+      if(i!==chosen) update(i,false);
+    }
+    requestAnimationFrame(follow);
+  }
+  movie.onplay=follow;
+});
+</script>

@@ -8,6 +8,14 @@ It tries different controller inputs in the real emulator, writes a playable
 It writes a JSON report beside the movie, including where the pictures disagree
 and which other inputs the search found.
 
+For a standalone SMB cartridge, [search a route from power-on](../docs/sentar/route.md).
+The `route` command can [find a TV in a stream](../docs/sentar/route.md#find-the-tv-in-a-stream)
+and measure a short opening directly. For longer runs it
+can [read a video with a guide](../docs/sentar/route.md#measure-a-guided-tv-recording)
+or use a plan of measured poses and scroll. It can save every RAM snapshot,
+test individual button flips and verify alternate movies against the entire
+Ratnes picture and audio stream.
+
 A match establishes that a replay fits the measured pictures under the stated
 assumptions. A human, a script and an edited recording can produce the same pictures.
 A mismatch can come from timing, an unmodelled button combination, a different ROM,
@@ -1784,6 +1792,54 @@ The review samples boundaries and representative pictures. The JSON
 records every alignment, including proposed rows outside the accepted
 segments and null rows with no match. Only the segments passed the filters.
 Both `review` and `no_segment` are normal outcomes with exit 0.
+
+### Search the missing rooms
+
+The [Badabun demonstration](../docs/sentar/badabun.md) combines a known
+TAS, a room search and independent visual checks. For the same analysis,
+use the 1920×1080 copy of the [original upload](https://www.youtube.com/watch?v=OWn0XgBJuLI),
+the standalone NTSC cartridge specified in [the SMB profile](lifts/smb.json),
+FFmpeg, Ratnes and a C compiler on the machine doing the search. Pick new
+output paths. The optional builder runs the ROM and lift in its sandbox.
+
+```sh
+game='Super Mario Bros. (World).nes'
+python3 tools/sentar scan "$game" original.mp4 --preset badabun \
+    --recover rooms --audio --timeline alignment.csv --test-pair longest \
+    --review review.html -o report.json
+python3 tools/sentar verify "$game" original.mp4 rooms/1-1-000429.rnm
+```
+
+The preset selects the [klmz 1080M input file](examples/klmz-1080m.rnm),
+game rectangle, hidden regions, timer box and opposition check for this
+particular upload. For other recordings, supply `--tas` and your own crop.
+The room search currently targets the SMB any% route and known transitions.
+The preset does **not** run a blind reconstruction.
+
+* `--timeline` includes unmatched pictures and intervening reference rows.
+  `--timecode X,Y,W,H` reads the separate drop-frame counter and measures
+  how often it advances, skips a value or freezes. Pass `off` to disable it.
+* `--test-opposites N` changes a whole continuous opposing hold on one
+  axis, tries each single direction and neither, then follows the replay
+  for up to N more rows. `--test-pair ROW` or `longest` checks all 65,536
+  P1 pairs against two exact reference pictures with the same earlier
+  state, P2 and subsequent release. The fixed conditions matter.
+* `--recover DIR` finds rooms between transitions, estimates Mario’s
+  trajectory and searches from the corresponding reference state.
+  `--room-beam` limits retained alternatives per step. The default is 64,
+  doubled for a vine. `--audio` estimates pitch and lag against the replay
+  and adds a score for likely jump sounds. A different mix, an edit or
+  commentary may make these estimates unreliable.
+* Add `--compare-run NAME FILE X,Y,W,H` once per comparison recording.
+  The playfield fit excludes the top band. A separate test looks for
+  disagreements across a horizontal cut in that band.
+* Check `inputs.csv`, `status.csv` and `discrepancies.csv` inside the
+  directory. Each RNM includes a reference prefix, the proposed room and
+  a tail. Keep its JSON alongside it for verification. The compressed
+  RAM streams are simulated. Even a byte-for-byte match between the lift
+  and Ratnes cannot tell you the recorded console’s hidden state.
+
+See the [measurements, examples and limits](../docs/sentar/badabun.md).
 
 ## Compare two recordings
 

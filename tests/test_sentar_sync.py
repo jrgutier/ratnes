@@ -3293,3 +3293,43 @@ class SentarSyncReplay(unittest.TestCase):
         replacements_used = [v["pads"] for v in evidence["repairs"]]
         self.assertEqual(replacements_used, [["......BA"], [".L....BA"], ["R.....BA"]])
         self.assertTrue(all(v["gain"] == 1 for v in evidence["repairs"]))
+
+    def test_scan_overlapping_axes_and_complete_hold_from_one_restore_point(self):
+        import csv
+        keys = [0] * 7 + [1, 2, 0, 3] * 24
+        keys[25:28] = [0xf3, 0xc2, 0xc1]
+        take = frames(self.game, keys, start=0)
+        movie = self.root / "overlap.rnm"
+        movie.write_text("rnm 1\nregion ntsc\npower-on.ram fill:00\npower-on.alignment 0\n"
+                         "port0 gamepad\nport1 gamepad\nport2 none\n")
+        append_inputs(movie, 0, keys)
+        timeline = self.root / "timeline.csv"
+        review = self.root / "overlap.html"
+        result = self.invoke("overlap", take, "--tas", movie, "--min-run", 30,
+                             "--challenge", 0, "--test-opposites", 12, "--timeline", timeline,
+                             "--review", review, command="scan")
+        holds = result["segments"][0]["opposite_holds"]
+        self.assertEqual([(h["axis"], h["movie_start"], h["movie_end"]) for h in holds],
+                         [("P1 LR", 25, 27), ("P1 UD", 25, 25)])
+        self.assertEqual(result["opposition_test"]["frames"], (15 + 13) * 3)
+        self.assertEqual([r["keep"] for r in holds[0]["repairs"]], ["neither", "L", "R"])
+        self.assertEqual([r["keep"] for r in holds[1]["repairs"]], ["neither", "U", "D"])
+        with timeline.open() as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual([r["opposites"] for r in rows if r["opposites"]], ["P1 LR P1 UD", "P1 LR", "P1 LR"])
+        self.assertEqual(rows[25]["reference_p1"], "RLDU..BA")
+        self.assertNotIn("__MODEL__", review.read_text())
+        self.assertNotIn("challenge", result)
+
+    def test_smb_recovery_rejects_an_unrecognized_cartridge(self):
+        self.raw.write_bytes(bytes(256 * 240 * 3))
+        out = self.root / "capture.json"
+        folder = self.root / "candidates"
+        args = [sys.executable, "-B", str(SENTAR), "scan", str(self.game), str(self.raw),
+                "--raw", "--ratnes", RATNES, "--tas", str(SENTAR / "examples" / "klmz-1080m.rnm"),
+                "--recover", str(folder), "-o", str(out)]
+        done = subprocess.run(args, timeout=30, capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("SMB recovery requires the exact ROM", done.stderr)
+        self.assertFalse(out.exists())
+        self.assertFalse(folder.exists())

@@ -109,16 +109,19 @@ def directions(start, axes, variants, original, compare):
     for i, choice in enumerate(variants):
         details["repairs"].append(dict(pads=[format_input(choice[j], players) for j in rows],
                                        **compare(i + 2)))
+    details["status"] = preference(details["repairs"])
+    return details
+
+
+def preference(repairs):
     # A one-pixel translation can reverse a close result. Require the sign
     # and margin to hold over *every* allowed fixed translation of this block.
-    ranges = [repair.get("gain_range", [0, 0]) for repair in details["repairs"]]
-    if all(low > 0.10 for low, high in ranges):
-        details["status"] = "favors_reference"
-    elif any(high < -0.10 for low, high in ranges):
-        details["status"] = "favors_repair"
-    else:
-        details["status"] = "inconclusive"
-    return details
+    ranges = [repair.get("gain_range", [0, 0]) for repair in repairs]
+    if ranges and all(low > 0.10 for low, high in ranges):
+        return "favors_reference"
+    if any(high < -0.10 for low, high in ranges):
+        return "favors_repair"
+    return "inconclusive"
 
 
 def score_blocks(result, view, capture, reference, other, starts, index, width, pads):

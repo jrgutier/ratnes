@@ -24,7 +24,7 @@ def sample_rows(rows, spans):
     return sorted(selected)[:28]
 
 
-def page(report, view, capture, reference):
+def page(report, view, capture, reference, assets=None):
     rows, spans = report["pictures"], report["segments"]
     start = rows[0]["video_frame"]
     comparison = report["mode"] == "compare"
@@ -36,8 +36,14 @@ def page(report, view, capture, reference):
         images = panels(view, capture.picture(frame - start), reference.picture(j), report["shift"])
         samples.append(dict(row=row, images=images))
     model = dict(first=start, count=len(rows), compare=comparison, samples=samples, totals=report.get("summary"),
-                 pace=report.get("pace"),
+                 pace=report.get("pace"), pair=report.get("pair"), timecode=report.get("timecode"),
                  segments=[{k: v for k, v in s.items() if k != "blocks"} for s in spans],
                  reference=ref["video_sha256" if comparison else "tas_sha256"], settings=report["settings"])
     template = Path(__file__).with_name("scan.html").read_text(encoding="utf-8")
-    return template.replace("__MODEL__", json.dumps(model, allow_nan=False).replace("<", "\\u003c"))
+    markup = ""
+    if assets is not None:
+        from . import smb_review
+        model["recovery"] = smb_review.model(report, capture, reference, assets)
+        markup = smb_review.markup()
+    encoded = json.dumps(model, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
+    return template.replace("<!-- recovery -->", markup).replace("__MODEL__", encoded)

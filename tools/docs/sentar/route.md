@@ -1,0 +1,343 @@
+# Search an SMB route from power-on
+
+`sentar route` can measure a short 1-1 clip automatically, read a longer
+video with a [guide](#measure-a-guided-tv-recording), or use an existing
+measurement plan. Every search starts at reset, looks for inputs, records
+an RNM and plays that RNM in a second instance of Ratnes. It never takes
+a reference movie, a savestate or RAM edits.
+
+Use the standalone cartridge identified by the SHA-256 in
+[`lifts/smb.json`](../../sentar/lifts/smb.json). The Linux machine that runs
+Ratnes also needs Python 3 and a C compiler for the existing
+[SMB lift](../../lift/exact/lift.h). FFmpeg and FFprobe are used on the video
+side. Use a new output directory for each experiment.
+
+## Try the automatic opening
+
+Start with the first picture showing 400 in 1-1. For a 30 fps recording whose
+first such frame is 920, this selects about five seconds.
+
+```sh
+python3 tools/sentar route game.nes --video run.mp4 --skip 920 --frames 156 \
+  --crop 0,0,768,720 --pictures --states --probe 2 -o opening
+```
+
+The crop is an example. Replace it with the gameplay rectangle in your file.
+For a fixed camera, replace the crop with `--locate-screen` to find and
+straighten the TV using just the opening picture and the cartridge.
+Use `--corners` for a perspective view, or `--raw --fps 30` with already
+rectified 256×240 RGB24 pictures. With compressed video the default uses
+presentation timestamps. Raw input defaults to one picture per emulated
+frame. An emulator capture with exact frame cadence can use `--fps native`.
+Check the resulting pictures even if all RAM checks pass.
+
+### Find the TV in a stream
+
+For an already trimmed recording, try this on the first 156 pictures.
+Node.js is required on the video host. No npm packages are needed.
+
+```sh
+python3 tools/sentar route game.nes --video stream.mkv --locate-screen \
+  --frames 156 --pictures -o opening-tv
+```
+
+Use `--measure-only` to skip search and save detections for a longer clip.
+You can also pass `--locate-screen` with a guide that omits `crt`. The
+first selected picture must show the opening of 1-1 with the HUD and
+terrain visible. A crop, perspective correction or manual CRT calibration
+replaces the automatic camera fit.
+
+Sentar finds the sky, renders the opening on the supplied cartridge and
+matches the HUD, hills and cloud. It refines a smooth cubic map using
+local correlations. `camera.json` records the fitted `crt`, the initial sky
+rectangle and the number of retained matches per quadrant (top left, top
+right, bottom left, bottom right). Patches overlap. Counts describe the fit
+and do not measure independent accuracy. Inspect the rectified `opening.ppm`
+especially near the middle, where blank sky leaves little texture for
+calibration. A moving camera, overlays, a different opening or a large
+blue background outside the game can defeat the fit.
+
+### Opening search limits
+
+The opening detector looks for small Mario and ground scroll in 1-1. A
+contrast detector helps with dark TV pictures. A short sprint on the same
+cartridge estimates the movement of the camera, with at most four ticks of
+correction to the recording clock. A repeated picture can map to the same
+tick. The search assumes forward running, broadens the possible controls
+near the first pipe, and renders an extra row so the final measured sprite
+can be displayed. The automatic path is limited to the first 501 nominal
+NTSC pictures. Waiting, a different route, a different character size or a
+poor camera fit can require different measurements.
+
+For the repository builder, put `--builder` on the command and use a ROM path
+already inside its sandbox. The host transfers the measurement plan. To
+select a particular build use `--ratnes /work/build/ratnes-fast` if available.
+
+## Measure a guided TV recording
+
+`--guide` adds a detector for longer clips and recordings of a curved screen.
+It requires Node.js on the video host. No npm packages are needed. The
+builder still runs only the Python helper, Ratnes and the lift. A separate
+calibration from the same cartridge learns small-player poses with a few
+constant controls in the first room. The detector extracts the font from
+that cartridge too. The route starts over at power-on.
+
+### First look at a clip
+
+For a clip with at least 150 pictures, save this as `camera.json`.
+
+```json
+{"version": 1, "frames": 150}
+```
+
+```sh
+python3 tools/sentar route game.nes --video run.mp4 --skip 920 \
+  --guide camera.json --measure-only -o detected
+```
+
+Use a crop or corners as needed. The detector will otherwise see the whole
+picture. `origin` labels the first selected picture in the guide and defaults
+to zero. For a cut from a longer recording, `origin` can be 920 even when
+`--skip` is zero. Only `--skip` discards decoded frames.
+
+Inspect `features.jsonl.gz`, which contains one JSON record per source
+picture, including pictures discarded by the search. `i` is the label.
+`seconds` is relative to the first picture, or null for native rate.
+`source.json` records the first timestamp and digests for the rectified
+pictures, timing and templates. Save a separate digest of the source
+file for provenance.
+
+* `pose` ranks up to five [x, y, template, strength, facing] candidates.
+  Template numbers refer to calibration order. Facing is the right-facing
+  score minus the left-facing score. Strength is a correlation score,
+  without a probabilistic interpretation.
+* `main` and `bottom` give motion costs at shifts from −2 through +16 pixels.
+  The lowest cost suggests a scroll increment. Static floors can be
+  uninformative. A single bad shift can offset all later positions until
+  the next landmark.
+* `hud` contains ten template scores per digit for score (`s`), coins
+  (`c`), world and level (`w`) and time (`t`). The selected numbers in the
+  plan require each digit to reach 630 with a margin of 33. Keep the
+  raw scores to check fades, bloom and confusing shapes.
+
+### Add a search
+
+The following guide illustrates an opening at 30 fps. The clock assumes
+two completed updates between pictures. Check it against the source,
+particularly at stalls and transitions. It is just an example.
+
+```json
+{
+  "version": 1, "origin": 920, "frames": 150, "stride": 2,
+  "groups": {
+    "opening": {
+      "span": [920, 1069], "ticks": [[920, 1]], "scroll": [[920, 0]],
+      "offsets": [[920, 0.5, 0.5]], "floor": 650
+    }
+  },
+  "stages": [
+    {"name": "first room", "method": "beam", "mode": "opening",
+     "observations": "opening", "width": 64, "end": 300}
+  ]
+}
+```
+
+```sh
+python3 tools/sentar route game.nes --video run.mp4 --skip 920 \
+  --guide opening.json --states --pictures --probe 2 -o search
+```
+
+The guided search saves the guide, detections, measured plan and replay.
+With `--measure-only`, a complete guide also writes `measurements.json`.
+A guide chooses the clock, eligible detections and search windows. It can
+be sensitive to the recording, decoder and route. Keep the guide with the
+result and disclose any adjustments made after watching the replay.
+
+The optional `boot` and `stages` have the same meaning as in a plan below.
+Each group provides a span of source pictures, inclusive at both ends.
+Its sparse annotations are ordered by source picture.
+
+| Setting | Effect |
+| --- | --- |
+| `ticks` | [picture, tick] resets the clock. By default tick 1 is at `origin`. Each picture adds `stride` ticks (default 2). For a repeated picture the new tick can equal the previous one. Source PTS are recorded separately. |
+| `scroll` | [picture, pixels] sets an absolute landmark. Following pictures add the measured shift in `track` (`bottom` or `main`). −1 masks scroll until a new landmark. Scroll starts masked. |
+| `offsets` | [picture, dx, dy] subtracts a residual calibration offset of at most four pixels per axis from this and later poses. |
+| `floor`, `hide` | Mask poses weaker than the threshold, or in any listed [first, last] span. |
+| `select` | [picture, window, rank] uses a specific detection. Rank starts at 0. The default is the first in `full`. A missing explicit alternative fails the search. |
+
+For small or partly obscured sprites, an optional top-level `windows`
+list enables a second pass within a box. For example,
+`[["ledge", 950, 961, 48, 24, 84, 89]]` adds `boxes.ledge` at pictures
+950 to 961. The box limits the scan for the top-left of the sprite in
+rectified NES coordinates, starting at (48, 24) with x < 84 and y ≤ 89.
+The local refinement can move the match up to three more pixels.
+
+### Curved screens
+
+If the corners line up but the middle bows out, replace the crop options
+with a top-level `crt` object. This example is an undistorted 768×720
+rectangle at (100, 0). Supply your own calibration for a curved TV.
+
+```json
+{
+  "box": [100, 0, 868, 720],
+  "model": [[484,384,0,0,0,0,0,0,0,0], [360,0,360,0,0,0,0,0,0,0]]
+}
+```
+
+`box` is [left, top, right, bottom] in the camera picture, excluding the
+last two bounds. The two coefficient rows predict source x and y from
+rectified coordinates. Normalize each screen point to u = (x − 128)/128
+and v = (y − 120)/120, then take the dot product of each row with
+[1, u, v, uv, u², v², u³, u²v, uv², v³]. Fit the rows to visible screen
+landmarks distributed across the image. A plane needs only the first
+three terms. The decoder uses a fixed camera, BT.601 conversion, 3×
+oversampling and an area reduction to 256×240. Recalibrate after a camera
+move. This operation does not remove scanline artifacts or restore lost
+pictures.
+
+## Search longer sections
+
+The opening command writes `measurements.json`. Use the same file to repeat
+the search, examine the timing choices or add more stages.
+
+```sh
+python3 tools/sentar route game.nes --plan opening/measurements.json \
+  --states --pictures --lift-probe 6 --probe 2 -o audited
+```
+
+The plan is JSON. It consists of `version` (1), `boot` (neutral ticks before
+Start), `observations` (named arrays of measurements), and `stages` (an
+ordered list). This minimal example illustrates the units and field order.
+
+```json
+{
+  "version": 1,
+  "boot": 26,
+  "observations": {
+    "start": [
+      [920, 1, 40, 193, 0, 0, 0, 400, 1000, 0],
+      [921, 3, 40, 193, 0, 0, 0, 400, 1000, 0]
+    ]
+  },
+  "stages": [
+    {"name": "first room", "method": "beam", "mode": "opening",
+     "observations": "start", "width": 64, "end": 4}
+  ]
+}
+```
+
+Each observation holds the following numbers in order.
+
+| Field | Meaning |
+| --- | --- |
+| Source picture | Zero-based index in the nominated video |
+| Tick | Estimated completed game update, with tick 0 at entry to the first room |
+| X, Y | Top left of the prepared player sprite in NES pixels |
+| Scroll | Horizontal camera position, negative if missing |
+| Coins, score, timer | Readings from the HUD, each negative if missing |
+| Strength | Pose confidence in detector units, negative to mask the pose |
+| Facing | Right minus left template score, zero for no preference |
+
+These observations can come from a detector or an analyst. Record the
+crop, clock anchors, any corrections, unreadable intervals and the source
+digest with the plan. A guided run depends on those choices. Keeping a
+separate set of observations out of the search helps test the result.
+
+Every stage has a descriptive `name` and a `method`. By default it follows
+the previous stage. An optional `through` keeps a prefix of the path already
+found, counted in ticks after room entry. This permits a local retry before
+a collision or a doorway. The path up to the retry always comes from this
+search. A score in the table below is the displayed points value.
+
+| Method | Search and required fields |
+| --- | --- |
+| `beam` | Branch one tick at a time with `observations`, `width` and inclusive `end`. |
+| `pole` | Revisit a staircase jump and branch at the flag base. Use `observations`, `score`, and optionally `timer`, `contact` or `reach`. |
+| `warp` | Search the lower warp room from a prefix before takeoff. Set `observations`, `take`, `reverse`, expected landing tick `land`, latest entry tick `end` and source picture range `crop`. |
+| `upper` | Search upper warp platforms with `observations`, `reverse`, hidden tick range `hidden` and one-based target `world`. |
+| `clip` | Search a low ceiling using `take`, `reverse`, `end`, target `scroll`, maximum `coins` and minimum world coordinate `min_x`. Optional `screen_x` searches releases after braking to line up the player as well as the camera. With `screen_x`, set `backwards` to `true` for a jump facing left. |
+| `pipe` | Revisit the last jump to preserve `destination` through a pipe. Supply `end` (target entry tick) and `scroll` just before entry. |
+| `short` | Search a short jump in `take` and a descending pipe entry. |
+| `phase` | Test title delays in `delays` using projectile `marks` of the form [tick, signed velocity, screen Y, world X]. Replay the generated prefix at the selected delay. |
+| `landing` | Begin just before a jump from rest. Search a second launch near tick `second` and require mode 5 at `contact` and `score` at `end`. Use `observations` to rank the surviving paths. |
+| `retime` | Reconsider each A press that caused a jump in the generated route. Use `observations`, optionally `reach` and `settle`. |
+
+The optional `retime` pass works well after registering a first replay
+against the recording. Each start and release can move by up to `reach`
+ticks (default 3, maximum 8). The pass keeps nearby presses separate
+and leaves every other button unchanged. New paths compete on pose,
+scroll, score and coins with a small penalty for changing timing. Each
+one must rejoin the original lifted state within `settle` ticks of the
+original launch (default 360, maximum 2000). Some improving candidates
+can be pruned for cost. `edits` in the stage report lists the old press
+and release, the replacement press and release, number of simulated
+ticks through rejoin, and the old and new costs in that window.
+Releases are exclusive. A complete lift rejoin can still leave a
+different APU or PPU state. Compare the new uninterrupted playback
+with the source before adopting it.
+
+Timing ranges are inclusive pairs. The stages implement particular route
+hypotheses for this cartridge. A failed search can mean the window or
+hypothesis is wrong. It does not establish impossibility.
+
+Beam modes are `opening`, `run` (default), `score`, `castle` and `swim`.
+The latter two handle wrapping castle scroll. The swim search keeps
+fractional movement and stroke timing when choosing which states to retain.
+`offset` shifts the observation ticks and end. Within the stage, `windows`
+contains [first, last, pool] entries in the unshifted clock. The pools are
+`BASE` (run and jump), `ACCEL` (also brake and release), `WALK`,
+`ENTER` (also try Down) and `IDLE`. All exclude simultaneous opposites.
+Optional `facing` specifies a penalty for a clear sprite flip mismatch.
+
+Additional soft constraints are available for guided retries.
+
+* `goals` rewards engine modes with [first, last, mode, reward].
+* `expect` uses [first, last, field, value, penalty]. The read-only fields
+  are `state`, `face`, `speed`, `y`, `screen_x` and `destination`.
+* `coin_after` with `coins`, or `points_after` with `points` and optional
+  `points_stop`, biases the search toward a HUD reading. HUD observations
+  are retained for review. The beam does not enforce every digit by default.
+* `destination` favors a pipe destination. `turn` gives earliest brake,
+  latest brake and release tick with `dest` as the room target.
+* `register` requests the automatic opening clock fit on the first stage.
+
+## What was verified
+
+An SMB lift step is a completed interrupt handler. A Ratnes display row
+can land in the middle of one. Sentar holds the same input across such
+rows, compares **all 2,048 RAM bytes** at completion, then checks the
+completed states again while playing the saved RNM from power-on.
+Those comparisons establish internal consistency of this candidate.
+The camera never measured all those bytes.
+
+| Output | How to read it |
+| --- | --- |
+| `replay.rnm` | Recovered movie including synthetic startup, P1 only. |
+| `report.json` | Search stages, clock and digests. In direct-video mode it includes per-picture RGB errors after cropping and registration. |
+| `rows.csv` | One row per displayed frame, zero-based. Blank tick cells mark reset lead-in or partial updates. Button order is `RLDUTSBA`. |
+| `ram.bin` | 2,048 bytes after each row at byte offset 2048 × row. Treat the RAM on partial updates as transient. |
+| `replay.wav` | Ratnes output, mono signed 16-bit 48 kHz. CSV sample limits are half-open. |
+| `states.bin` | With `--states`, complete serialized Ratnes states. Extract one using the offset and length from the CSV and use the same build. A restored pipe starts a fresh output resampler. |
+| `screens.idx.gz` and `palette.rgb` | With `--pictures`, sequential 256×240 indexed pictures and the RGB lookup table. |
+| `lift.json.gz` | With `--lift-probe N`, lists of [alternate P1 mask, ticks to rejoin], starting at tick 1. |
+| `alternate-*.rnm` | Only combined variants that passed a separate power-on picture and audio comparison on every row. |
+
+The lift probe tests 144 masks per step including the original. Each
+substitution keeps subsequent inputs fixed. It must reproduce the sprite
+table, camera, HUD memory and engine mode at intermediate ticks and rejoin
+the entire lifted state within N ticks. The lift omits the PPU and APU.
+
+The full-console `--probe N` tests individual button flips from the same
+saved machine. It requires equal pictures, audio and final serialized
+state over up to N rows, truncated at the movie end. `interchangeable_bits`
+shows those local flips. A blank means untested. Dots mean no passing flip
+under this test. Combining arbitrary flips can fail. Sentar also tries
+disjoint edits and a sequence with fewer short pulses, then checks each
+complete alternate against the original replay from reset, including audio.
+
+**No missing alternative proves a unique press.** A valid movie can
+contain one-frame taps that were unnecessary. A movie reaching the same
+finish can also diverge from the recording in the middle. Inspect the
+video, score, timer, movement and sound separately before drawing any
+conclusion about a run.

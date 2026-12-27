@@ -42,8 +42,12 @@ footer{padding-top:15px;border-top:1px solid var(--rule);font-size:13px;overflow
 <div id="timeline"><i id="cursor" hidden></i></div>
 <p id="speed" hidden></p>
 <p id="totals" hidden></p>
+<p id="timecode" hidden></p>
+<p id="pair" hidden></p>
+<!-- recovery -->
+<h2>Alignment</h2>
 <div class="scroller">
-<table><thead><tr><th>Recording</th><th>Reference</th><th>Pictures</th><th>Distinct changes</th><th>Motion</th><th>RGB error</th><th>vs hold</th><th>vs release</th></tr></thead><tbody></tbody></table>
+<table id="spans"><thead><tr><th>Recording</th><th>Reference</th><th>Pictures</th><th>Distinct changes</th><th>Motion</th><th>RGB error</th><th>vs hold</th><th>vs release</th></tr></thead><tbody></tbody></table>
 </div>
 <p id="criteria"></p>
 <p id="challenge"></p>
@@ -58,7 +62,18 @@ An advantage over these alternatives cannot rule out other input histories.</p>
 <th>Inconclusive</th><th>Skipped</th></tr></thead><tbody></tbody></table>
 </div>
 </details>
-<section hidden>
+<details hidden id="holds">
+<summary>Whole holds of opposite directions</summary>
+<p>Keep one direction or neither throughout each hold. All other inputs stay fixed.
+Each range shows the change in fit across the selected screen shifts.
+Positive favors the original replay. A dash means too little changed to compare.
+Unsampled rows come from the reference movie.</p>
+<div class="scroller">
+<table><thead><tr><th>Picture and time</th><th>Movie rows</th><th>Axis</th><th>Rows sampled</th>
+<th>Tested through</th><th>Gain by replacement</th><th>Result</th></tr></thead><tbody></tbody></table>
+</div>
+</details>
+<section id="selection" hidden>
 <nav><h2>Selected comparisons</h2><div class="row"><button id="prev">Previous</button>
 <select id="choose" aria-label="Sample picture"></select><button id="next">Next</button></div></nav>
 <div id="panels">
@@ -74,14 +89,31 @@ An advantage over these alternatives cannot rule out other input histories.</p>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
-const {first,count,segments,samples,settings,reference,compare,totals,pace} = JSON.parse($("#model").textContent);
+const {first,count,segments,samples,settings,reference,compare,totals,pace,recovery,timecode,pair} =
+  JSON.parse($("#model").textContent);
 const percent = n => (n * 100).toFixed(1) + "%";
 const blocks = trial => trial ? trial.favored + " / " + trial.visible + " / " + trial.tested +
   (trial.contradicted ? " (−" + trial.contradicted + ")" : "") : "—";
 const time = n => n==null ? "" : " (" + n.toFixed(3) + " s)";
 const position = n => percent((n-first)/count);
 $("#source").textContent = compare ? "The comparison uses two recordings and no controller data." :
-  "All buttons shown come from the supplied movie.";
+  recovery ? "The searches replay separately from prefixes of the supplied movie." :
+    "All buttons shown come from the supplied movie.";
+if(timecode){
+  $("#timecode").hidden = false;
+  $("#timecode").textContent = timecode.status === "frozen" ?
+    "Timer · 00;00;00 to " + timecode.final_label + " in " + timecode.elapsed.toFixed(3) +
+    " s of footage. " + timecode.changes.length + " advances other than one after drop-frame correction, " +
+    timecode.unreadable + " unreadable pictures." : "Timer check inconclusive.";
+}
+if(pair){
+  $("#pair").hidden = false;
+  $("#pair").textContent = pair.status === "tested" ?
+    "Movie row " + pair.movie_start + " · " + pair.matches + " of " + pair.tested +
+    " input pairs reproduce both TAS pictures. " + pair.matches_without_opposites +
+    " match without opposite directions. The prefix, second controller and third-row release are fixed." :
+    "No comparable three-row window found.";
+}
 $("#first").textContent = first;
 $("#last").textContent = first+count-1;
 $("#hash").textContent = "Reference SHA-256  " + reference;
@@ -114,7 +146,7 @@ $("#criteria").textContent = "At least " + settings.min_run + " consecutive pict
   ". Maximum mean RGB error per picture " + settings.max_mae +
   ". Average worst-tile conflict limit " + settings.max_conflict + " of 64 pixels.";
 if(settings.smooth) $("#criteria").append(" Scene search used 4×4 averages. Errors use the full visible pixels.");
-if(!settings.challenge) document.querySelectorAll("th:nth-last-child(-n+2)").forEach(th=>th.hidden=true);
+if(!settings.challenge) document.querySelectorAll("#spans th:nth-last-child(-n+2)").forEach(th=>th.hidden=true);
 $("#challenge").textContent = settings.challenge ?
   "The last columns show blocks favoring the movie / blocks with a visible change / all " +
   settings.challenge + "-row blocks. Parentheses count blocks favoring the altered inputs. " +
@@ -125,7 +157,7 @@ for(const s of segments){
   band.style.left = position(s.video_start);
   band.style.width = percent(s.pictures/count);
   $("#timeline").append(band);
-  const tr = $("tbody").insertRow();
+  const tr = $("#spans tbody").insertRow();
   const target = compare ? s.reference_start+"–"+s.reference_end+time(s.reference_time_start) :
                            s.movie_start+"–"+s.movie_end;
   const counts = settings.challenge ? [blocks(s.hold),blocks(s.release)] : [];
@@ -134,6 +166,18 @@ for(const s of segments){
     tr.insertCell().textContent = v;
   }
   const d = s.directions;
+  for(const hold of s.opposite_holds || []){
+    $("#holds").hidden = false;
+    const trial = $("#holds tbody").insertRow();
+    const gains = hold.repairs.map(r => r.keep + " " +
+      (r.gain_range ? r.gain_range.map(g => g.toFixed(3)).join(" to ") : "—"));
+    const start = hold.begin ? (hold.begin.sampled ? "" : "~") + hold.begin.at + time(hold.begin.time) :
+      s.video_start+"–"+s.video_end;
+    for(const v of [start,hold.movie_start+"–"+hold.movie_end,hold.axis,
+                    hold.sampled_rows,hold.tested_through,gains.join(" · "),hold.status.replace(/_/g," ")]){
+      trial.insertCell().textContent = v;
+    }
+  }
   if(d && Object.values(d).some(Boolean)){
     $("#directions").hidden = false;
     const trial = $("#directions tbody").insertRow();
@@ -150,7 +194,7 @@ function show(i){
   choice.selectedIndex = i;
   $("#cursor").hidden = false;
   $("#cursor").style.left = position(row.video_frame);
-  document.querySelectorAll("img").forEach((image,j)=>image.src=images[j]);
+  document.querySelectorAll("#panels img").forEach((image,j)=>image.src=images[j]);
   const score = row.motion_score===null ? "insufficient change" : percent(row.motion_score) + " motion overlap";
   const target = compare ? "reference " + row.reference_frame + time(row.reference_time) :
     "movie row " + row.movie_frame + "  ·  reference pad " + row.reference_pad;
@@ -159,7 +203,7 @@ function show(i){
     (row.conflict_pixels===null ? "" : "  ·  peak conflict " + row.conflict_pixels + "/64");
 }
 if(samples.length){
-  $("section").hidden=false;
+  $("#selection").hidden=false;
   for(const s of samples) choice.add(new Option("Picture " + s.row.video_frame));
   choice.onchange = ()=>show(choice.selectedIndex);
   $("#prev").onclick = ()=>show(choice.selectedIndex-1);

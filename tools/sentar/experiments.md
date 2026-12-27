@@ -1,6 +1,6 @@
 # What can sentar recover?
 
-These experiments use selected clips from two **known** source movies.
+These experiments use a generated test cartridge and two **known** source movies.
 We used recordings from ratnes and Mesen and checked the results with the
 development build of ratnes. Several experiments use input sets or thresholds
 chosen after inspecting the source. They show what is possible on these
@@ -9,6 +9,8 @@ clips. They give no estimate of accuracy on arbitrary runs or real cameras.
 | Experiment | Result to look for |
 | --- | --- |
 | [Test cartridge](#when-the-buttons-are-visible) | 12/12 bytes recovered uniquely from noisy H.264 |
+| [Long noisy recording](#five-minutes-of-noisy-input-recovery) | 18,000/18,000 controller bytes recovered and checked independently |
+| [Scanning a TAS](#scanning-a-full-movie-and-locating-edits) | Aligned all 6,056 pictures of a known reference and found both edits in a 30 Hz cut |
 | [Opening from power-on](#from-power-on) | 270/270 pictures restored, 245/270 pad bytes |
 | [Later gameplay](#later-gameplay-with-the-default-inputs) | Reopening the last 30 rows corrected a drift at the end |
 | [Different emulator](#independent-mesen-recording) | Different colors still permitted the same picture sequence in ratnes |
@@ -80,6 +82,174 @@ Smallest per-picture outlier budget is 0. Without opposing directions, no match 
 Every match has 1 inferred row with opposing directions.
 All matches require opposing directions on movie row 8.
 00 ff a5 5a 01 02 04 08 10 20 40 80
+```
+
+## Five minutes of noisy input recovery
+
+The same test cartridge also lets us check a much longer trace with ground
+truth. Each of the 18,000 pictures comes from a known input. Holds last
+18–75 rows. There are 20 distinct button combinations and 363 changes.
+Scaling, uniform noise and H.264 compression changed **every picture**.
+
+`--track 30` recovered **18,000/18,000 pad bytes** with all 256 choices
+available. It took 29,264 trials and 364 corrections, including the first
+press. The fresh replay's mean RGB error was 0.10636 and its largest
+8×8 mean was 11.95312. The search stopped at the first complete solution.
+This test checks the output against an independent input log. It does not
+check uniqueness or predict accuracy on games with hidden state.
+
+Use a fresh scratch directory after building as above. The short zlib pipe
+keeps the uncompressed video off the network. The key file is used to
+generate and check the video. The search has access to the ROM and MP4.
+
+```sh
+export TMPDIR="$(mktemp -d "$HOME/nas/mini/scratch/sentar.XXXXXXXX")"
+set -e -o pipefail
+PYTHONPATH=tests python3 -B - <<'PY'
+from pathlib import Path
+from test_sentar import sprite_rom
+import os,random
+d = Path(os.environ["TMPDIR"])
+rng = random.Random(570)
+keys = bytearray()
+while len(keys) < 18000:
+    pad = rng.choice([0, 16, 32, 64, 128]) | rng.randrange(4)
+    keys.extend(bytes([pad]) * rng.randint(18, 75))
+(d / "buttons.nes").write_bytes(sprite_rom())
+(d / "buttons.keys").write_bytes(keys[:18000])
+PY
+tools/builder.sh run env RATNES=/work/build/ratnes-dev PYTHONPATH=tests python3 -B -c '
+import sys,tempfile,zlib
+from pathlib import Path
+from test_sentar import RATNES, sprite_rom
+from tools.sentar.vision import Renderer
+from tools.video.pipe_client import PipeSession
+with tempfile.TemporaryDirectory() as folder:
+    rom=Path(folder,"test.nes")
+    rom.write_bytes(sprite_rom())
+    with PipeSession([RATNES],str(rom)) as pipe:
+        render=Renderer(pipe.lut)
+        pipe.step_n(7)
+        z=zlib.compressobj(1)
+        for key in sys.stdin.buffer.read():
+            sys.stdout.buffer.write(z.compress(render.rgb(pipe.step(key)[0])))
+        sys.stdout.buffer.write(z.flush())
+' < "$TMPDIR/buttons.keys" | python3 -B -c '
+import sys,zlib
+z=zlib.decompressobj()
+for block in iter(lambda:sys.stdin.buffer.read(8192),b""):
+    sys.stdout.buffer.write(z.decompress(block))
+assert z.eof
+' | ffmpeg -nostdin -v error -f rawvideo -pix_fmt rgb24 -s 256x240 -r 60 -i pipe:0 \
+    -vf 'scale=512:480:flags=neighbor,noise=alls=14:allf=t+u:all_seed=37' \
+    -c:v libx264 -pix_fmt yuv420p -crf 28 -threads 3 "$TMPDIR/five-min.mp4"
+python3 -B tools/sentar --builder --send-rom "$TMPDIR/buttons.nes" "$TMPDIR/five-min.mp4" \
+    --start 7 --fps native --track 30 --pads all --rewind 16 --max-trials 120000 \
+    --keep-prefix --progress 2000 --review "$TMPDIR/five-min.html" -o "$TMPDIR/five-min.rnm"
+python3 -B - <<'PY'
+from tools.video.movie_util import inspect_movie
+from pathlib import Path
+import os
+d = Path(os.environ["TMPDIR"])
+pads = inspect_movie(str(d / "five-min.rnm")).pads
+assert bytes(p[0] for p in pads[7:]) == (d / "buttons.keys").read_bytes()
+print(len(pads) - 7, "matching pad bytes")
+PY
+```
+
+## Scanning a full movie and locating edits
+
+This time we give sentar the TAS and ask where it fits. The control uses
+**all 6,056 rows** of the repository's Mario movie, rendered at an artificial
+60 Hz to introduce a small clock difference. A second encode takes three
+parts out of order and drops every other frame. We supply no start time,
+cut points or crop rectangle to the scanner.
+
+| Recording | Expected source | Result |
+| --- | --- | --- |
+| Uncut | 0–6,055 | One span. 5,999 exact row numbers, 57 one row early with identical reference pictures |
+| Cut, pictures 0–299 | 320, 322, …, 918 | 300/300 row numbers correct |
+| Cut, pictures 300–599 | 2,700, 2,702, …, 3,298 | 300/300 correct |
+| Cut, pictures 600–899 | 1,450, 1,452, …, 2,048 | 300/300 correct |
+
+On the full clip, the original inputs beat the hold intervention on 90
+of 90 visibly affected blocks. They beat release on 114 of 114. Of 504
+complete blocks, most did not change visibly. For opposing directions,
+nine blocks favored the original over all tested replacements, two were
+inconclusive and three exceeded the three-axis search limit.
+
+The last piece of the cut recording had the highest motion overlap (0.915).
+**None of its 49 blocks** responded visibly to holding or releasing the
+buttons. The scanner can find the right picture sequence even in a section
+with little evidence about the inputs.
+
+Use a new scratch directory and the same builder as above. First render
+and encode the two inputs.
+
+```sh
+export TMPDIR="$(mktemp -d "$HOME/nas/mini/scratch/sentar.XXXXXXXX")"
+set -eo pipefail
+rom='/games/Super Mario Bros. (World).nes'
+movie=runs/mario-3416.fm2
+tools/builder.sh run python3 -B -c '
+import sys, zlib
+from tools.sentar.vision import Renderer
+from tools.video.pipe_client import PipeSession
+rom, movie = sys.argv[1:]
+with PipeSession(["/work/build/ratnes-dev"], rom, movie=movie) as pipe:
+    renderer = Renderer(pipe.lut)
+    z = zlib.compressobj(1)
+    for row in range(pipe.movie_total):
+        video, audio = pipe.step_movie()
+        sys.stdout.buffer.write(z.compress(renderer.rgb(video)))
+    sys.stdout.buffer.write(z.flush())
+' "$rom" "$movie" | python3 -B -c '
+import sys,zlib
+z = zlib.decompressobj()
+for block in iter(lambda:sys.stdin.buffer.read(8192),b""):
+    sys.stdout.buffer.write(z.decompress(block))
+assert z.eof
+' | ffmpeg -nostdin -v error -f rawvideo -pix_fmt rgb24 -s 256x240 -r 60 -i pipe:0 -pix_fmt bgr0 -c:v ffv1 "$TMPDIR/full.mkv"
+ffmpeg -nostdin -v error -i "$TMPDIR/full.mkv" \
+    -vf 'scale=640:480:flags=neighbor,pad=854:480:106:0,noise=alls=8:allf=t+u' \
+    -pix_fmt yuv420p -c:v libx264 -crf 24 -threads 3 "$TMPDIR/long.mp4"
+ffmpeg -nostdin -v error -i "$TMPDIR/long.mp4" \
+    -filter_complex '[0:v]split=3[a][b][c];
+    [a]trim=start_frame=320:end_frame=920,setpts=PTS-STARTPTS[v1];
+    [b]trim=start_frame=2700:end_frame=3300,setpts=PTS-STARTPTS[v2];
+    [c]trim=start_frame=1450:end_frame=2050,setpts=PTS-STARTPTS[v3];
+    [v1][v2][v3]concat=n=3:v=1:a=0,select=not(mod(n\,2)),setpts=N/(30*TB)[out]' \
+    -map '[out]' -r 30 -c:v libx264 -crf 20 -threads 3 "$TMPDIR/splice.mp4"
+```
+
+Scan both and independently check the reported source positions.
+
+```sh
+for take in long splice
+do
+    python3 -B tools/sentar scan --builder "$rom" "$TMPDIR/$take.mp4" \
+        --tas "$movie" --crop auto -o "$TMPDIR/$take-new.json" --review "$TMPDIR/$take-new.html"
+done
+python3 -B - <<'PY'
+from pathlib import Path
+import hashlib, os, json, subprocess
+d = Path(os.environ["TMPDIR"])
+rows = json.loads((d / "long-new.json").read_bytes())["pictures"]
+cmd = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(d / "full.mkv"),
+       "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
+assert len(rows) == 6056
+with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+    for row in rows:
+        data = proc.stdout.read(256 * 240 * 3)
+        assert len(data) == 256 * 240 * 3
+        assert hashlib.sha256(data).hexdigest()[:24] == row["reference_picture"]
+print(len(rows), "identical source images")
+print(sum(i == r["movie_frame"] for i, r in enumerate(rows)), "exact row numbers")
+cut = json.loads((d / "splice-new.json").read_bytes())["pictures"]
+expected = [start + i*2 for start in (320, 2700, 1450) for i in range(300)]
+assert [p["movie_frame"] for p in cut] == expected
+print(len(cut), "aligned after editing")
+PY
 ```
 
 ## From power-on

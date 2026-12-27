@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 248" role="img" aria-labelledby="title desc">
+  <title id="title">All eight A presses lined up in a 536-picture clip of Kryisu’s run</title>
+  <desc id="desc">The display and blind reconstruction agree on each press. Five releases agree. One inferred hold lasts 118 pictures longer than displayed.</desc>
+  <rect width="960" height="248" rx="12" fill="#f3f5ef"/>
+  <g font-family="system-ui, sans-serif" fill="#182e2f">
+    <text x="28" y="38" font-weight="700" font-size="23">Eight A presses in World 1-1</text>
+    <text x="930" y="36" text-anchor="end" font-size="15" fill="#415d5a">8/8 press times · 5/8 release times</text>
+    <g font-size="15" font-weight="600">
+      <text x="28" y="92">A on display</text>
+      <text x="28" y="151">A inferred</text>
+    </g>
+    <path d="M161 85H923 M161 144H923" stroke="#dbe4df" stroke-width="24"/>
+    <g fill="#46635f" font-size="14" text-anchor="middle">
+      <path d="M161.00 60V166" stroke="#bbc9c1" stroke-dasharray="3 3"/><text x="161.00" y="190">664</text>
+      <path d="M303.16 60V166" stroke="#bbc9c1" stroke-dasharray="3 3"/><text x="303.16" y="190">764</text>
+      <path d="M445.33 60V166" stroke="#bbc9c1" stroke-dasharray="3 3"/><text x="445.33" y="190">864</text>
+      <path d="M587.49 60V166" stroke="#bbc9c1" stroke-dasharray="3 3"/><text x="587.49" y="190">964</text>
+      <path d="M729.66 60V166" stroke="#bbc9c1" stroke-dasharray="3 3"/><text x="729.66" y="190">1064</text>
+      <path d="M871.82 60V166" stroke="#bbc9c1" stroke-dasharray="3 3"/><text x="871.82" y="190">1164</text>
+    </g>
+    <path d="M335.86 72V157" stroke="#81938c" stroke-width="1.5"/>
+    <path d="M367.14 72V157" stroke="#81938c" stroke-width="1.5"/>
+    <path d="M398.41 72V157" stroke="#81938c" stroke-width="1.5"/>
+    <path d="M428.27 72V157" stroke="#81938c" stroke-width="1.5"/>
+    <path d="M480.87 72V157" stroke="#81938c" stroke-width="1.5"/>
+    <path d="M524.94 72V157" stroke="#81938c" stroke-width="1.5"/>
+    <path d="M601.71 72V157" stroke="#81938c" stroke-width="1.5"/>
+    <path d="M867.56 72V157" stroke="#81938c" stroke-width="1.5"/>
+    <rect x="335.86" y="73" width="15.64" height="24" rx="1" fill="#006c62"/>
+    <rect x="367.14" y="73" width="12.79" height="24" rx="1" fill="#006c62"/>
+    <rect x="398.41" y="73" width="8.53" height="24" rx="1" fill="#006c62"/>
+    <rect x="428.27" y="73" width="7.11" height="24" rx="1" fill="#006c62"/>
+    <rect x="480.87" y="73" width="17.06" height="24" rx="1" fill="#006c62"/>
+    <rect x="524.94" y="73" width="38.38" height="24" rx="1" fill="#006c62"/>
+    <rect x="601.71" y="73" width="69.66" height="24" rx="1" fill="#006c62"/>
+    <rect x="867.56" y="73" width="17.06" height="24" rx="1" fill="#006c62"/>
+    <rect x="335.86" y="132" width="28.43" height="24" rx="1" fill="#a84712"/>
+    <rect x="367.14" y="132" width="28.43" height="24" rx="1" fill="#a84712"/>
+    <rect x="398.41" y="132" width="8.53" height="24" rx="1" fill="#a84712"/>
+    <rect x="428.27" y="132" width="7.11" height="24" rx="1" fill="#a84712"/>
+    <rect x="480.87" y="132" width="17.06" height="24" rx="1" fill="#a84712"/>
+    <rect x="524.94" y="132" width="38.38" height="24" rx="1" fill="#a84712"/>
+    <rect x="601.71" y="132" width="237.41" height="24" rx="1" fill="#a84712"/>
+    <rect x="867.56" y="132" width="17.06" height="24" rx="1" fill="#a84712"/>
+    <text x="28" y="190" font-size="14" fill="#46635f">Video frame</text>
+    <text x="28" y="226" font-size="15">Bar length shows how long A stayed down. The longest inferred hold ends 118 pictures late.</text>
+  </g>
+</svg>

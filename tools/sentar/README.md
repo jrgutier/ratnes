@@ -20,7 +20,14 @@ power-on state, palette, camera or a search that discarded the right branch.
 | A clean, long emulator capture | Add `--track 0 --keep-prefix --fps native` | A movie matching the measured pixels up to the first unresolved mismatch |
 | A known opening somewhere in a stream | `python3 tools/sentar sync game.nes video.mp4 --prefix opening.rnm -o times.json` | Candidate video and movie rows and presentation times |
 | A readable controller display | Add `--display profile.json` | A movie based on the display with gaps identified |
+| A test of blind recovery | Add `--check-display profile.json` | Agreement and button timing against a display hidden during search |
 | A possible source TAS | `python3 tools/sentar scan game.nes clip.mp4 --tas reference.fm2 -o scan.json --review scan.html` | Intervals to review against a supplied movie |
+| Two recordings, including a TV and a direct feed | `python3 tools/sentar compare direct.mp4 camera.mp4 -o clocks.json` | A picture-by-picture correspondence without a ROM |
+
+[Synchronize](#synchronize-an-untrimmed-video) · [TV footage](#handle-a-recording) ·
+[Controller displays](#read-or-hide-a-controller-display) · [Long captures](#track-a-long-clean-recording) ·
+[TAS comparisons](#look-for-a-known-tas) · [Two recordings](#compare-two-recordings) ·
+[Limits and reports](#read-the-report)
 
 ### A complete public recording
 
@@ -28,7 +35,8 @@ With [Kryisu’s recorded 4:57.976](https://archive.org/details/4-57_20261130),
 the visible controller and frame counter let sentar reconstruct a full game.
 The first 11 movie rows were assumed idle. The profile read 19,180 distinct
 controller rows, with 264 repeated pictures and 296 gaps. A fresh replay
-reached the ending with 107,850 points. The [display profile](examples/kryisu.json)
+reached the ending with 107,850 points. Download the [movie](examples/kryisu-reconstruction.rnm)
+and [gap list](examples/kryisu-gaps.csv). The [display profile](examples/kryisu.json)
 describes this particular video layout and counter font.
 
 ```sh
@@ -41,9 +49,17 @@ The standalone Super Mario Bros. ROM with a different title wait reached 8-2
 before diverging. The cartridge, menu inputs and start time matter even when the
 opening level looks identical.
 
-[Experiments and reproduction commands](experiments.md) include 270-frame
-recoveries from ratnes and Mesen, a simulated off-axis recording, a two-player
-clip and an exhaustive test of whether two pictures require opposing directions.
+![A press and release comparison over 536 gameplay pictures](examples/kryisu-jumps.svg)
+
+In a second test we masked the display and read it only after replay. All
+eight A presses lined up with the display. Five releases matched. The full
+controller matched on 319 of 536 pictures. See [real recordings](recordings.md)
+for this test, recent Mario runs, a CRT camera, a disputed clip and controls.
+
+[Experiments and reproduction commands](experiments.md) include a five-minute
+generated video with 18,000 known inputs, a reordered 30 Hz recording, a
+comparison with Mesen, a two-player clip and an exhaustive test of whether
+two pictures require opposing directions.
 
 ## Start with a short clip
 
@@ -62,8 +78,12 @@ python3 tools/video export game.nes -m guess.rnm -o replay.mp4
 ```
 
 On a Mac with the project's [builder](../builder.sh), build once and then run
-sentar with `--builder`. It decodes locally and sends just the selected screen
-pictures, timestamps, video hash and search parameters to one builder session.
+sentar with `--builder`. Extraction sends the selected normalized screen
+pictures, timestamps, video hash and search parameters to the builder.
+Masks exclude pixels from scoring. **They do not redact the transferred pictures.**
+The `sync` and `scan` commands render movies on the builder and compare locally.
+Input challenges send selected movie intervals, prior pads and trial controls too.
+`compare` stays entirely local.
 Keep recordings and outputs outside the checkout if you want the original
 files to stay local. Use trusted inputs with the development
 build and set `TMPDIR` on a volume with room for the compressed frame cache.
@@ -74,7 +94,7 @@ python3 tools/sentar --builder /games/game.nes capture.mp4 --frames 120 --refine
 ```
 
 By default the ROM and optional movie paths refer to files already on the
-builder. Use `--send-rom`, `--send-prefix` or `--send-candidate` to transfer the
+builder. Use `--send-rom`, `--send-prefix`, `--send-candidate` or `--send-tas` to transfer the
 corresponding local file to that builder. Each flag sends the **entire** file,
 including every member of a ZIP or any unused rows of a movie. The worker checks its SHA-256 and
 stores it in the sandbox's temporary directory. Keep ROMs outside the checkout.
@@ -99,6 +119,50 @@ All output files must be new. `--report PATH` moves the JSON. All indices are ze
 The movie includes the known opening. Inferred rows start at `start_frame` in the report.
 Run `python3 tools/sentar --help` for all arguments.
 
+### Synchronize an untrimmed video
+
+If the initial controller sequence is known, sentar can find the end of that
+sequence in the stream before inferring the next input. Use a recorded
+opening with `--prefix`, or script a short NTSC opening with `--boot`.
+The example below waits 40 console rows, presses Start for one row, then
+waits 154. This particular opening works for our standalone Mario examples.
+
+```sh
+python3 tools/sentar sync game.nes stream.mp4 --boot .:40,T,.:154 \
+    --frames 1800 --crop auto -o times.json
+python3 tools/sentar game.nes stream.mp4 --boot .:40,T,.:154 \
+    --sync 1800 --crop auto --frames 130 --pads .,R,RB,RBA -o opening.rnm
+```
+
+The first command only locates the start. The second reuses that procedure
+and writes the assumed opening plus the inferred segment. In `sync`,
+`--frames` limits the search, by default to 1,800 pictures. In extraction,
+`--sync N` limits the search and `--frames` counts pictures **after** alignment.
+Both searches begin after `--skip` and can stop at end of file. Use `--start N`
+to take just the first N rows of a prefix. With `--candidate`, specify `--start`
+to separate the known opening from the segment under test.
+
+Sentar looks for a strong change in the last 90 rows of the opening and
+checks the surrounding scene. `--anchor J` selects the transition into a
+particular movie row J. The report shows up to eight ranked matches.
+`anchor_video_frame` and `anchor_movie_frame` locate the change.
+`transition_window_seconds` brackets it between consecutive presentation
+timestamps when available. `video_frame`, `seconds` and `movie_frame` identify
+the first selected observation. All frame indices start at zero.
+
+The elapsed time from the transition sets the frame clock. The fractional
+remainder, `phase`, follows the search into the clip. If a 30 Hz camera misses
+the first unknown console row, `lead` inserts an unobserved input. For manual
+alignment specify `--lead N` instead of `--sync`. Inspect the assumed waiting
+period separately. Matching the start of a level does not determine when
+the console was powered on.
+
+A repeated restart or static menu can leave several times plausible.
+`sync` exits 1 with an `ambiguous` or `no_match` report when it cannot choose.
+Automatic extraction stops before writing a movie in those cases. Narrow
+the interval with `--skip` or select a different anchor. Scores rank
+candidates and have no probabilistic interpretation.
+
 ### Align the start
 
 The first selected picture is the **output of the first unknown input**. By default
@@ -111,7 +175,7 @@ python3 tools/sentar game.nes clip.mkv --prefix opening.fm2 --start 190 \
 ```
 
 - `--skip N` discards N **video pictures** first. `--frames N` takes exactly N more.
-- `--start N` supplies N **console frames** of idle input. With `--prefix`, it instead
+- `--start N` supplies N **console frames** of idle input. With `--prefix`, it
   uses the first N frames of an RNM or FM2 movie. Omitting N uses the entire prefix.
   ratnes checks the ROM binding and writes the power-on settings. Use frame movies
   that [pipe can record](../../docs/pipe-protocol.md), without cycle events.
@@ -124,8 +188,8 @@ python3 tools/sentar game.nes clip.mkv --prefix opening.fm2 --start 190 \
   The default `--pads common` tries 46 choices. These include any zero, one or two directions
   with any combination of A and B, plus Start alone and Select alone.
   `--pads all` includes all 256 bytes. `--pads no-opposites` tries all 144 bytes without
-  Left+Right or Up+Down. This is a search restriction, not a judgment about a
-  controller or a category. No resets, subframe inputs or game-specific RAM rules
+  Left+Right or Up+Down. The allowed inputs depend on the controller and category.
+  No resets, subframe inputs or game-specific RAM rules
   are inferred.
 - Player two stays released by default. `--pads2` takes the same choices as
   `--pads` and tries their Cartesian product. For example, `--pads .,R,RA
@@ -151,10 +215,32 @@ python3 tools/sentar game.nes phone.mp4 --skip 15 --frames 90 \
   Use `--crop X,Y,W,H` for known borders, or `--corners` for the four fixed corners of
   a TV, in source pixels ordered top left, top right, bottom left, bottom right.
   FFmpeg rectifies and area-resamples the screen to 256×240.
+- `--crop sync` uses a large transition in the supplied opening to find a
+  stationary game screen inside a stream layout. Use it with `sync` or
+  `--sync N`. Sentar compares changes in a low-resolution pass, measures
+  the strongest matching rectangle again at full resolution and decodes
+  that rectangle for synchronization. This first pass sees the entire
+  frame. Use a fixed crop for an experiment that must hide an overlay
+  throughout. The geometry estimate can use a different occurrence of
+  the scene than the timing anchor. Check `screen` and `crop` in the sync
+  report. Small sprites, slow fades, a moving camera or a change of
+  layout can defeat detection. Set `--overscan` separately.
 - `--overscan 8` maps a 224-line picture to rows 8–231. Repeat `--ignore X,Y,W,H`
   for internal overlays in NES coordinates. `--shift N` allows up to N pixels of
   per-picture translation and excludes that margin on each side. It can hide real
   motion, so leave it off for stable recordings.
+- `--calibrate N` during synchronization fits one scale and translation for the
+  entire clip. It uses the last aligned opening picture before the unknown
+  inputs, independently moving each edge by up to N normalized pixels
+  (1–24). Supply a crop or corners first. The report records the left, top,
+  right and bottom offsets, the fitting pair and excluded borders. Sampling
+  uses nearest pixels. Large overlaid graphics, a nearly blank frame or very
+  different colors can bias the fit. Compare with calibration disabled.
+- `--metric edges` helps with TV colors and blur. It compares the direction of
+  brightness changes five pixels apart, looking for a change of the same
+  polarity within two pixels. Each missing edge costs 128. One eighth of the
+  ordinary color score helps distinguish flat screens. This affects ranking.
+  The replay report still shows measured RGB error. Hard limits always use RGB.
 - By default, presentation timestamps relative to the first selected picture are
   rounded to the nearest console frame at the [region rate](../video/presets.py).
   A 30 Hz video can leave every second input unseen. The search branches on those
@@ -166,6 +252,82 @@ python3 tools/sentar game.nes phone.mp4 --skip 15 --frames 90 \
   picture or advance two frames holding the same input. Both cost a penalty.
   This handles occasional duplicates or drops with misleading timestamps. It
   does not model edits, rolling shutter, interlacing or blended frames.
+
+### Read or hide a controller display
+
+Use `--display profile.json` for a recording with a readable button overlay.
+The profile describes the normalized 256×240 screen, after crop, perspective
+and overscan, before optional fine calibration. This mode reads one pad.
+Buttons omitted from the profile are assumed released, so include every
+button that could matter. For example, these are the two face buttons on
+one layout. Use the [complete profile](examples/kryisu.json) for Kryisu.
+
+```json
+{
+  "buttons": {"A": [36,233,1,1], "B": [31,233,1,1]},
+  "threshold": 210,
+  "pressed": "light",
+  "margin": 18,
+  "ignore": [[0,216,48,24]]
+}
+```
+
+Each rectangle is `[x,y,width,height]`. Match the average brightness of
+each button against `threshold` in 0–255. Brightness is the integer part of
+`(red + 2×green + blue) / 4`. Use `pressed: "dark"` for dark active buttons.
+If any measurement is closer to the threshold than `margin`, the readout
+is unknown. Use `ignore` to cover the entire overlay. The tool also
+excludes button and counter boxes, including a margin for `--shift`.
+
+An optional `counter` gives the leftmost digit's `x` and `y`, its `width` and
+`height`, horizontal `step`, number of `digits`, brightness `threshold` and ten
+integer `templates` for digits 0 through 9. A dark pixel sets bit
+`row × width + column` within that digit. Bit zero is the top left. This
+recognizer requires exact glyph masks. It accepts up to nine digits, each
+at most 256 pixels. It assumes one count per input row and no wraparound.
+It can interpolate up to 30 consecutive unreadable counter pictures between
+known endpoints. The counter cannot run backwards or advance by more than
+30 rows beyond the number of pictures elapsed. Split the capture if it does.
+
+Repeated observations share a row. A missing or unreadable row gets the
+union of its closest readable neighbors and optional `--gap-pads` choices.
+Conflicting readings become alternatives. The beam tries these inputs against
+gameplay. When adjacent readings agree, a hidden tap can still be missed.
+Inspect `inputs[].source` and `tried`, plus the report's `display` counts.
+`--start` still sets the initial state. A displayed counter value does not
+reconstruct missing gameplay before the clip.
+
+To **evaluate blind inference**, use `--check-display profile.json` instead.
+The solver gets the exclusion rectangles and uses neither the buttons nor the
+counter for timing or input selection. After independent replay, the client
+measures agreement at each readable video picture. `display_check` reports
+button equality, matching press and release times, extra and missing events,
+and the modal difference between the visible counter and movie row. Edge
+scores compare adjacent readable video pictures. They do not resolve a tap
+between samples. A display can be inaccurate, delayed or edited.
+
+### Track a long clean recording
+
+```sh
+python3 tools/sentar game.nes capture.mkv --fps native --track 0 \
+    --rewind 96 --lookahead 3 --max-trials 200000 --keep-prefix -o trace.rnm
+```
+
+Tracking assumes a fixed timeline and tries to hold the last input. When a
+picture fails, it restores earlier checkpoints to try taps, releases, chord
+changes and changes in hold duration. The search can revise up to a recent
+window of `--rewind` rows, bounded by `--max-states`. The current state and
+an optional shared trial checkpoint use space in that window. Lookahead
+helps rank repairs. Every accepted row still has to pass the same local
+8×8 RGB bound as `--backtrack`. Only one path is retained.
+
+With `--track 0` a single different unmasked channel fails. Use a calibrated
+positive bound for a noisy screen, or try the beam if a single damaged
+frame would stop the search. Tracking failure never proves impossibility.
+`--keep-prefix` saves the verified part if at least one observation fit.
+The exit code is still 3. Resume with `--prefix trace.rnm`, taking an overlap
+with `--start` and `--skip` if a visually silent early choice may have caused
+the failure. Use the picture map to count rows when the frame rates differ.
 
 ### Check or improve an existing movie
 
@@ -198,7 +360,7 @@ for a local file. The report records the source movie's `candidate_sha256`.
 ## What the search establishes
 
 **Beam search** is the default. Every branch uses [ratnes pipe](../../docs/pipe-protocol.md)
-to restore a complete state, apply a candidate pad and render the picture. The score is
+to restore a complete state, apply a candidate pad and render the picture. The default score is
 the sum over compared RGB channels of the absolute difference after discarding the low
 bit, capped at 56 per channel to limit outliers. A nonidentical picture costs at least
 one. A timing edit costs 1,680. For registration, a sparse sample picks the shift.
@@ -292,6 +454,11 @@ finding alternatives. A picture alone never identifies a state. This can grow
 exponentially. Exceeding `--max-states` stops the run as inconclusive. This is a
 finite search in Python, outside the formal proofs of the emulator.
 
+`--fold-final` counts the last level without saving every terminal state.
+It preserves the representative movie, history counts, alternatives and
+opposing-direction bounds. Earlier levels still need room for every distinct
+state. This is useful for a 30 Hz observation spanning two controller rows.
+
 ### Check a proposed restriction
 
 For a short clip, try `--pads all --exhaustive T --outliers N`. Set T and N from
@@ -313,6 +480,117 @@ These conclusions apply only to the inferred segment, allowed pads and initial
 state, and only within the timing and image bounds. If no history fits at all,
 the model itself failed to explain the pictures. No conclusion about a particular
 restriction follows. See the [measured example](experiments.md#testing-a-specific-input-restriction).
+
+## Look for a known TAS
+
+```sh
+python3 tools/sentar scan game.nes stream.mp4 --tas suspect.fm2 \
+    --crop auto -o align.json --review align.html
+```
+
+This command plays a supplied RNM or FM2 once, then looks for local
+correspondences in the recording. It can find excerpts out of order.
+It exports a JSON report and optional offline review. **The reference
+buttons in the report come from the supplied movie.** A match cannot show
+that a person pressed those buttons. Use an ordinary two-gamepad movie
+without commands or cycle events. For the builder, `--send-tas` transfers
+a local movie.
+
+1. Index a grid of brightness and contrast features from the replay. Vote for
+   plausible time offsets in blocks of 120 video pictures. Discard very common
+   features. The index can miss a match with no distinctive visible content.
+2. Use dynamic programming in narrow bands near those offsets. Allow local
+   changes in frame cadence, a restart after an edit or a gap outside the
+   reference. Pick one spatial translation for the entire recording and
+   refine nearby rows with staggered RGB samples.
+3. Compare the full visible area. Check moving pixels in both directions,
+   plus severe color disagreements in the worst 8×8 tile. Segments have
+   **inclusive** endpoints. The first transition across a cut never counts.
+   Repeated identical reference pictures do not add distinct motion.
+4. For each full block inside a match, branch from the actual reference
+   state. Check how well alternative controls explain the aligned samples.
+   Verify a second unmodified playback by hash before accepting the results.
+
+| Option | Default | What it measures |
+| --- | ---: | --- |
+| `--min-run` | 90 | Minimum consecutive video pictures |
+| `--min-motion` | 20 | Minimum distinct changing reference images |
+| `--min-motion-score` | 0.60 | Average overlap of moving pixels, from 0 to 1 |
+| `--max-mae` | 22 | Maximum mean absolute RGB channel error per picture |
+| `--max-conflict` | 32 | Maximum mean count of severe disagreements in the worst 8×8 tile |
+| `--motion-window` | 1 | Measure motion between pictures this far apart, up to 60 |
+| `--steady N` | off | Fit a single clock offset and allow ±N reference rows around it, 0–12 |
+| `--challenge` | 12 | Full reference rows per control test, zero disables the second playback |
+
+A pixel moves if a channel changes by more than 36 levels. With at least 24
+moving pixels on either side, motion overlap is twice the shared count
+divided by the sum of the counts. A severe disagreement is a channel at
+least 192 facing a value at most 64, with one side consistently bright or
+dark across its 5×5 neighborhood. The scanner also splits around sustained
+local disagreement over up to 31 informative transitions. Tune the layout
+on other footage. Changing a threshold after seeing a match makes it an
+exploratory result.
+
+**Read the challenges before interpreting a match.** Blocks are anchored
+to multiples of the block size in the reference. Earlier state and the
+picture alignment stay fixed. Releasing both pads or continuing the
+previous inputs can give exactly the same pictures during automatic motion.
+A block has visible signal if the sum of absolute channel changes between
+replays reaches 3,072 over the aligned observations. Otherwise `gain` is null.
+For a visible block the score is
+
+```text
+gain = (error(recording, alternative) − error(recording, reference))
+       / error(reference, alternative)
+```
+
+All errors here are sums of absolute channel differences. Values above 0.10
+favor the reference and below −0.10 favor the alternative. Check `tested`,
+`visible`, `favored` and `contradicted` separately. These are heuristic
+comparisons of a few alternatives. They have no calibrated false-positive
+rate. Blocks can be dependent or cover repeated excerpts. The report's
+`summary` totals these counts across spans. `unresponsive_spans` counts
+only spans with at least one tested block and no visible response to
+either intervention.
+
+For a block with simultaneous Left+Right or Up+Down, sentar also tries
+keeping either direction or neither for each conflict, leaving every other
+button alone. Up to three conflicting axes across both players and all rows
+give at most 27 trials. Larger cases report `too_many_axes`. The direction
+comparison requires a preference across **all** translations allowed by
+`--shift`. Inspect `segments[].blocks[].directions`, including the gain
+range. These tests can use later pictures even if the original row was
+never sampled. An untested earlier input, different initial state or a
+different alignment could still explain the clip.
+
+The review samples boundaries and representative pictures. The JSON
+records every alignment, including proposed rows outside the accepted
+segments and null rows with no match. Only the segments passed the filters.
+Both `review` and `no_segment` are normal outcomes with exit 0.
+
+## Compare two recordings
+
+```sh
+python3 tools/sentar compare direct.mp4 camera.mp4 \
+    --ref-crop 600,0,1320,1080 --ref-overscan 8 \
+    --corners 145,67,1150,85,130,660,1152,670 --steady 3 --motion-window 5 \
+    -o offset.json --review offset.html
+```
+
+The first recording is the reference. Give its options the `--ref-` prefix
+(`--ref-skip`, `--ref-frames`, `--ref-fps`, `--ref-crop`, `--ref-corners`,
+`--ref-overscan` or `--ref-raw`). Both screens use the same `--ignore`
+rectangles and the larger overscan margin. The reference clock uses its
+average picture rate. Use timestamps or numeric rates for both recordings,
+or use native steps for both. A steady offset works for two views from a
+single stream. Leave it off when looking for cuts.
+
+Use `video_frame` and `reference_frame` for absolute picture indices,
+`video_time` and `reference_time` for presentation seconds when available.
+The raw clock offset in `clock.reference_offset` counts reference rows
+relative to the two selected starts. For a lag in seconds, subtract the
+aligned timestamps in moving scenes. Compare several spans. Screens can
+repeat and capture hardware can buffer different amounts over time.
 
 ## Read the report
 
@@ -338,11 +616,12 @@ The JSON contains measurements for **every** picture and no images.
 - Exit 0 and `status: replayed` mean a new ratnes process replayed the movie and
   matched the search's chain of raw frame hashes, final saved bytes and picture
   score. This check is against the search. Inspect the actual recording errors.
-- Exit 1 and `no_match` mean exhaustion of the chosen model. For backtracking,
+- For input search, exit 1 and `no_match` mean exhaustion of the chosen model. For backtracking,
   `search.stopped_at_step` is the first step no branch could reach successfully.
   Exit 3 with `state_limit` or `trial_limit` means an incomplete search.
-  Both exits produce a report without a movie. Exit 2 indicates a usage, decoding
-  or replay error.
+  Tracking loss also returns 3. Incomplete runs write a report without a movie
+  unless `--keep-prefix` can save a verified `partial` movie. Exit 2 indicates
+  a usage, decoding or replay error.
 - `pictures` maps each video frame to a movie row, with the applied shift,
   differing pixel count, mean absolute channel error (MAE), maximum channel error
   and worst 8×8 tile MAE and origin. These use full precision. A small screen-wide
@@ -370,8 +649,8 @@ The JSON contains measurements for **every** picture and no images.
 ## Tests
 
 ```sh
-tools/builder.sh run env RATNES=/work/build/ratnes-dev python3 -B -m unittest discover -v -s tests -p 'test_sentar.py'
-python3 -B -m unittest discover -v -s tests -p 'test_sentar.py' -k SentarVideo
+tools/builder.sh run env RATNES=/work/build/ratnes-dev python3 -B -m unittest discover -v -s tests -p 'test_sentar*.py'
+python3 -B -m unittest discover -v -s tests -p 'test_sentar*.py' -k SentarVideo
 ```
 
 The first command drives real ratnes with synthetic cartridges made by the test harness.

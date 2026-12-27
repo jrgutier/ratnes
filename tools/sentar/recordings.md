@@ -1,0 +1,365 @@
+# Recovering inputs from public recordings
+
+These are experiments with [sentar](README.md). They use the same emulator
+as any other game. There is no Mario movement model or game RAM in the
+extractor. The source links credit the recordings. The movies in
+[examples/](examples/) are new reconstructions, with no game code, video
+or audio. They are **not the runners' original input files**.
+
+| Question | Observation |
+| --- | --- |
+| [Can a whole recording replay?](#a-complete-game-with-a-visible-controller) | 19,487 movie rows reached the ending with help from the controller display |
+| [What survives when we hide that display?](#blind-test-on-the-same-recording) | All eight A presses lined up, five releases lined up, 319 of 536 whole pad readings agreed |
+| [Can a recent run yield an opening?](#two-recent-mario-openings) | Two untrimmed archived streams yielded different first jumps |
+| [What about a CRT camera?](#two-views-of-a-crt-run) | Three A presses agreed to one frame with the direct view under a restricted input model |
+| [What about edited footage?](#a-disputed-speedrun) | One reference matched much longer spans than another. The opposing-direction claim stayed inconclusive |
+
+The results depend on the exact encodes, viewport, initial states and search
+limits. We chose layouts and some thresholds while looking at these clips.
+This is exploratory evidence on selected videos. There is no population
+estimate of cheating, sensitivity or false-positive rate here.
+
+## Reproduce the tests
+
+Use the repository root, Python 3.9+, FFmpeg and ffprobe. Set these shell
+variables to local files you can use. The standalone game and the two-game
+cartridge have different boots. A ZIP containing one NES file works too.
+
+```sh
+smb='/path/to/Super Mario Bros. (World).nes'
+combo='/path/to/Super Mario Bros. + Duck Hunt (USA).nes'
+src='/path/to/recordings'
+out=$(mktemp -d)
+export TMPDIR="$out"
+profile=tools/sentar/examples/kryisu.json
+```
+
+Choose a scratch volume with space for both streams and trial frames.
+Our tests ran the development executable through the [builder](../builder.sh).
+The commands below assume a local Linux executable. For the builder, add
+`--builder` after `tools/sentar` or the subcommand, use the builder's ROM
+path and add `--send-tas` for a local reference or `--send-candidate` for a
+local input hypothesis. The `compare` command needs only the two videos.
+Use new output names on every run.
+
+## A complete game with a visible controller
+
+Watch [Kryisu’s 4:57.976, November 2026](https://archive.org/details/4-57_20261130).
+Use the original `4 57.mp4`. Download the [reconstructed RNM](examples/kryisu-reconstruction.rnm)
+and the [296 inferred gaps](examples/kryisu-gaps.csv).
+
+```sh
+python3 tools/sentar "$combo" "$src/4 57.mp4" --skip 74 --start 11 \
+    --display "$profile" --beam 2 --lookahead 8 \
+    -o "$out/kryisu.rnm" --review "$out/kryisu.html"
+```
+
+The overlay shows both controller state and a frame count. The count starts
+at 11 in the selected range. We supplied 11 idle rows before it.
+The [profile](examples/kryisu.json) reads eight button locations and five
+decimal digits. The beam can try multiple inputs when the display is missing.
+
+| Stage | Result |
+| --- | --- |
+| MP4 pictures | 19,444, from 74 to 19,517 inclusive |
+| Distinct displayed rows | 19,180, plus 264 repeated observations |
+| Gaps | 283 with equal neighboring pads, 13 with two candidate pads |
+| Unreadable or conflicting measurements | 0 in the selected range |
+| New movie | 11 assumed + 19,180 read + 296 filled = **19,487 rows** |
+| Replay vs decoded video | 223 exact pictures, mean RGB error 10.46, worst tile 49.80 |
+| Last picture | Ending screen, 107,850 points, 50 coins and 313 on the timer |
+
+Equal neighbors do not exclude a hidden tap. A display also cannot prove
+where its values came from. On the standalone game, a differently timed
+opening followed by the displayed play reached World 8-2 before diverging.
+Matching a few levels alone is a poor test of the starting state.
+
+### Check the time independently
+
+The video has a slightly different clock from the emulator. Use the
+[picture map](README.md#read-the-report) to locate visual events in each.
+Following the [community timing discussion](https://www.speedrun.com/smb1/forums/kk6d0),
+we inspected the first picture with the timer at 400 and the first picture
+after the axe trigger when the sprites disappear.
+
+| Event | MP4 picture | Movie row |
+| --- | ---: | ---: |
+| First 400 | 664 | 602 |
+| End transition | 18,542 | 18,510 |
+
+The difference is **17,908 console frames**, or 297.97593 seconds at
+60.0988139 Hz. That rounds to the posted 4:57.976. The 17,878-picture video
+difference is a different quantity. This agreement checks the time between
+two events. It does not resolve the exact input history.
+
+## Blind test on the same recording
+
+For a separate test, start on the standalone game with a scripted menu.
+The counter and all buttons are masked. We also exclude the score and
+timer. Only after replay does `--check-display` compare the inferred buttons
+with the overlay. This is a held-out measurement on the same video used
+during development.
+
+```sh
+python3 tools/sentar "$smb" "$src/4 57.mp4" --boot .:40,T,.:154 \
+    --sync 900 --frames 536 --fps native --check-display "$profile" \
+    --ignore 0,0,256,36 --pads .,R,B,RB,BA,RBA,DB,RDB,DBA,RDBA \
+    --beam 8 --lookahead 4 --jitter 1 -o "$out/blind.rnm" --review "$out/blind.html"
+```
+
+Sentar placed video picture 659 at movie row 190 and started inference at
+664 ↔ 195. Its 537 inferred rows included seven unsampled rows and six
+repeated observations. The display counter equaled the recovered movie row
+plus 407 for **all 536 pictures**. Timing agreement and input agreement
+measure different things.
+
+![Button A on the display and in the blind reconstruction](examples/kryisu-jumps.svg)
+
+The A press times agreed at video pictures **787, 809, 831, 852, 889, 920,
+974 and 1,161**. Five of eight releases agreed. The largest miss was a
+release at 1,023, inferred at 1,141. The full pad matched 319 times. Even
+the B button, correct on 535 of 536 pictures, had one extra inferred edge.
+An input can appear important when first pressed and stop having a visible
+effect while it stays down.
+
+## Two recent Mario openings
+
+Use these two original WebM files, keeping the intro. The profile reads
+only gameplay. In particular, the timings below are hypotheses from
+simulation. There is no independent pad log for either test.
+
+| Recording | Archive | First play picture | Inferred A press | Movie |
+| --- | --- | ---: | ---: | --- |
+| [Niftski, 4:54.299](https://www.youtube.com/watch?v=gWerwfLe-MU&t=25s) · [run](https://www.speedrun.com/smb1/runs/ylw8epxz) | [November 2026](https://archive.org/details/youtube-gWerwfLe-MU) | 1,515 at 25.250 s | 1,616 | [RNM](examples/niftski-opening.rnm) |
+| [LeKukie, 4:54.365](https://www.youtube.com/watch?v=c8mZMi1FyU0&t=22s) · [run](https://www.speedrun.com/smb1/runs/medd9o9y) | [June 2026](https://archive.org/details/youtube-c8mZMi1FyU0) | 1,349 at 22.483 s | 1,418 | [RNM](examples/lekukie-opening.rnm) |
+
+```sh
+recover_opening() {
+    python3 tools/sentar "$smb" "$src/$1.webm" --boot .:40,T,.:154 \
+        --sync 1800 --frames 130 --fps native --crop "$2" --overscan 8 \
+        --ignore 0,0,256,64 --pads .,R,RB,RA,RBA,B,A,BA,L,LB,LBA \
+        --beam 8 --lookahead 3 --audit -o "$out/$3.rnm" --review "$out/$3.html"
+}
+recover_opening gWerwfLe-MU 686,0,1234,1080 niftski
+recover_opening c8mZMi1FyU0 186,20,1024,896 lekukie
+```
+
+Both files have 195 scripted rows and 130 inferred rows. Running from the
+untrimmed videos reproduced the same movie bytes we got with pre-cropped
+lossless intermediates. For Niftski, moving the first inferred A press
+one row earlier or later while leaving all other inputs fixed changed the
+worst 8×8 error from 62.55 to 112.56 or 118.00. The timing matters under
+that test. The single-row audit still found a visually silent alternative
+on **129 of 130 rows** in each clip. A silent alternative can change only
+one bit of the pad.
+
+## Two views of a CRT run
+
+[Kosmic’s April Fools video](https://www.youtube.com/watch?v=hDitYMLZ1QU&t=11s)
+has two views of one game. See also the
+[explanation](https://www.youtube.com/watch?v=QSxpKapMgn4). This disclosed
+demonstration makes a useful experiment. How close can the tiny, tilted
+TV on the left come to the much larger direct feed on the right?
+
+Use [the archived MKV](https://archive.org/details/youtube-hDitYMLZ1QU)
+at 1920×1080. The four corners are estimates in the original image,
+in top-left, top-right, bottom-left, bottom-right order. We exclude the
+HUD, bottom strip and right edge in both views. Each search separately
+finds the start, fits the screen scale and position and tries releasing or pressing
+A. **Right and B are assumed held throughout.**
+
+```sh
+views="$src/hDitYMLZ1QU.mkv"
+recover_view() {
+    name=$1
+    shift
+    python3 tools/sentar "$smb" "$views" --boot .:40,T,.:154 --sync 900 \
+        --calibrate 12 --frames 160 --fps native --pads RB,RBA \
+        --metric edges --beam 8 --lookahead 6 --ignore 0,0,256,64 \
+        --ignore 0,216,256,24 --ignore 246,0,10,240 "$@" \
+        -o "$out/$name.rnm" --review "$out/$name.html"
+}
+recover_view direct --crop 604,0,1316,1080 --overscan 8
+recover_view camera --corners 39,377,348,333,120,658,376,540
+```
+
+| View | Transition | Start of search | A press offsets from start | Hold lengths |
+| --- | ---: | ---: | --- | --- |
+| [Direct RNM](examples/kosmic-direct.rnm) | 662 | 667 at 11.128 s | 69, 107, 138 | 27, 5, 7 |
+| [Camera RNM](examples/kosmic-crt.rnm) | 665 | 670 at 11.178 s | 70, 108, 139 | 24, 4, 5 |
+
+Sentar picked up an apparent **50 ms offset** between the views at the
+start. The three A presses then agreed to within a frame. The releases
+differed more. Neither view produced a single exact RGB picture. Repeating
+the camera search with `--metric rgb` yielded just one A press at offset
+129. This is a favorable test for edge matching with a stationary camera
+and a small alphabet. Both searches share the same assumptions and neither
+has ground truth.
+
+Try synchronizing the views without a ROM or any button assumptions too.
+
+```sh
+python3 tools/sentar compare "$views" "$views" --ref-crop 604,0,1316,1080 \
+    --ref-overscan 8 --ref-skip 530 --ref-frames 2600 --skip 570 --frames 2400 \
+    --corners 39,377,348,333,120,658,376,540 --ignore 0,0,256,64 \
+    --ignore 0,216,256,24 --ignore 246,0,10,240 --shift 4 --steady 2 \
+    --motion-window 5 --max-conflict 48 --max-mae 60 --min-motion-score 0.40 \
+    -o "$out/views.json" --review "$out/views.html"
+```
+
+Four spans passed these settings. The longest ran from picture 1,537 to
+2,614 on the camera. Even in this known pair, the aligner used 138 repeated
+and 138 unsampled reference pictures in that span. A local time warp can
+fit artifacts and motion blur. Do not interpret every step as a dropped
+frame or an edit.
+
+## A disputed speedrun
+
+[Xataka México](https://www.xataka.com.mx/videojuegos/badabun-canal-youtube-mexicano-acusado-mentir-speedrun-mario-bros-utilizando-clips-otros-jugadores)
+reported the controversy around [Badabun’s upload](https://www.youtube.com/watch?v=OWn0XgBJuLI).
+[Karl Jobst’s analysis](https://www.youtube.com/watch?v=AFrQ1_2bbsI)
+suggests several possible sources. We tested one specific question. Does
+the gameplay in the [archived video](https://archive.org/details/pasando-super-mario-en-5-minutos-1080p-30fps-h-264-128kbit-aac)
+follow the [klmz TAS](https://tasvideos.org/1330M) more closely than a
+[different TAS by HappyLee](https://tasvideos.org/1715M)?
+
+Use the 1080p, 29.97 fps MP4 as `badabun.mp4`. Get the two **input files**
+from TASVideos and extract them as `klmz.fm2` and `happy.fm2`. See the
+hashes below. Each scan plays the FM2 from power-on. The video is allowed
+to start late, sample some frames twice, miss others and cut to a different
+part of the movie. Only the gameplay rectangle is compared.
+
+```sh
+scan_recording() {
+    name=$1
+    video=$2
+    tas=$3
+    shift 3
+    python3 tools/sentar scan "$smb" "$video" --tas "$tas" --shift 2 \
+        --min-motion-score 0.50 --max-mae 45 "$@" \
+        -o "$out/$name.json" --review "$out/$name.html"
+}
+for tas in klmz happy
+do
+    scan_recording "$tas" "$src/badabun.mp4" "$src/$tas.fm2" \
+        --crop 748,22,1138,1028 --overscan 8 --ignore 0,0,256,40
+done
+scan_recording control "$src/gWerwfLe-MU.webm" "$src/klmz.fm2" \
+    --skip 1400 --frames 18600 --crop 686,0,1234,1080 --overscan 8 --ignore 0,0,256,64
+```
+
+### Which inputs made a visible difference?
+
+For each full 12-row block in a proposed alignment, replay it from the
+same reference state while holding the prior buttons. Count a block as
+visible only when that intervention changes a sampled image. For those
+blocks, count how often the original reference is a better fit and how
+often it is worse. `release` repeats the test letting go of all buttons.
+These are local interventions on an alignment already selected for visual
+similarity. They are neither independent votes nor a statistical test.
+
+| Video and TAS | Pictures in spans / scanned | Spans | Blocks | Hold visible | Reference better / worse | Release visible | Reference better / worse |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Disputed upload × klmz | 3,105 / 10,352 | 9 | 506 | 126 | 118 / 0 | 234 | 124 / 5 |
+| Same upload × HappyLee | 421 / 10,352 | 3 | 68 | 4 | 3 / 0 | 8 | 4 / 0 |
+| Niftski × klmz | 4,719 / 18,600 | 20 | 373 | 64 | 28 / 29 | 124 | 76 / 30 |
+
+The longest klmz match in the disputed upload ran from video picture
+**4,099 to 5,194** and movie row 7,994 to 10,189. It had 1,090 changing
+pictures. Of 56 visible hold tests, 52 favored the reference. The spans at
+796–959 and 2,859–3,119 gave **no visible response at all** under either
+intervention. An automatic sequence can move a lot.
+
+The Niftski control also produced many visual matches. The two recordings
+have different sampling rates and layouts. The totals are descriptive.
+A long route in common can generate similar pixels, and an edit, a
+different game state or a bad alignment can all produce a mismatch.
+
+We also used [darbian’s 4:56.878](https://www.youtube.com/watch?v=j8CHsUFsi1A)
+as a [video reference](https://archive.org/details/2016-10-05_4-56-878_Super-Mario-Bros-any-darbian).
+The comparison found eight spans including 794–959, almost exactly the
+first unresponsive span above. Visual agreement alone cannot identify
+the source.
+
+```sh
+python3 tools/sentar compare "$src/darb.webm" "$src/badabun.mp4" \
+    --ref-crop 424,0,856,720 --crop 748,22,1138,1028 --overscan 8 \
+    --ignore 0,0,256,40 --shift 2 --min-motion-score 0.50 --max-mae 45 \
+    -o "$out/darbian.json" --review "$out/darbian.html"
+```
+
+### Did the video require Left and Right together?
+
+Run the same scan on the opening with `--skip 207 --frames 200` and new
+output names. For klmz, all 200 pictures formed one span at 6.907–13.547 s
+with 195 distinct changes, motion overlap 0.636 and mean RGB error 38.16.
+HappyLee had no qualifying 90-picture span there. Of 33 tested blocks,
+10 changed visibly on hold and nine favored klmz. A much more specific
+claim is harder to test.
+
+The reference presses both directions at row 195. The video did **not**
+sample that row directly. Sentar replayed rows 192–203, replacing only
+that pair of directions at 195. Four later observations changed. Positive
+gain favors the reference. Negative gain favors the alternative.
+
+| Replacement | Gain at selected shift (+1, −1) | Range over 25 allowed shifts |
+| --- | ---: | ---: |
+| Neither | +0.280 | −0.144 to +0.320 |
+| Left alone | −0.201 | −0.256 to +0.282 |
+| Right alone | +0.311 | −0.136 to +0.348 |
+
+All three ranges cross zero. The preference can reverse with a small
+change in registration. In the full scan all three blocks with opposing
+directions were inconclusive.
+
+We also tried a search **without the TAS** over the first two unknown
+rows. The experiment uses just the player rectangle in a single observed
+picture. These lossless intermediates fix the resize and pixel format.
+
+```sh
+ffmpeg -v error -i "$src/badabun.mp4" -frames:v 1200 \
+    -vf 'crop=1138:1028:748:22,scale=256:224:flags=area,format=rgb24,pad=256:240:0:8' \
+    -fps_mode passthrough -pix_fmt bgr0 -c:v ffv1 "$out/opening.mkv"
+ffmpeg -v error -i "$src/4 57.mp4" -frames:v 1200 \
+    -vf 'scale=256:240:flags=area,format=rgb24' \
+    -fps_mode passthrough -pix_fmt bgr0 -c:v ffv1 "$out/check.mkv"
+two_rows() {
+    name=$1
+    shift
+    python3 tools/sentar "$smb" "$out/$name.mkv" --boot .:40,T,.:154 \
+        --frames 1 --ignore 0,0,256,176 --ignore 0,208,256,32 \
+        --ignore 0,176,24,32 --ignore 72,176,184,32 --shift 2 \
+        --exhaustive 72 --outliers 200 --pads all --fold-final "$@" \
+        -o "$out/$name.rnm"
+}
+two_rows opening --sync 900
+two_rows check --skip 665 --lead 1 --fps native
+```
+
+Of 65,536 possible two-row inputs, **49,152** passed at picture 210.
+Of those, **15,552** had no opposing pair. The smallest outlier count
+rose from 162 to 176 when forbidding opposing directions. It was 42
+either way on the control. Choosing a threshold between 162 and 176
+after seeing the result would turn an uncertain measurement into an
+apparently decisive test. The evidence supports investigating particular
+spans. It does not establish the exact keys, who generated the video or
+whether anyone cheated.
+
+## Source fingerprints
+
+These SHA-256 values identify the exact video encodes, uncompressed
+cartridges and extracted FM2 files used here. The source media and
+cartridges are not distributed with sentar.
+
+| Input | SHA-256 |
+| --- | --- |
+| Standalone game | `0b3d9e1f01ed1668205bab34d6c82b0e281456e137352e4f36a9b2cfa3b66dea` |
+| Two-game cartridge | `23ec3f6bb68f8774070ce936869e7f62ac3490449f58e62d6ed33a0fb385d456` |
+| Kryisu | `4d4e88dfd4a3fc479c9f19c125ca313df41d9f1d60204ea85a781f685e24a477` |
+| Niftski | `1b4b5e5689a6ee6dd89f84a92d977295175a3629efd9b9c86ca58f44463d8355` |
+| LeKukie | `caa5523fa1eafd47b6b1a4b02e38a235241ec36bd606a93392adf58539420cad` |
+| Kosmic | `f8a7eff51398910c3f5ee54b19ea03a0887f02f6401886849fdc3a36bf748ea9` |
+| Badabun | `dc1cf3fadeba94e18fb8a105e24f3aa8bcc6b9d6e14eaeccfee96b5d97d4392c` |
+| darbian | `989e2ddf125849c98bae024756c98e95b3d676869d39318b6572d0047a3225f7` |
+| klmz | `ed37f05ae73575d604308cec3539eb08ad8448809fd92f9009648f07bf5544cb` |
+| HappyLee | `66f28af696f95f642ae962829d51a4d7071ee3255cf39b277c84c6f3ff6e191b` |

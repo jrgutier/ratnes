@@ -164,6 +164,31 @@ python3 tools/play/play.py game.nes --port 8080    # browser + Web Audio (ratnes
 
 If you want to use `ratnes` for speedrun research on *Super Mario Bros.* or another NES game, read **[CONTRIBUTING.md](CONTRIBUTING.md)** and **[docs/game-analysis.md](docs/game-analysis.md)**.
 
+## sentar
+
+[`sentar`](tools/sentar/README.md) takes a recording and a matching ROM, searches for
+controller inputs and replays the resulting [`.rnm`](docs/movie-format.md) from power-on.
+It can also synchronize an untrimmed stream, compare two videos, or look for pieces
+of a known TAS after cuts, compression and dropped frames.
+
+In [Kryisu’s 4:57.976](https://archive.org/details/4-57_20261130), the on-screen
+controller and frame counter made a [full 19,487-row replay](tools/sentar/examples/kryisu-reconstruction.rnm)
+possible. It reaches the ending. We then hid the display for a separate test over
+536 pictures. Every A press lined up, but only **319 of 536** complete pad readings agreed.
+
+![Eight A presses line up in the two timelines. One inferred release is 118 pictures late.](tools/sentar/examples/kryisu-jumps.svg)
+
+| Watch the recording | Try the reconstruction |
+| --- | --- |
+| [Niftski’s 4:54.299](https://www.youtube.com/watch?v=gWerwfLe-MU&t=25s) | [Opening movie](tools/sentar/examples/niftski-opening.rnm) · first inferred A press at video frame 1,616 |
+| [LeKukie’s 4:54.365](https://www.youtube.com/watch?v=c8mZMi1FyU0&t=22s) | [Opening movie](tools/sentar/examples/lekukie-opening.rnm) · first inferred A press at video frame 1,418 |
+| [Kosmic’s April Fools video](https://www.youtube.com/watch?v=hDitYMLZ1QU&t=11s) | [CRT camera](tools/sentar/examples/kosmic-crt.rnm) and [direct capture](tools/sentar/examples/kosmic-direct.rnm) · three A presses within one frame, assuming Right+B |
+
+The [recording experiments](tools/sentar/recordings.md) include the exact commands,
+source videos and a disputed run where the evidence for Left+Right changes with
+screen registration. A replay shows one way to explain the pictures. **Video alone
+cannot establish who supplied the inputs or whether someone cheated.**
+
 ## Building
 
 The Rattle compiler runs on x86-64-v3 Linux. It is an unaudited preview binary, so keep it in a sandbox (`tools/sandbox.sh`).

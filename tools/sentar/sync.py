@@ -5,11 +5,12 @@ from bisect import bisect_left
 from contextlib import contextmanager
 from copy import copy
 from functools import lru_cache
+from math import floor
 from pathlib import Path
 import sys
 import tempfile
 
-from .align import nominal_steps, sample_grid
+from .align import sample_grid
 from .capture import Capture, decode, timestamps
 from .emulator import append_inputs
 from .reference import playback
@@ -76,7 +77,11 @@ def rank_transitions(video, ref, steps, row, count, measure, strength, channels)
             scores.append((index, contrast))
     choices = []
     for i, contrast in scores:
-        start = bisect_left(steps, steps[i] + count - row, i)
+        # Quantize relative to the physical transition. Rounding two absolute
+        # times first can move a gap by one frame when the intro is trimmed.
+        start = bisect_left(steps, steps[i] + (count - row) - 0.5, i)
+        while start < len(steps) and floor(steps[start] - steps[i] + 0.5) < count - row:
+            start += 1
         if start == len(steps):
             continue
         # Include a few earlier samples to separate e.g. a title, an attract
@@ -86,12 +91,14 @@ def rank_transitions(video, ref, steps, row, count, measure, strength, channels)
         context = list(range(lower, i - 12, 4))
         context.extend(range(max(0, i - 12), min(start, i + 13)))
         for k in context:
-            target = row + steps[k] - steps[i]
+            target = row + floor(steps[k] - steps[i] + 0.5)
             if 0 <= target < count:
                 errors.append(measure(video(k), ref(target)))
         residual = sum(errors) * 2 / (len(errors) * channels)
+        elapsed = steps[start] - steps[i]
+        nearest = floor(elapsed + 0.5)
         choices.append(dict(anchor_video_frame=i, video_frame=start,
-                            lead=steps[start] - steps[i] - (count - row),
+                            lead=nearest - (count - row), phase=elapsed - nearest,
                             transition=round(contrast, 6), context_error=round(residual, 6),
                             score=round(contrast - residual / 112, 6)))
     return sorted(choices, key=lambda r: (-r["score"], r["video_frame"]))
@@ -107,7 +114,7 @@ def locate(capture, reference, region, view, requested=None):
 
     count = len(reference.index)
     row, strength = strongest_anchor(ref, measure, count, requested)
-    steps = nominal_steps(capture, region)
+    steps = capture.timing(region)
     if any(b < a for a, b in zip(steps, steps[1:])):
         raise ValueError("backwards timestamps, specify --fps")
     choices = rank_transitions(video, ref, steps, row, count, measure, strength, channels)
@@ -118,6 +125,18 @@ def locate(capture, reference, region, view, requested=None):
             status = "ambiguous"
     return dict(status=status, anchor_movie_frame=row, known_frames=count,
                 candidates=len(choices), alternatives=choices[:8])
+
+
+def calibrate(result, capture, reference, view, options):
+    """Fit the last aligned picture of the opening, before any unknown controller rows."""
+    from .calibrate import estimate, excluded
+    choice = result["alternatives"][0]
+    steps = capture.timing(result["region"])
+    i = choice["video_frame"] - 1
+    j = result["anchor_movie_frame"] + floor(steps[i] - steps[choice["anchor_video_frame"]] + 0.5)
+    fit = estimate(reference.picture(j), capture.picture(i), view, options.calibrate)
+    fit.update(video_frame=options.skip + i, movie_frame=j, ignore=list(excluded(fit["offsets"], options)))
+    result["calibration"] = fit
 
 
 def synchronize(options):
@@ -134,16 +153,28 @@ def synchronize(options):
         decode(capture, source)
         options.crop = source.crop
         with playback(source) as (info, ref):
-            result = locate(capture, ref, info["region"], View(source), options.anchor)
+            view = View(source)
+            result = locate(capture, ref, info["region"], view, options.anchor)
+            result["region"] = info["region"]
+            if result["status"] == "aligned" and options.calibrate:
+                calibrate(result, capture, ref, view, options)
         result.update(tool="sentar", version=1, mode="sync", skip=options.skip,
                       searched=len(capture.index), region=info["region"], fps=source.fps,
                       video_sha256=options.video_sha256, prefix_sha256=info["tas_sha256"],
                       rom_sha256=info["rom_sha256"], ratnes_sha256=info["ratnes_sha256"],
                       capture_sha256=capture.signature.hexdigest(), crop=source.crop,
-                      corners=source.corners, overscan=source.overscan, ignore=source.ignore)
-        pts = None if source.raw else timestamps(str(Path(options.video).resolve()), options.skip,
-                                                 len(capture.index), relative=False)
+                      corners=source.corners, overscan=source.overscan, ignore=source.ignore.copy())
+        pts = None
+        if source.fps is None and not source.raw:
+            pts = [capture.time(i) for i in range(len(capture.index))]
+        elif not source.raw:
+            try:
+                pts = timestamps(str(Path(options.video).resolve()), options.skip,
+                                 len(capture.index), relative=False)
+            except ValueError:
+                pass  # A supplied frame rate still locates the opening without PTS.
         for choice in result["alternatives"]:
+            prev = choice["anchor_video_frame"] - 1
             for key in ("", "anchor_"):
                 i = choice[key + "video_frame"]
                 choice[key + "video_frame"] += options.skip
@@ -153,6 +184,8 @@ def synchronize(options):
                     choice[key + "seconds"] = (options.skip + i) / options.fps
                 else:
                     choice[key + "seconds"] = None
+            if pts is not None and choice["anchor_seconds"] is not None:
+                choice["transition_window_seconds"] = [pts[prev], choice["anchor_seconds"]]
             choice["movie_frame"] = info["frames"] + choice["lead"]
         return result
 
@@ -162,8 +195,11 @@ def describe_sync(result):
         return f"Synchronization {result['status']}. Narrow the range with --skip or select --anchor."
     choice = result["alternatives"][0]
     stamp = "" if choice["seconds"] is None else f" ({choice['seconds']:.6f} s)"
-    return (f"Opening transition at video {choice['anchor_video_frame']} ↔ movie {result['anchor_movie_frame']}. "
-            f"Start at video {choice['video_frame']}{stamp} ↔ movie {choice['movie_frame']}.")
+    report = (f"Opening transition at video {choice['anchor_video_frame']} ↔ movie {result['anchor_movie_frame']}. "
+              f"Start at video {choice['video_frame']}{stamp} ↔ movie {choice['movie_frame']}.")
+    if "calibration" in result:
+        report += f" Fitted edge offsets {result['calibration']['offsets']}."
+    return report
 
 
 def align_start(options):
@@ -176,4 +212,8 @@ def align_start(options):
     selected = result["alternatives"][0]
     options.skip = selected["video_frame"]
     options.lead = selected["lead"]
+    options.phase = selected["phase"]
+    if "calibration" in result:
+        options.registration = result["calibration"]["offsets"]
+        options.ignore.extend(result["calibration"]["ignore"])
     return result

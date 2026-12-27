@@ -32,6 +32,7 @@ class Renderer:
 _HIGH = bytes(128 + i // 2 for i in range(256))
 _LOW = bytes(i // 2 for i in range(256))
 _LOSS = bytes(min(abs(i - 128), 56) for i in range(256))
+_BITS = bytes(bin(i).count("1") for i in range(256))
 
 
 def packed(pixels, table):
@@ -79,7 +80,7 @@ def outside(delta, tolerance):
 def population(bits):
     if hasattr(int, "bit_count"):
         return bits.bit_count()
-    return bits.to_bytes((bits.bit_length() + 7) // 8, "little").count(1)
+    return sum(bits.to_bytes((bits.bit_length() + 7) // 8, "little").translate(_BITS))
 
 
 def count_outliers(a, b, tolerance, limit):
@@ -92,6 +93,51 @@ def count_outliers(a, b, tolerance, limit):
         return None
     count = population(outside(absolute(a, b), tolerance))
     return count if count <= limit else None
+
+
+class Edges:
+    """Ternary brightness comparisons, insensitive to small shifts and contrast differences."""
+
+    def __init__(self, mask):
+        self.size = WIDTH * HEIGHT
+        self.ones = int.from_bytes(b"\1" * self.size, "little")
+        self.quarter = bytes(i // 4 for i in range(256))
+        self.polarity = bytes((i < 122) + 2 * (i > 134) for i in range(256))
+        visible = int.from_bytes(mask, "little")
+        # Endpoints must both be visible. A horizontal comparison must stay in its scanline.
+        within = int.from_bytes((b"\1" * (WIDTH - 5) + bytes(5)) * HEIGHT, "little")
+        horizontal = visible & (visible >> 40) & within
+        vertical = visible & (visible >> (40 * WIDTH))
+        self.valid = 3 * horizontal + 12 * vertical
+        self.left = int.from_bytes((b"\x0f" + bytes(WIDTH - 1)) * HEIGHT, "little")
+        self.right = self.left << (8 * (WIDTH - 1))
+        if not self.valid:
+            raise ValueError("edge scoring needs visible pixels five places apart")
+
+    def describe(self, rgb):
+        # Byte lanes sum to at most 253. Halve before subtracting to prevent borrows.
+        y = packed(rgb[::3], self.quarter) + packed(rgb[1::3], _LOW) + packed(rgb[2::3], self.quarter)
+        low = (y & (254 * self.ones)) >> 1
+        high = 128 * self.ones + low
+        code = 0
+        for step, shift in ((40, 0), (40 * WIDTH, 2)):
+            delta = (high - (low >> step)).to_bytes(self.size, "little")
+            code |= int.from_bytes(delta.translate(self.polarity), "little") << shift
+        return code
+
+    def neighborhood(self, code, dx=0, dy=0):
+        distance = 8 * (dx + WIDTH * dy)
+        bits = (code >> distance if distance >= 0 else code << -distance) & self.valid
+        nearby = bits
+        for _ in range(2):
+            nearby |= ((nearby & ~self.left) >> 8) | ((nearby & ~self.right) << 8)
+            nearby |= (nearby >> (8 * WIDTH)) | (nearby << (8 * WIDTH))
+        return bits, nearby
+
+    @staticmethod
+    def distance(a, b):
+        # Count an edge missing from either view. Both direction and polarity matter.
+        return population(a[0] & ~b[1]) + population(b[0] & ~a[1])
 
 
 class View:
@@ -118,8 +164,13 @@ class View:
         self.blocks = self.tile_spans()
         self.tile_limit = options.backtrack if options.backtrack is not None else getattr(options, "track", None)
         self.ranking = self.tile_limit is None and options.exhaustive is None
-        if self.tile_limit is not None:
-            self.tiles = self.tile_groups()
+        self.edges = Edges(mask) if getattr(options, "metric", None) == "edges" else None
+        if self.tile_limit:
+            self.hot = None
+            self.block_of = [0] * (3 * self.pixels)
+            for k, (_, spans, _) in enumerate(self.blocks):
+                for start, end in spans:
+                    self.block_of[start:end] = [k] * (end - start)
         self.spans = []
         start = mask.find(1)
         while start >= 0:
@@ -131,17 +182,6 @@ class View:
         self.shifts = sorted(((x, y) for x in range(-margin, margin + 1)
                               for y in range(-margin, margin + 1)),
                              key=lambda p: (abs(p[0]) + abs(p[1]), p))
-
-    def tile_groups(self):
-        # Offsets into a *masked* picture, grouped by original screen location.
-        groups = [[] for _ in range(WIDTH * HEIGHT // 64)]
-        offset = 0
-        for i, keep in enumerate(self.mask):
-            if keep:
-                tile = (i // (WIDTH * 8)) * (WIDTH // 8) + (i % WIDTH) // 8
-                groups[tile].append(offset)
-                offset += 3
-        return [group for group in groups if group]
 
     def tile_spans(self):
         """Map each 8x8 tile to its ranges in the contiguous visible RGB stream."""
@@ -162,14 +202,33 @@ class View:
             return True
         if self.tile_limit == 0:
             return False
-        for k, tile in enumerate(self.tiles):
-            left = self.tile_limit * 3 * len(tile)
-            for i in tile:
-                left -= (abs(a[i] - b[i]) + abs(a[i + 1] - b[i + 1]) + abs(a[i + 2] - b[i + 2]))
-                if left < 0:
-                    # Try this location first on the next branch.
-                    self.tiles[0], self.tiles[k] = tile, self.tiles[0]
+        if self.hot is not None:
+            # Failed branches often all miss the same small moving object.
+            _, spans, size = self.blocks[self.hot]
+            total = sum(abs(a[i] - b[i]) for start, end in spans for i in range(start, end))
+            if total > self.tile_limit * size:
+                return False
+        delta = absolute(a, b)
+        # A tile can only fail if some channel in it exceeds the limit.
+        # Search the packed flags in C, summing only those tiles and only once.
+        flags = delta.translate(threshold(self.tile_limit))
+        if flags.count(1) > len(self.blocks):
+            for k, (_, spans, size) in enumerate(self.blocks):
+                if sum(sum(delta[l:r]) for l, r in spans) > self.tile_limit * size:
+                    self.hot = k
                     return False
+            return True
+        checked = set()
+        i = flags.find(1)
+        while i >= 0:
+            k = self.block_of[i]
+            if k not in checked:
+                _, spans, size = self.blocks[k]
+                if sum(sum(delta[l:r]) for l, r in spans) > self.tile_limit * size:
+                    self.hot = k
+                    return False
+                checked.add(k)
+            i = flags.find(1, i + 1)
         return True
 
     def extract(self, rgb, dx=0, dy=0):
@@ -210,13 +269,16 @@ class Observation:
             return
         self.center = view.extract(rgb)
         self.low = packed(self.center, _LOW)
+        if view.edges:
+            self.descriptor = view.edges.describe(rgb)
+            self.features = {}
         self.samples = []
         if len(view.shifts) > 1:
             for shift in view.shifts:
                 sample = view.extract(rgb, *shift)[::37]
                 self.samples.append((shift, packed(sample, _LOW)))
 
-    def compare(self, pixels, high, tolerance):
+    def compare(self, pixels, high, tolerance, features=None):
         if self.view.tile_limit is not None:
             for shift in self.view.shifts:
                 if self.view.tiles_fit(pixels, self.view.extract(self.rgb, *shift)):
@@ -241,6 +303,12 @@ class Observation:
             shift, _ = min(self.samples, key=lambda item: loss(short, item[1], len(sample)))
         low = self.low if shift == (0, 0) else packed(self.view.extract(self.rgb, *shift), _LOW)
         value = loss(high, low, len(pixels))
+        if self.view.edges:
+            if shift not in self.features:
+                self.features[shift] = self.view.edges.neighborhood(self.descriptor, *shift)
+            error = self.view.edges.distance(features, self.features[shift])
+            # Retain some color evidence even when the entire screen is flat.
+            value = error * 128 + value // 8
         if value == 0 and pixels != self.view.extract(self.rgb, *shift):
             value = 1
         return value, shift
@@ -262,17 +330,23 @@ class Matcher:
 
         self.observe = observe
 
+    def prepare(self, actual):
+        pixels = self.view.extract(actual)
+        high = packed(pixels, _HIGH) if self.view.ranking else None
+        edges = self.view.edges
+        features = edges.neighborhood(edges.describe(actual)) if edges else None
+        return pixels, high, features
+
     def compare(self, step, video):
         if not self.groups[step]:
             return 0
         key = (step, video)
         if key in self.cache:
             return self.cache[key]
-        pixels = self.view.extract(self.renderer.rgb(video))
-        high = packed(pixels, _HIGH) if self.view.ranking else None
+        pixels, high, features = self.prepare(self.renderer.rgb(video))
         total = 0
         for index in self.groups[step]:
-            score, _ = self.observe(index).compare(pixels, high, self.tolerance)
+            score, _ = self.observe(index).compare(pixels, high, self.tolerance, features)
             if score is None:
                 total = None
                 break
@@ -286,9 +360,8 @@ class Matcher:
     def inspect(self, index, video):
         observation = self.observe(index)
         actual = self.renderer.rgb(video)
-        pixels = self.view.extract(actual)
-        high = packed(pixels, _HIGH) if self.view.ranking else None
-        score, shift = observation.compare(pixels, high, self.tolerance)
+        pixels, high, features = self.prepare(actual)
+        score, shift = observation.compare(pixels, high, self.tolerance, features)
         if score is None:
             raise ValueError("fresh replay violates the requested pixel tolerance")
         metrics = self.view.metrics(actual, observation.rgb, shift, self.tolerance)

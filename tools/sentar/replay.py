@@ -132,7 +132,7 @@ def describe(options, command, capture, region, matcher, start, offset):
                 players=options.players, pads=[format_input(pad, options.players) for pad in options.pads],
                 settings={k: getattr(options, k) for k in
                           ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan", "ignore",
-                           "shift", "find_start", "lead", "beam", "lookahead", "jitter", "exhaustive",
+                           "shift", "find_start", "lead", "beam", "metric", "lookahead", "jitter", "exhaustive",
                            "max_states", "outliers", "fold_final", "audit", "refine", "backtrack",
                            "track", "rewind", "keep_prefix", "max_trials")})
 
@@ -237,8 +237,12 @@ def solve_rom(capture, options):
                 groups, choices, sources, display = schedule(capture, pipe.region, options)
                 options.pads = sorted({pad for row in choices for pad in row})
             else:
-                groups = [[] for _ in range(options.lead)] + capture.timeline(pipe.region)
-            matcher = Matcher(capture, groups, Renderer(pipe.lut), options)
+                groups = [[] for _ in range(options.lead)] + capture.timeline(pipe.region, getattr(options, "phase", 0))
+            matching = capture
+            if getattr(options, "registration", None):
+                from .calibrate import Registered
+                matching = Registered(capture, options.registration)
+            matcher = Matcher(matching, groups, Renderer(pipe.lut), options)
             offset = dict(idle=0, window=0, ties=1)
             if options.find_start:
                 offset = find_start(pipe, matcher, options.find_start)
@@ -265,4 +269,4 @@ def solve_rom(capture, options):
                     row["tried"] = [format_input(p, 1) for p in allowed]
         if hashlib.sha256(text.encode()).hexdigest() != report["movie_sha256"]:
             raise ValueError("movie changed during verification")
-        return report, text, gallery.encode(matcher, capture) if gallery else None
+        return report, text, gallery.encode(matcher, matching) if gallery else None

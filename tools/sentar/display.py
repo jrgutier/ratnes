@@ -161,7 +161,7 @@ def schedule(capture, region, opts):
         number = counter(rgb, clock) if clock else i
         values.append(number)
         readings.append(buttons(rgb, config) if number is not None else None)
-    groups = by_counter(values) if clock else capture.timeline(region)
+    groups = by_counter(values) if clock else capture.timeline(region, getattr(opts, "phase", 0))
     groups = [[] for _ in range(opts.lead)] + groups
     observed = [Counter(readings[i] for i in group if readings[i] is not None) for group in groups]
     choices = bridge(observed, opts.gap_pads or ())

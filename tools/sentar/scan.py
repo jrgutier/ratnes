@@ -30,7 +30,7 @@ def arguments(argv, comparison=False):
         parser.add_argument("--send-tas", dest="send_candidate", action="store_true",
                             help="send a local movie to the builder")
         parser.add_argument("--challenge", type=int, default=12, metavar="N",
-                            help="test releasing and holding the reference inputs in N-row blocks, 0 disables")
+                            help="test holds, releases and repairs of opposing directions per N rows, 0 disables")
     parser.add_argument("-o", "--output", required=True, type=Path, help="new JSON report")
     parser.add_argument("--steady", type=int, metavar="N",
                         help="assume one uninterrupted clock offset and allow ±N reference rows")
@@ -150,6 +150,18 @@ def scan(capture, reference, info, view, options):
     return result
 
 
+def summarize(spans):
+    """Count aligned pictures and local interventions, including inconclusive trials."""
+    totals = dict(spans=len(spans), pictures=sum(s["pictures"] for s in spans))
+    if spans and "hold" in spans[0]:
+        for mode in ("hold", "release", "directions"):
+            totals[mode] = {key: sum(s[mode][key] for s in spans) for key in spans[0][mode]}
+        totals["unresponsive_spans"] = sum(
+            s["hold"]["tested"] > 0 and not (s["hold"]["visible"] or s["release"]["visible"])
+            for s in spans)
+    return totals
+
+
 def scan_main(argv, comparison=False):
     options = arguments(argv, comparison)
     area = copy(options)
@@ -165,6 +177,7 @@ def scan_main(argv, comparison=False):
             if options.challenge and result["segments"]:
                 from .challenge import challenge
                 challenge(result, capture, reference, info, view, options)
+            result["summary"] = summarize(result["segments"])
             if options.review:
                 from .scan_review import page
                 markup = page(result, view, capture, reference)
@@ -182,7 +195,15 @@ def describe_scan(result, output):
     count = len(result["segments"])
     compare = result["mode"] == "compare"
     key, name = ("reference", "reference") if compare else ("movie", "TAS")
-    print(f"{count} {'span' if count == 1 else 'spans'} for review in {output}")
+    totals = result["summary"]
+    print(f"{count} {'span' if count == 1 else 'spans'} covering "
+          f"{totals['pictures']}/{result['picture_count']} pictures for review in {output}")
+    if "hold" in totals:
+        for mode in ("hold", "release"):
+            trial = totals[mode]
+            print(f"Against {mode}, {trial['visible']}/{trial['tested']} blocks affected a picture. "
+                  f"{trial['favored']} favored the reference and {trial['contradicted']} favored the change.")
+        print(f"No visible response to either test in {totals['unresponsive_spans']} tested spans.")
     for row in result["segments"][:16]:
         print(f"Video {row['video_start']}–{row['video_end']} ↔ {name} {row[key+'_start']}–{row[key+'_end']}, "
               f"{row['distinct_motion']} changing pictures, motion overlap {row['motion_score']:.3f}, "
@@ -190,4 +211,9 @@ def describe_scan(result, output):
         if "hold" in row:
             print(f"  Of {row['hold']['tested']} blocks, {row['hold']['favored']} favored the reference over "
                   f"holding the prior buttons and {row['release']['favored']} over releasing all buttons.")
+            d = row["directions"]
+            if any(d.values()):
+                print(f"  Changing only opposing directions, {d['favors_reference']} blocks favored the reference, "
+                      f"{d['favors_repair']} favored a repair, {d['inconclusive']} inconclusive, "
+                      f"{d['too_many_axes']} skipped. Other buttons and prior states are fixed.")
     print(result["scope"] + " No cheating verdict.")

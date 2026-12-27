@@ -40,11 +40,23 @@ footer{padding-top:15px;border-top:1px solid var(--rule);font-size:13px;overflow
 <span id="source"></span> These results cannot establish how anyone played.</p>
 <div class="row"><small id="first"></small><small>Recording · pictures</small><small id="last"></small></div>
 <div id="timeline"><i id="cursor" hidden></i></div>
+<p id="totals" hidden></p>
 <div class="scroller">
 <table><thead><tr><th>Recording</th><th>Reference</th><th>Pictures</th><th>Distinct changes</th><th>Motion</th><th>RGB error</th><th>vs hold</th><th>vs release</th></tr></thead><tbody></tbody></table>
 </div>
 <p id="criteria"></p>
 <p id="challenge"></p>
+<details hidden id="directions">
+<summary>Replacing opposing directions in the reference</summary>
+<p>Each trial keeps the earlier state and all other buttons fixed. It replaces each opposing pair with one
+direction or neither. A preference must hold at every allowed screen shift.
+Blocks with more than three conflicting axes are skipped.
+An advantage over these alternatives cannot rule out other input histories.</p>
+<div class="scroller">
+<table><thead><tr><th>Reference rows</th><th>Reference favored</th><th>Repair favored</th>
+<th>Inconclusive</th><th>Skipped</th></tr></thead><tbody></tbody></table>
+</div>
+</details>
 <section hidden>
 <nav><h2>Selected comparisons</h2><div class="row"><button id="prev">Previous</button>
 <select id="choose" aria-label="Sample picture"></select><button id="next">Next</button></div></nav>
@@ -61,7 +73,7 @@ footer{padding-top:15px;border-top:1px solid var(--rule);font-size:13px;overflow
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
-const {first,count,segments,samples,settings,reference,compare} = JSON.parse($("#model").textContent);
+const {first,count,segments,samples,settings,reference,compare,totals} = JSON.parse($("#model").textContent);
 const percent = n => (n * 100).toFixed(1) + "%";
 const blocks = trial => trial ? trial.favored + " / " + trial.visible + " / " + trial.tested +
   (trial.contradicted ? " (−" + trial.contradicted + ")" : "") : "—";
@@ -73,6 +85,19 @@ $("#first").textContent = first;
 $("#last").textContent = first+count-1;
 $("#hash").textContent = "Reference SHA-256  " + reference;
 $("#count").textContent = segments.length + (segments.length===1 ? " span" : " spans") + " for review";
+if(totals){
+  let text = totals.pictures + " of " + count + " pictures lie in these spans.";
+  if(totals.hold){
+    for(const mode of ["hold","release"]){
+      const t = totals[mode];
+      text += " Against " + mode + ", " + t.visible + " of " + t.tested + " blocks affected a picture. " +
+        t.favored + " favored the reference and " + t.contradicted + " favored the change.";
+    }
+    text += " Neither test affected a picture in " + totals.unresponsive_spans + " tested spans.";
+  }
+  $("#totals").textContent = text;
+  $("#totals").hidden = false;
+}
 $("#criteria").textContent = "At least " + settings.min_run + " consecutive pictures and " + settings.min_motion +
   " distinct changing pictures. Minimum motion overlap " + percent(settings.min_motion_score) +
   ". Maximum mean RGB error per picture " + settings.max_mae +
@@ -95,6 +120,14 @@ for(const s of segments){
   for(const v of [s.video_start+"–"+s.video_end+time(s.video_time_start),target,s.pictures,
                   s.distinct_motion,percent(s.motion_score),s.mean_mae.toFixed(3),...counts]){
     tr.insertCell().textContent = v;
+  }
+  const d = s.directions;
+  if(d && Object.values(d).some(Boolean)){
+    $("#directions").hidden = false;
+    const trial = $("#directions tbody").insertRow();
+    for(const v of [target,d.favors_reference,d.favors_repair,d.inconclusive,d.too_many_axes]){
+      trial.insertCell().textContent = v;
+    }
   }
 }
 const choice = $("#choose");

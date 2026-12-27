@@ -136,6 +136,8 @@ def arguments():
     search.add_argument("--pads2", type=pads, default=".",
                         help="player two choices, tried in combination with every --pads choice")
     search.add_argument("--beam", type=int, default=8, help="surviving branches per step")
+    search.add_argument("--metric", choices=("rgb", "edges"), default="rgb",
+                        help="rank by clipped color error or by nearby edges with a small color term")
     search.add_argument("--lookahead", type=int, default=2, help="future held-input frames for ranking")
     search.add_argument("--jitter", type=int, default=0, help="allow up to N frames of accumulated drift")
     search.add_argument("--refine", type=int, default=0, metavar="N",
@@ -167,12 +169,16 @@ def opening_options(group):
     group.add_argument("--send-prefix", action="store_true", help="transfer the local --prefix to the builder")
     group.add_argument("--start", type=int, help="known movie rows or idle frames before input search")
     group.add_argument("--anchor", type=int, help="movie row with a visible transition inside the opening")
+    group.add_argument("--calibrate", type=int, metavar="N",
+                       help="during synchronization, fit a fixed edge correction of up to N NES pixels")
     return movie
 
 
 def check_opening(parser, opts):
     if opts.anchor is not None and not opts.sync:
         parser.error("--anchor requires synchronization")
+    if opts.calibrate is not None and (not opts.sync or not 1 <= opts.calibrate <= 24):
+        parser.error("--calibrate requires synchronization and a radius in 1..24")
     if opts.send_prefix and not (opts.builder and opts.prefix):
         parser.error("--send-prefix requires --builder and a prefix file")
     if opts.sync is not None:
@@ -239,6 +245,8 @@ def validate(parser, opts):
         parser.error("--keep-prefix requires --track")
     if opts.gap_pads and not opts.display:
         parser.error("--gap-pads requires --display")
+    if opts.metric == "edges" and any(v is not None for v in (opts.track, opts.exhaustive, opts.backtrack)):
+        parser.error("--metric edges ranks hypotheses. Hard limits use measured RGB errors.")
     if opts.display and (opts.candidate or opts.track is not None or opts.exhaustive is not None
                          or opts.backtrack is not None or opts.jitter or opts.find_start or opts.audit
                          or opts.refine or opts.pads2 != [0] or opts.pads != pads("common")):

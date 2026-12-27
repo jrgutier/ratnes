@@ -11,17 +11,20 @@ import tempfile
 import unittest
 
 from test_sentar import RATNES, SENTAR, frames, sprite_rom
+from tools.sentar.align import steady_path
+from tools.sentar.calibrate import Registered, estimate, excluded, mapping
 from tools.sentar.capture import Capture, RGB_SIZE
 from tools.sentar.cli import arguments
-from tools.sentar.challenge import measure, windows
+from tools.sentar.challenge import measure, replacements, windows
 from tools.sentar.display import by_counter, bridge, counter, exclusion, profile
 from tools.sentar.evidence import contradiction, interior
 from tools.sentar.emulator import append_inputs
-from tools.sentar.scan import scan
+from tools.sentar.scan import scan, summarize
 from tools.sentar.scan_review import page
 from tools.sentar.sync import locate
 from tools.sentar.track import Track
-from tools.sentar.vision import View, absolute, count_outliers
+from tools.sentar.vision import Edges, View, absolute, count_outliers, population
+from tools.video.presets import region_fps
 
 
 def sequence(pictures, fps=0):
@@ -58,6 +61,58 @@ def defaults():
 
 
 class SentarVideoSync(unittest.TestCase):
+    def test_directional_alternatives_keep_other_buttons_on_both_players(self):
+        axes, repairs = replacements([0xc1, 0x3002])
+        self.assertEqual(axes, [(0, 0xc0), (1, 0x3000)])
+        self.assertEqual(sorted(repairs), [[p, q] for p in (1, 65, 129) for q in (2, 4098, 8194)])
+        self.assertEqual(replacements([0xc0] * 4)[1], [])
+
+    def test_edges_tolerate_small_displacements_and_respect_masks(self):
+        self.assertEqual(population(0x030800ff), 11)
+        def column(x):
+            row = bytes(3 * x) + bytes([192]) * (3 * 24) + bytes(3 * (256 - 24 - x))
+            return row * 240
+        opts = defaults()
+        edges = Edges(View(opts).mask)
+        def features(x):
+            return edges.neighborhood(edges.describe(column(x)))
+        self.assertEqual(edges.distance(features(24), features(26)), 0)
+        self.assertGreater(edges.distance(features(24), features(54)), 0)
+        self.assertGreater(edges.distance(features(0), features(232)), 0)
+        opts.ignore = [(0, 0, 80, 240)]
+        edges = Edges(View(opts).mask)
+        self.assertEqual(edges.distance(features(24), features(54)), 0)
+
+    def test_steady_clock_and_local_timing_residuals(self):
+        path, info = steady_path([None, 8, 9, 10, 68, 13], [0, 1, 2, 3, 4, 5], 12)
+        self.assertEqual(info["reference_offset"], 7)
+        self.assertEqual(info["within_one"], 4)
+        self.assertEqual(path, [7, 8, 9, 10, 11, None])
+
+    def test_calibration_restores_translated_scene_without_peeking_at_overlay(self):
+        frame = screen(10)
+        shifted = bytearray(RGB_SIZE)
+        for y in range(240 - 3):
+            src = y * 256 * 3
+            dst = ((y + 3) * 256 + 2) * 3
+            shifted[dst:dst + 254*3] = frame[src:src + 254*3]
+        opts = defaults()
+        opts.ignore = [[55, 124, 32, 22]]
+        view = View(opts)
+        fit = estimate(frame, shifted, view, 5)
+        self.assertEqual(fit["offsets"], [2, 3, 2, 3])
+        for y in range(124, 146):
+            start = 3 * (y * 256 + 55)
+            shifted[start:start + 96] = bytes([255] * 96)
+        self.assertEqual(estimate(frame, shifted, view, 5), fit)
+        masked = list(excluded(fit["offsets"], opts))
+        self.assertIn([53, 121, 32, 22], masked)
+        opts.ignore.extend(masked)
+        image = Registered(sequence([shifted]), fit["offsets"]).picture(0)
+        view = View(opts)
+        self.assertEqual(view.extract(image), view.extract(frame))
+        self.assertEqual(mapping(5, 2, -2), [2, 2, 2, 2, 2])
+
     def test_two_recordings_report_original_frames_and_times_without_a_rom(self):
         with tempfile.TemporaryDirectory() as folder:
             ref, src = Path(folder, "ref.rgb"), Path(folder, "src.rgb")
@@ -67,6 +122,7 @@ class SentarVideoSync(unittest.TestCase):
             cmd = [sys.executable, "-B", str(SENTAR), "compare", str(ref), str(src),
                    "--ref-raw", "--raw", "--ref-fps", "60", "--fps", "30",
                    "--ref-skip", "3", "--skip", "2", "--min-run", "20",
+                   "--motion-window", "3", "--steady", "1",
                    "--review", str(page_path), "-o", str(out)]
             done = subprocess.run(cmd, timeout=30, capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -107,7 +163,8 @@ class SentarVideoSync(unittest.TestCase):
         track.checkpoints.update(dict.fromkeys(range(2, 7)))
         self.assertIn((2, [2, 1, 1, 1, 1]), list(track.taps(6)))
         self.assertIn((3, [0, 2, 0, 1]), list(track.pairs(6)))
-        for method in (track.proposals, track.taps, track.pivots, track.pairs):
+        for method in (track.proposals, track.taps, track.pivots, track.pairs, track.pauses,
+                       track.pulses, track.slides):
             for i, pads in method(6):
                 self.assertIn(i, track.checkpoints)
                 self.assertEqual(len(pads) + i, 7)
@@ -175,6 +232,36 @@ class SentarVideoSync(unittest.TestCase):
         self.assertEqual(metrics["worst_tile_xy"], [block % 32 * 8, block // 32 * 8])
         self.assertEqual(metrics["mae"], round(sum(map(sum, cells.values())) / (3 * view.pixels), 5))
 
+    def test_tile_bound_matches_scalar_with_sparse_dense_and_repeated_errors(self):
+        rng = random.Random(11)
+        opts = defaults()
+        opts.ignore = [(9, 0, 30, 19), (23, 83, 233, 46), (64, 177, 128, 38)]
+        opts.shift, opts.overscan = 1, 7
+        frame = bytes([100]) * RGB_SIZE
+        for bound in (0, 9, 28, 120, 255):
+            opts.track = bound
+            view = View(opts)
+            target = view.extract(frame)
+            for stride, value in ((1, 0), (1, 0), (4, 210), (800, 255), (12, 106), (3, 114)):
+                source = bytearray(frame)
+                for j in range(rng.randrange(stride), len(source), stride):
+                    source[j] = value
+                source = view.extract(source, 1, -1)
+                fits = all(sum(abs(target[i] - source[i]) for lo, hi in spans
+                               for i in range(lo, hi)) <= bound * size for _, spans, size in view.blocks)
+                self.assertEqual(view.tiles_fit(target, source), fits, (bound, stride, value))
+
+    def test_registration_can_reverse_an_apparent_direction_preference(self):
+        opts = defaults()
+        opts.shift = 1
+        view = View(opts)
+        frame = screen(41)
+        shifted = frame[3:] + bytes(3)
+        ref = sequence([frame])
+        trial = measure([(0, 0, 0)], view, ref, ref, sequence([shifted]), (0, 0), vary_shift=True)
+        self.assertEqual(trial["gain"], 1)
+        self.assertEqual(trial["gain_range"], [-1, 1])
+
     def test_known_opening_with_intro_and_unobserved_first_input(self):
         ref = sequence([bytes(RGB_SIZE)] * 6 + [screen(7)] * 5)
         src = sequence([bytes(RGB_SIZE)] * 13 + [screen(7)] * 8, 30)
@@ -183,6 +270,21 @@ class SentarVideoSync(unittest.TestCase):
         self.assertEqual(result["anchor_movie_frame"], 6)
         best = result["alternatives"][0]
         self.assertEqual((best["anchor_video_frame"], best["video_frame"], best["lead"]), (13, 16, 1))
+
+    def test_timing_phase_is_relative_to_anchor_even_if_intro_was_trimmed(self):
+        ref = sequence([bytes(RGB_SIZE)] * 6 + [screen(7)] * 5)
+        # One video picture per 1.2 console rows, so a residual fraction
+        # carries over from the anchor into the first inferred pictures.
+        rate = float(region_fps("ntsc")) / 1.2
+        for intro in (11, 12, 14):
+            src = sequence([bytes(RGB_SIZE)] * intro + [screen(7)] * 12, rate)
+            result = locate(src, ref, "ntsc", View(defaults()))
+            best = result["alternatives"][0]
+            self.assertEqual(best["video_frame"], intro + 4)
+            self.assertEqual(best["lead"], 0)
+            self.assertAlmostEqual(best["phase"], -0.2)
+            take = sequence([screen(7)] * 6, rate)
+            self.assertEqual(take.timeline("ntsc", best["phase"]), [[0], [1], [2], [3], [], [4], [5]])
 
     def test_repeated_anchors_and_static_controls(self):
         seq = [bytes(RGB_SIZE)] * 7 + [screen(0)] * 3
@@ -219,6 +321,7 @@ class SentarVideoSync(unittest.TestCase):
             report = scan(same, same, dict(pads=[0] * 60, region="ntsc"), View(opts), opts)
             self.assertEqual(report["status"], "no_segment")
             self.assertEqual(report["segments"], [])
+            self.assertEqual(summarize(report["segments"]), {"spans": 0, "pictures": 0})
 
 
 class SentarSyncReplay(unittest.TestCase):
@@ -257,6 +360,12 @@ class SentarSyncReplay(unittest.TestCase):
         checked = self.invoke("checked", take, "--candidate", self.root / "solve.rnm",
                               "--start", 16, "--sync", 31, "--frames", 5, "--anchor", 12)
         self.assertEqual(result["movie_sha256"], checked["movie_sha256"])
+        edges = self.invoke("edges", take, "--boot", ".:16", "--sync", 31, "--frames", 5,
+                            "--anchor", 12, "--pads", ".,A,B", "--calibrate", 4,
+                            "--metric", "edges", "--review", self.root / "edge.html")
+        self.assertEqual(edges["synchronization"]["calibration"]["offsets"], [0, 0, 0, 0])
+        self.assertEqual(edges["summary"]["exact_pictures"], 5)
+        self.assertEqual(edges["movie_sha256"], result["movie_sha256"])
 
     def test_unseen_first_row_and_terminal_projection(self):
         self.game.write_bytes(sprite_rom(delayed=True))
@@ -366,5 +475,26 @@ class SentarSyncReplay(unittest.TestCase):
             stats = result["segments"][0][mode]
             self.assertEqual(stats, dict(tested=3, visible=3, favored=3, contradicted=0))
         self.assertEqual(result["challenge"]["frames"], 72)
+        self.assertEqual(result["summary"]["pictures"], 45)
+        self.assertEqual(result["summary"]["hold"], result["segments"][0]["hold"])
+        self.assertEqual(result["summary"]["unresponsive_spans"], 0)
         self.assertNotIn("inputs", result)
         self.assertFalse((self.root / "scan.rnm").exists())
+
+    def test_scan_changes_only_the_opposing_pair(self):
+        keys = [0] * 7 + [1, 2, 0, 3] * 24
+        keys[25] = 0xc3
+        take = frames(self.game, keys, start=0)
+        movie = self.root / "pair.rnm"
+        movie.write_text("rnm 1\nregion ntsc\npower-on.ram fill:00\npower-on.alignment 0\n"
+                         "port0 gamepad\nport1 gamepad\nport2 none\n")
+        append_inputs(movie, 0, keys)
+        result = self.invoke("pairs", take, "--tas", movie, "--min-run", 30,
+                             "--review", self.root / "pair.html", command="scan")
+        span = result["segments"][0]
+        self.assertEqual(span["directions"]["favors_reference"], 1)
+        evidence = next(b["directions"] for b in span["blocks"] if "directions" in b)
+        self.assertEqual(evidence["rows"], [25])
+        replacements_used = [v["pads"] for v in evidence["repairs"]]
+        self.assertEqual(replacements_used, [["......BA"], [".L....BA"], ["R.....BA"]])
+        self.assertTrue(all(v["gain"] == 1 for v in evidence["repairs"]))

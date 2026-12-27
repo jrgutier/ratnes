@@ -89,14 +89,18 @@ class Capture:
         self.file.seek(pos)
         return unpack_picture(self.file.read(size))
 
-    def timeline(self, region):
+    def timing(self, region):
+        rate = float(region_fps(region))
+        return [number if seconds < 0 else seconds * rate
+                for number, (seconds, _, _) in enumerate(self.index)]
+
+    def timeline(self, region, phase=0):
         """One group of observation indices per emulator frame. Empty groups are real gaps."""
         if not self.index:
             raise ValueError("no video frames in the selected range")
-        rate = float(region_fps(region))
         groups = []
-        for number, (seconds, _, _) in enumerate(self.index):
-            at = number if seconds < 0 else int(seconds * rate + 0.5)
+        for number, position in enumerate(self.timing(region)):
+            at = math.floor(position + phase + 0.5)
             if at < len(groups) - 1 or at > len(groups) + 30:
                 raise ValueError("backwards or widely separated timestamps, specify --fps")
             while len(groups) <= at:

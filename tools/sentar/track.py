@@ -14,10 +14,14 @@ class Track(Backtrack):
     def __init__(self, machine, matcher, options):
         super().__init__(machine, matcher, options)
         self.n = len(matcher.groups)
-        self.width = min(options.max_states, options.rewind)
+        limit = min(options.max_states, options.rewind)
+        # Share long trial prefixes within the same budget as the checkpoint ring.
+        # In a short window the extra row of history is more useful than this cache.
+        self.cache_prefix = limit >= 8
+        self.width = limit - int(self.cache_prefix)
         self.checkpoints = OrderedDict()
         self.pads = []
-        self.stats = dict(trials=0, corrections=0, proposals=0, peak_states=1, deepest=0)
+        self.stats = dict(trials=0, corrections=0, proposals=0, reused_steps=0, peak_states=1, deepest=0)
 
     def choices(self, pad):
         # An apparently held chord can hide an earlier reversal. Prefer a
@@ -106,22 +110,123 @@ class Track(Backtrack):
                             yield start, revised.copy()
                     j += direction
 
-    def evaluate(self, i, pads, target):
+    def slides(self, end):
+        """Adjust the duration of either hold at an earlier edge. Preserve later events."""
+        path = [*self.pads, self.held()]
+        first = next(iter(self.checkpoints))
+        for i in range(end - 1, first, -1):
+            before, after = path[i - 1], path[i]
+            if before == after:
+                continue
+            for duration in range(1, min(i - first, 12) + 1):
+                if path[i - duration] != before:
+                    break
+                yield i - duration, [after] * duration + path[i:]
+            for duration in range(1, min(end - i, 12) + 1):
+                if path[i + duration - 1] != after:
+                    break
+                yield i, [before] * duration + path[i + duration:]
+
+    def releases(self, end):
+        """Try a return to neutral after an old tap before enumerating distant starts."""
+        if 0 not in self.allowed:
+            return
+        first = next(iter(self.checkpoints))
+        for i in range(end - 8, first - 1, -1):
+            if i == first or self.pads[i] != self.pads[i - 1]:
+                if i + 1 < end:
+                    yield i + 1, [0] * (end - i)
+                yield i, [0] * (end - i + 1)
+
+    def rolls(self, end):
+        """Split a recent chord change into two taps separated by a neutral row."""
+        if 0 not in self.allowed:
+            return
+        first = next(iter(self.checkpoints))
+        for i in range(end - 1, max(first, end - 8), -1):
+            a, b = self.pads[i - 1:i + 1]
+            if a == b or not a or not b:
+                continue
+            for new in self.choices(b):
+                if not new or new & b != new:
+                    continue
+                for old in self.choices(a):
+                    if not old or old & a != old:
+                        continue
+                    for start in (i - 1, i):
+                        if start + 2 <= end:
+                            yield start, [new, 0, old] + [0] * (end - start - 2)
+
+    def pauses(self, end):
+        """Try a missed release before a short reversal, with a tap on either side."""
+        if 0 not in self.allowed:
+            return
+        first = next(iter(self.checkpoints))
+        for turn in range(end - 1, max(first, end - 6), -1):
+            before, after = self.pads[turn - 1:turn + 1]
+            if not before or before == after:
+                continue
+            for i in range(turn - 2, max(first - 1, turn - 10), -1):
+                if self.pads[i] != before:
+                    break
+                pause = [0] * (turn - i - 1)
+                for press in self.choices(before):
+                    for resume in self.choices(before):
+                        yield i, [*pause, press, after] + [resume] * (end - turn)
+
+    def pulses(self, end):
+        """Try releasing a long hold interrupted by one more tap of the old chord."""
+        for i in reversed(self.checkpoints):
+            if i < 1 or not 2 <= end - i <= 10:
+                continue
+            prior = self.pads[i - 1]
+            if self.pads[i] != prior:
+                continue
+            for release in self.choices(prior):
+                if release == prior or release & prior != release:
+                    continue
+                for tap in self.choices(prior):
+                    if tap != release and tap & prior == tap:
+                        yield i, [release, tap] + [release] * (end - i - 1)
+
+    def evaluate(self, i, pads, target, shared, cache):
         """Score by first failing step. The lookahead is advisory and never committed."""
         self.stats["proposals"] += 1
-        self.machine.restore(self.checkpoints[i][0])
-        for j in range(i, target):
+        count = 0
+        state = self.checkpoints[i][0]
+        if cache and cache[0] == i and pads[:len(cache[1])] == cache[1]:
+            count, state = len(cache[1]), cache[2]
+            self.stats["reused_steps"] += count
+            if state is None:
+                return i + count - 1
+        self.machine.restore(state)
+        for j in range(i + count, target):
             pad = pads[min(j - i, len(pads) - 1)]
             if self.try_step(j, pad) is None:
+                if j < i + shared:
+                    cache[:] = [i, pads[:j - i + 1], None]
                 return j
+            if j + 1 == i + shared:
+                cache[:] = [i, pads[:shared], self.machine.save()]
+                self.stats["peak_states"] = max(self.stats["peak_states"], len(self.checkpoints) + 1)
         return target
 
     def repair(self, end, proposals):
         best = end
         chosen = None
         target = min(self.n, end + self.options.lookahead + 1)
-        for i, pads in proposals:
-            reached = self.evaluate(i, pads, target)
+        cache = []
+        item = next(proposals, None)
+        while item is not None:
+            i, pads = item
+            item = next(proposals, None)
+            shared = 0
+            if item and item[0] == i and self.cache_prefix:
+                for a, b in zip(pads, item[1]):
+                    if a != b:
+                        break
+                    shared += 1
+            reached = self.evaluate(i, pads, target, shared, cache)
             if self.failure:
                 return None
             if reached > best:
@@ -187,8 +292,9 @@ class Track(Backtrack):
                 self.accept(pad, video)
             else:
                 choice = None
-                for proposals in (self.proposals(i), self.pivots(i), self.taps(i),
-                                  self.pairs(i), self.proposals(i, True)):
+                for proposals in (self.proposals(i), self.rolls(i), self.pulses(i), self.slides(i), self.releases(i),
+                                  self.pivots(i), self.taps(i),
+                                  self.pairs(i), self.proposals(i, True), self.pauses(i)):
                     if choice is None and not self.failure:
                         choice = self.repair(i, proposals)
                 if choice is None:

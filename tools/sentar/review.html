@@ -42,6 +42,9 @@ kbd.on{border-color:var(--accent);background:var(--accent);color:white;font-weig
 kbd.mixed{border-style:dashed}
 #alternatives{overflow-wrap:anywhere;line-height:1.8;max-height:8em;overflow:auto}
 #effects{margin-top:16px;overflow:auto}
+#validation{border-top:1px solid var(--line);margin-top:20px;padding-top:16px;overflow:auto}
+#clock,#validation p{margin:6px 0 14px;color:var(--muted);font-size:14px}
+#next-gap{margin-top:10px}
 table{border-collapse:collapse;font-size:13px;white-space:nowrap;width:min(640px,100%)}
 th,td{text-align:center;padding:5px 8px;border-bottom:1px solid var(--line)}
 th:first-child{text-align:left;padding-left:0}
@@ -86,6 +89,7 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
     <div><dt>Worst tile error</dt><dd id="worst"></dd></div>
     <div><dt>Rows with alternatives</dt><dd id="ambiguous"></dd></div>
   </dl>
+  <p id="clock" hidden></p>
   <div class="row"><h2>Local error over time</h2><span id="sampling"></span></div>
   <div id="timeline" role="group" aria-label="Select an interval"></div>
   <div class="row"><small id="start"></small><small id="end"></small></div>
@@ -124,6 +128,14 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
   <p id="alignment" aria-live="polite"></p>
   <div id="selected"></div>
   <p id="alternatives"></p>
+  <button id="next-gap" hidden>Next gap or display conflict</button>
+  <div id="validation" hidden>
+    <h2>Masked controller check</h2><p id="agreement"></p>
+    <table><thead><tr><th>Button</th><th>Same value</th><th>Press</th><th>Release</th></tr></thead>
+    <tbody id="hits"></tbody></table>
+    <p>Event counts show exact matches / displayed / inferred. Frames with an unreadable neighbor are excluded
+    from edge counts. An overlay can have its own delay or errors.</p>
+  </div>
   <div id="effects" hidden>
     <table aria-label="First change after flipping one button"><tbody id="impact"></tbody></table>
     <p>Each column flips just that button on the selected row. Numbers give the first movie row
@@ -151,6 +163,7 @@ const peak = samples.findIndex(s => s.picture.video_frame === summary.worst_vide
 const unchecked = ["candidate", "first_match", "display"].includes(data.history_scope);
 write("mode", data.region.toUpperCase() + "  /  " +
   (data.mode === "candidate" ? "Candidate replay" : data.mode + " search") +
+  (data.metric === "edges" ? "  /  edge scoring" : "") +
   (data.tile_limit !== undefined ? "  /  tile MAE ≤ " + data.tile_limit : "") +
   (data.requested ? "  /  prefix only, " + data.requested + " pictures requested" : ""));
 write("mean", fmt(summary.mean_mae));
@@ -163,6 +176,34 @@ write("sampling", samples.length === data.picture_count ? "One bar per picture" 
 write("start", "Video frame " + data.first);
 write("end", "Video frame " + (data.first + data.picture_count - 1));
 write("hash", data.movie_sha256);
+const notes = [];
+if (data.start) {
+  const s = data.start;
+  const stamp = s.seconds === null ? "" : " (" + s.seconds.toFixed(6) + " s)";
+  notes.push("Opening transition at video " + s.anchor_video_frame + " ↔ row " + data.anchor +
+    ". First selected picture " + s.video_frame + stamp + " ↔ row " + s.movie_frame + ".");
+}
+if (data.display) {
+  const d = data.display;
+  notes.push(d.observed + " rows from the display, " + d.gaps + " gaps, " + d.conflicts + " conflicts.");
+}
+if (notes.length) {
+  el("clock").hidden = false;
+  write("clock", notes.join(" "));
+}
+if (data.check) {
+  el("validation").hidden = false;
+  const h = data.check;
+  const timing = h.counter ? " Counter offset " + h.counter.modal_offset + " on " +
+    h.counter.aligned + " of " + h.counter.readable + " readable counter pictures." : "";
+  write("agreement", "Player one matched all measured buttons on " + h.equal + " of " + h.readable +
+    " readable pictures." + timing);
+  const events = e => [e.exact, e.displayed.length, e.inferred.length].join(" / ");
+  for (const [key, v] of Object.entries(h.buttons)) {
+    const tr = el("hits").insertRow();
+    for (const x of [key, v.equal, events(v.press), events(v.release)]) tr.insertCell().textContent = x;
+  }
+}
 const forced = data.constraints?.forced_opposing_rows || [];
 if (data.constraints) {
   const c = data.constraints;
@@ -208,6 +249,11 @@ const last = first + data.input_count - 1;
 const narrow = matchMedia("(max-width:740px)");
 const paired = data.inputs[0].pad.includes("/");
 let current = peak, selected = first, left = -1, right = -1;
+const gaps = data.inputs.filter(r => r.source && r.source !== "display").map(r => r.frame);
+if (gaps.length) {
+  el("next-gap").hidden = false;
+  el("next-gap").onclick = () => browse(gaps.find(k => k > selected) ?? gaps[0]);
+}
 function inputLabel(pad) {
   return pad.split("/").map(p => p.replaceAll(".","") || "Idle").join(" / ");
 }
@@ -311,6 +357,11 @@ function showPad(row) {
   });
   write("alternatives", others.length ? "? marks differing buttons. Other choices · " + others.join(", ") :
     unchecked ? "Alternatives were not enumerated." : "No alternative found for this row.");
+  if (row.source) {
+    const source = {display:"Read from display.", gap:"Gap in display.", conflict:"Conflicting readings."};
+    const evidence = row.tried ? " Tried " + row.tried.map(inputLabel).join(", ") + "." : "";
+    write("alternatives", source[row.source] + evidence);
+  }
   el("alternatives").scrollTop = 0;
   showEffects(row.flips || {});
 }

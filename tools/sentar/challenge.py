@@ -4,27 +4,56 @@ from __future__ import annotations
 from collections import defaultdict
 from copy import copy
 from hashlib import sha256
+from itertools import product, repeat
 
-from .emulator import Machine, advance
+from .emulator import Machine, advance, format_input
+from .search import HORIZONTAL, VERTICAL
 from .vision import Renderer, absolute
 
 # A little more than a single pixel or a few palette rounding errors.
 MIN_SIGNAL = 32 * 3 * 32
+MAX_AXES = 3
+
+
+def replacements(pads):
+    """Change just the conflicting directions. A simultaneous pair has three repairs."""
+    axes = [(i, mask) for i, pad in enumerate(pads)
+            for mask in (HORIZONTAL, VERTICAL, HORIZONTAL << 8, VERTICAL << 8)
+            if pad & mask == mask]
+    variants = []
+    if 0 < len(axes) <= MAX_AXES:
+        for values in product((0, 1, 2), repeat=len(axes)):
+            revised = list(pads)
+            for (i, mask), value in zip(axes, values):
+                revised[i] = (revised[i] & ~mask) | ((mask & -mask) * value)
+            variants.append(revised)
+    return axes, variants
+
+
+def plan(blocks, width, pads):
+    trials, index = [], {}
+    size = 0
+    for s in blocks:
+        axes, variants = replacements(pads[s:s + width])
+        trials.append([s, width, pads[s - 1] if s else 0, variants])
+        index[s] = size, axes, variants
+        size += (2 + len(variants)) * width
+    return trials, index, size
 
 
 def render_trials(command, rom, options, output, folder):
-    """Return two counterfactuals per row, plus a digest of independent unmodified playback."""
+    """Render alternatives and hash a separate unmodified playback over the same intervals."""
     check = sha256()
     cursor = 0
     with Machine(command, str(rom), options.candidate, folder) as machine:
         renderer = Renderer(machine.lut)
-        for first, length, held in options.trials:
+        for first, length, held, variants in options.trials:
             if first < cursor or length <= 0 or first + length > machine.movie_total:
                 raise ValueError("invalid challenge interval")
             advance(machine, first - cursor)
             state = machine.save()
-            for pad in (0, held):
-                for _ in range(length):
+            for choices in (repeat(0, length), repeat(held, length), *variants):
+                for pad in choices:
                     output.append(-1.0, renderer.rgb(machine.play(pad)))
                 machine.restore(state)
             for _ in range(length):
@@ -44,24 +73,55 @@ def windows(spans, width):
         yield list(range(start, span["movie_end"] + 2 - width, width))
 
 
-def measure(samples, view, reference, capture, other, shift):
-    strength = difference = changed = 0
+def measure(samples, view, reference, capture, other, shift, vary_shift=False):
+    strength = changed = 0
+    deltas = dict.fromkeys(view.shifts if vary_shift else [tuple(shift)], 0)
     for movie_frame, video_frame, trial in samples:
         original = view.extract(reference.picture(movie_frame))
         alternative = view.extract(other.picture(trial))
         if original == alternative:
             continue
-        recorded = view.extract(capture.picture(video_frame), *shift)
         strength += sum(absolute(original, alternative))
-        difference += sum(absolute(recorded, alternative)) - sum(absolute(recorded, original))
+        source = capture.picture(video_frame)
+        for offset in deltas:
+            recorded = view.extract(source, *offset)
+            deltas[offset] += sum(absolute(recorded, alternative)) - sum(absolute(recorded, original))
         changed += 1
     # Identical scenery contributes zero even when the palette is wrong. Gain
     # lies in [-1, 1] by the triangle inequality, not a calibrated probability.
+    difference = deltas[tuple(shift)]
     gain = round(difference / strength, 6) if strength >= MIN_SIGNAL else None
-    return dict(signal=strength, gain=gain, changed=changed)
+    result = dict(signal=strength, gain=gain, changed=changed, error_delta=difference)
+    if vary_shift and gain is not None:
+        gains = [round(v / strength, 6) for v in deltas.values()]
+        result["gain_range"] = [min(gains), max(gains)]
+    return result
 
 
-def score_blocks(result, view, capture, reference, other, starts, index, width):
+def directions(start, axes, variants, original, compare):
+    rows = sorted({i for i, _ in axes})
+    players = 2 if any(original[start + i] >> 8 for i in rows) else 1
+    details = dict(rows=[start + i for i in rows], axes=len(axes),
+                   original=[format_input(original[start + i], players) for i in rows], repairs=[])
+    if not variants:
+        details["status"] = "too_many_axes"
+        return details
+    for i, choice in enumerate(variants):
+        details["repairs"].append(dict(pads=[format_input(choice[j], players) for j in rows],
+                                       **compare(i + 2)))
+    # A one-pixel translation can reverse a close result. Require the sign
+    # and margin to hold over *every* allowed fixed translation of this block.
+    ranges = [repair.get("gain_range", [0, 0]) for repair in details["repairs"]]
+    if all(low > 0.10 for low, high in ranges):
+        details["status"] = "favors_reference"
+    elif any(high < -0.10 for low, high in ranges):
+        details["status"] = "favors_repair"
+    else:
+        details["status"] = "inconclusive"
+    return details
+
+
+def score_blocks(result, view, capture, reference, other, starts, index, width, pads):
     first = result["settings"]["skip"]
     shift = result["shift"]
     for span, blocks in zip(result["segments"], starts):
@@ -71,12 +131,21 @@ def score_blocks(result, view, capture, reference, other, starts, index, width):
             rows[j - j % width].append((j, i))
         scored = []
         for start in blocks:
+            position, axes, variants = index[start]
+
+            def compare(k):
+                trials = [(j, i, position + k * width + j - start) for j, i in rows[start]]
+                return measure(trials, view, reference, capture, other, shift, vary_shift=k >= 2)
+
             entry = dict(movie_start=start, movie_end=start + width - 1, pictures=len(rows[start]))
-            for mode, offset in (("release", 0), ("hold", width)):
-                trials = [(j, i, index[start] + offset + j - start) for j, i in rows[start]]
-                entry[mode] = measure(trials, view, reference, capture, other, shift)
+            entry.update(release=compare(0), hold=compare(1))
+            if axes:
+                entry["directions"] = directions(start, axes, variants, pads, compare)
             scored.append(entry)
         span["blocks"] = scored
+        votes = [b["directions"]["status"] for b in scored if "directions" in b]
+        span["directions"] = {k: votes.count(k) for k in
+                              ("favors_reference", "inconclusive", "favors_repair", "too_many_axes")}
         for mode in ("release", "hold"):
             gains = [block[mode]["gain"] for block in scored if block[mode]["gain"] is not None]
             span[mode] = dict(tested=len(scored), visible=len(gains), favored=sum(g > 0.10 for g in gains),
@@ -88,12 +157,12 @@ def challenge(result, capture, reference, info, view, options):
     width = options.challenge
     starts = list(windows(result["segments"], width))
     blocks = sorted({start for group in starts for start in group})
-    index = {start: 2 * i * width for i, start in enumerate(blocks)}
+    trials, index, count = plan(blocks, width, info["pads"])
     if not blocks:
-        score_blocks(result, view, capture, reference, None, starts, index, width)
+        score_blocks(result, view, capture, reference, None, starts, index, width, info["pads"])
         return
     trial = copy(options)
-    trial.trials = [[s, width, info["pads"][s - 1] if s else 0] for s in blocks]
+    trial.trials = trials
     with playback(trial) as (metadata, other):
         check = sha256()
         for start in blocks:
@@ -101,7 +170,7 @@ def challenge(result, capture, reference, info, view, options):
                 check.update(reference.picture(j))
         keys = ("rom_sha256", "tas_sha256", "region", "ratnes_sha256")
         if (any(metadata[k] != info[k] for k in keys) or metadata["baseline_sha256"] != check.hexdigest()
-                or len(other.index) != 2 * len(blocks) * width):
+                or len(other.index) != count):
             raise ValueError("control replay changed during the controller challenge")
         result["challenge"] = metadata
-        score_blocks(result, view, capture, reference, other, starts, index, width)
+        score_blocks(result, view, capture, reference, other, starts, index, width, info["pads"])

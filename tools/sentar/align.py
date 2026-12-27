@@ -5,7 +5,6 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 import sys
 
-from tools.video.presets import region_fps
 from .capture import HEIGHT, WIDTH
 from .vision import packed, loss, _HIGH, _LOW
 
@@ -65,8 +64,7 @@ def tags(grid):
 
 
 def nominal_steps(capture, region):
-    rate = float(region_fps(region))
-    return [i if t < 0 else round(t * rate) for i, (t, _, _) in enumerate(capture.index)]
+    return [int(t + 0.5) for t in capture.timing(region)]
 
 
 def modes(votes, limit=3):

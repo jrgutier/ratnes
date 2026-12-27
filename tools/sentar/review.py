@@ -71,6 +71,14 @@ def page(report, gallery):
         samples.append(dict(picture=picture, row=row, images=images))
     fields = ("summary", "picture_count", "mode", "region", "history_scope", "movie_sha256")
     model = {key: report[key] for key in fields}
+    if "synchronization" in report:
+        sync = report["synchronization"]
+        model.update(anchor=sync["anchor_movie_frame"], start=sync["alternatives"][0])
+    if "display_check" in report:
+        model["check"] = report["display_check"]
+    if "display" in report:
+        model["display"] = {key: report["display"][key] for key in ("observed", "gaps", "conflicts")}
+    model["metric"] = report["settings"].get("metric", "rgb")
     if report["mode"] in ("backtrack", "track"):
         model["tile_limit"] = report["settings"][report["mode"]]
     if report["status"] == "partial":

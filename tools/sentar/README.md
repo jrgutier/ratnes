@@ -19,13 +19,14 @@ power-on state, palette, camera or a search that discarded the right branch.
 | A recording and matching ROM | `python3 tools/sentar game.nes capture.mp4 --frames 120 -o guess.rnm` | A beam-search hypothesis checked by fresh replay |
 | A clean, long emulator capture | Add `--track 0 --keep-prefix --fps native` | A movie matching the measured pixels up to the first unresolved mismatch |
 | A known opening somewhere in a stream | `python3 tools/sentar sync game.nes video.mp4 --prefix opening.rnm -o times.json` | Candidate video and movie rows and presentation times |
+| Two videos with the same start or finish cue | `python3 tools/sentar splits ref.mp4 other.mp4 --mark 664,204,22,30,12 -o marks.json` | Matching transition and other plausible times, without a ROM |
 | Two visible events in a replay report | `python3 tools/sentar time recovered.json 664 18542` | Elapsed console frames, video time and the effect of gaps |
 | A readable controller display | Add `--display profile.json` | A movie based on the display with gaps identified |
 | A test of blind recovery | Add `--check-display profile.json` | Agreement and button timing against a display hidden during search |
 | A possible source TAS | `python3 tools/sentar scan game.nes clip.mp4 --tas reference.fm2 -o scan.json --review scan.html` | Intervals to review against a supplied movie |
 | Two recordings, including a TV and a direct feed | `python3 tools/sentar compare direct.mp4 camera.mp4 -o clocks.json` | A picture-by-picture correspondence without a ROM |
 
-[Synchronize](#synchronize-an-untrimmed-video) · [TV footage](#handle-a-recording) ·
+[Synchronize](#synchronize-an-untrimmed-video) · [Transfer marks](#transfer-timing-marks-between-runs) · [TV footage](#handle-a-recording) ·
 [Controller displays](#read-or-hide-a-controller-display) · [Long captures](#track-a-long-clean-recording) ·
 [TAS comparisons](#look-for-a-known-tas) · [Two recordings](#compare-two-recordings) ·
 [Limits and reports](#read-the-report)
@@ -39,6 +40,8 @@ controller rows, with 264 repeated pictures and 296 gaps. A fresh replay
 reached the ending with 107,850 points. Download the [movie](examples/kryisu-reconstruction.rnm)
 and [gap list](examples/kryisu-gaps.csv). The [display profile](examples/kryisu.json)
 describes this particular video layout and counter font.
+In a [noisy half-size re-encode](recordings.md#degrade-the-complete-recording)
+the recovered RNM was byte-identical, even with six one-row counter errors.
 
 ```sh
 python3 tools/sentar 'Super Mario Bros. + Duck Hunt (USA).nes' '4 57.mp4' \
@@ -84,7 +87,7 @@ pictures, timestamps, video hash and search parameters to the builder.
 Masks exclude pixels from scoring. **They do not redact the transferred pictures.**
 The `sync` and `scan` commands render movies on the builder and compare locally.
 Input challenges send selected movie intervals, prior pads and trial controls too.
-`compare` stays entirely local.
+`compare` and `splits` stay entirely local.
 Keep recordings and outputs outside the checkout if you want the original
 files to stay local. Use trusted inputs with the development
 build and set `TMPDIR` on a volume with room for the compressed frame cache.
@@ -163,6 +166,54 @@ A repeated restart or static menu can leave several times plausible.
 Automatic extraction stops before writing a movie in those cases. Narrow
 the interval with `--skip` or select a different anchor. Scores rank
 candidates and have no probabilistic interpretation.
+
+### Transfer timing marks between runs
+
+Use `splits` when you can identify a timer appearing, a scene changing or
+another visible event on **one** recording. Give it the first reference
+picture showing the change and a rectangle around the feature. Sentar looks
+for that change in another recording, without a movie, ROM or predicted
+finish time. A single mark works for synchronizing two starts. Multiple
+marks must occur in order but can be arbitrarily far apart.
+
+For [two Mario recordings](recordings.md#transfer-the-start-and-finish) we
+used the timer appearing at 400 and the sprites vanishing at the axe.
+
+```sh
+python3 tools/sentar splits '4 57.mp4' stream.webm \
+    --mark 664,204,22,30,12 --mark 18542,205,96,47,64 \
+    --crop 686,0,1234,1080 --overscan 8 --shift 2 \
+    -o splits.json --review splits.html
+```
+
+Each `--mark FRAME,X,Y,W,H` uses an absolute, zero-based reference picture
+number and normalized screen pixels. Use `--ref-crop`, `--ref-corners`,
+`--ref-overscan` and `--ref-skip` for the first video. The corresponding
+unprefixed options apply to the second. Keep the preceding picture of
+each event. The review shows it beside the onset, outlines the rectangles
+and lets you inspect alternative matches.
+
+For each mark, sentar samples up to 64 changing pixels, using each pixel's
+most changed channel. The directed change measures how far the target moves
+from preferring the before picture toward preferring the after picture.
+A perfect transition scores 1 before penalties. `--min-change` defaults to
+0.35. Color errors in the rectangle and the scene reduce the score, as do
+missing edges elsewhere on the screen. This helps distinguish a small
+object disappearing from the entire room going dark. The winning shift
+is shared by the two pictures. Crossfades, similar levels and moving
+cameras can still fool it.
+
+The report ranks complete sequences by summed score. A margin of 0.05 or
+less between the two best sequences gives `ambiguous`. No complete sequence
+gives `no_match`. Both exit 1 with a report and no elapsed time. Review the
+top matches and narrow the search by trimming the interval if needed.
+
+For an aligned sequence, `elapsed` gives both recording clocks between the
+first and last marks. The sampling range allows the event to have occurred
+anywhere between consecutive observations. It excludes clock drift and
+misidentification. `--map recovered.json` also gives console time if the
+second video has a verified extraction covering both pictures. The video
+file hash must match. Check the replay and its alignment independently.
 
 ### Time two events
 
@@ -243,6 +294,10 @@ python3 tools/sentar game.nes phone.mp4 --skip 15 --frames 90 \
   Use `--crop X,Y,W,H` for known borders, or `--corners` for the four fixed corners of
   a TV, in source pixels ordered top left, top right, bottom left, bottom right.
   FFmpeg rectifies and area-resamples the screen to 256×240.
+- For an emulator enlarged by nearest-neighbor scaling, try
+  `--scale-filter neighbor`. It samples a pixel near each center, avoiding
+  averaging across uneven pixel boundaries. It can amplify camera noise.
+  Use `--ref-scale-filter` for a second video's reference.
 - `--crop sync` uses a large transition in the supplied opening to find a
   stationary game screen inside a stream layout. Use it with `sync` or
   `--sync N`. Sentar compares changes in a low-resolution pass, measures
@@ -268,7 +323,14 @@ python3 tools/sentar game.nes phone.mp4 --skip 15 --frames 90 \
   brightness changes five pixels apart, looking for a change of the same
   polarity within two pixels. Each missing edge costs 128. One eighth of the
   ordinary color score helps distinguish flat screens. This affects ranking.
-  The replay report still shows measured RGB error. Hard limits always use RGB.
+  The replay report still shows measured RGB error. This ranking mode
+  cannot be used with hard limits.
+- `--metric luma` compares brightness, which can survive video compression
+  better than color. It rounds `(77R + 150G + 29B) / 256` to an integer.
+  It can miss color changes of equal brightness. With `--track` or
+  `--backtrack`, the 8×8 bound applies to luma and the report adds
+  `worst_luma_mae` alongside the RGB measurements. The exact picture
+  count and heat map always use RGB. `--exhaustive` only accepts RGB.
 - By default, presentation timestamps relative to the first selected picture are
   rounded to the nearest console frame at the [region rate](../video/presets.py).
   A 30 Hz video can leave every second input unseen. The search branches on those
@@ -369,9 +431,17 @@ changes and changes in hold duration. The search can revise up to a recent
 window of `--rewind` rows, bounded by `--max-states`. The current state and
 an optional shared trial checkpoint use space in that window. Lookahead
 helps rank repairs. Every accepted row still has to pass the same local
-8×8 RGB bound as `--backtrack`. Only one path is retained.
+8×8 bound as `--backtrack`. Only one path is retained.
 
-With `--track 0` a single different unmasked channel fails. Use a calibrated
+Use `--rescue 8` to try several histories in the last 16 available rows
+when cheaper local repairs fail. This is an additional beam, ranked by
+how long holding each new pad continues to match, with fewer opposing
+inputs and fewer changes breaking ties. It shares the trial budget.
+It can use fewer branches, or none, if the checkpoint ring already
+occupies the available `--max-states`. The saved movie is still only
+one witness.
+
+With RGB and `--track 0` a single different unmasked channel fails. Use a calibrated
 positive bound for a noisy screen, or try the beam if a single damaged
 frame would stop the search. Tracking failure never proves impossibility.
 `--keep-prefix` saves the verified part if at least one observation fit.
@@ -437,7 +507,7 @@ python3 tools/sentar game.nes clip.mp4 --start 12 --frames 60 \
     --pads .,R,RA --backtrack 25 --max-trials 20000 --audit -o first.rnm
 ```
 
-With `--backtrack T` every 8×8 tile on every observed picture must have a
+With RGB and `--backtrack T` every 8×8 tile on every observed picture must have a
 mean absolute RGB channel error of at most T, using the original 8-bit values.
 Only unmasked pixels count, even in partially visible tiles. Zero means exact
 normalized RGB. The first shift that fits is used, trying zero first. Pick T
@@ -485,6 +555,36 @@ preserves all emulated pictures at recorded times. The subset in `raw_possible`
 also preserves the missing pictures. The review marks choices in the difference
 with an asterisk. For example, in a 30 Hz recording an edit may affect only
 the pictures between samples. No amount of denoising can recover that evidence.
+
+**How precise was that jump?** Try `--audit-edges 12` to shift each press
+and release by up to 12 console rows. This also works on a supplied
+`--candidate`. It leaves the movie unchanged.
+
+```sh
+python3 tools/sentar game.nes take.mkv --candidate proposed.rnm --fps native \
+    --audit-edges 12 -o checked.rnm --review transitions.html
+```
+
+In the review, select a transition to see which alternative rows worked.
+In JSON, `edge_audit.events` gives the tested range, player and button.
+The test keeps the initial and final pad fixed and never lets two changes
+of the same button cross or cancel. It changes one bit over the interval
+between the original and proposed transitions. Other buttons and the
+video clock stay fixed. The resulting combinations can fall outside the
+original pad list. `introduces_opposition` flags times that create an
+opposing pair. Inspect these when testing controller restrictions.
+
+- `sampled_matches` preserves the raw console pictures at all recorded
+  times, including areas excluded from the video comparison.
+- `raw_matches` also preserves every unsampled console picture.
+- Both lists include the original time. A match at two offsets does
+  not imply a match in between. Each alternative was tested separately.
+
+This audit can be expensive on long clips. It restores the closest earlier
+checkpoint and stops at the first different sampled picture, identical
+saved state after the edit, or the end. A raw difference might be invisible
+after cropping or compression. Even a transition with no successful shift
+might be movable if other inputs are allowed to change too.
 
 **Exhaustive mode** is for short, well-aligned clips.
 

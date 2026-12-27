@@ -55,11 +55,15 @@ def replay(command, options, movie, capture, matcher, winner, start, gallery):
 def summary(pictures, inputs):
     peak = max(pictures, key=lambda p: p["worst_tile_mae"])
     observed = len({p["movie_frame"] for p in pictures})
+    brightness = {}
+    if "worst_luma_mae" in peak:
+        worst = max(pictures, key=lambda p: p["worst_luma_mae"])
+        brightness = dict(worst_luma_frame=worst["video_frame"], worst_luma_mae=worst["worst_luma_mae"])
     return dict(mean_mae=round(sum(p["mae"] for p in pictures) / len(pictures), 5),
                 exact_pictures=sum(p["max_error"] == 0 for p in pictures),
                 worst_tile_mae=peak["worst_tile_mae"], worst_video_frame=peak["video_frame"],
                 ambiguous_inputs=sum(len(row["possible"]) > 1 for row in inputs),
-                missing_pictures=len(inputs) - observed, repeated_pictures=len(pictures) - observed)
+                missing_pictures=len(inputs) - observed, repeated_pictures=len(pictures) - observed, **brightness)
 
 
 def count_label(ways):
@@ -133,8 +137,9 @@ def describe(options, command, capture, region, matcher, start, offset):
                 settings={k: getattr(options, k) for k in
                           ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan", "ignore",
                            "shift", "find_start", "lead", "beam", "metric", "lookahead", "jitter", "exhaustive",
-                           "max_states", "outliers", "fold_final", "audit", "refine", "backtrack",
-                           "track", "rewind", "keep_prefix", "max_trials")})
+                           "max_states", "outliers", "fold_final", "audit", "audit_edges", "refine", "backtrack",
+                           "scale_filter",
+                           "track", "rewind", "rescue", "keep_prefix", "max_trials")})
 
 
 def unpack_rom(source, target):
@@ -258,6 +263,11 @@ def solve_rom(capture, options):
             if options.refine or options.audit:
                 sweep = Sweep(pipe, initial, matcher, winner, options)
                 report["refinement"] = sweep.run(report["start_frame"])
+                del sweep
+            if options.audit_edges:
+                from .events import EdgeAudit
+                audit = EdgeAudit(pipe, initial, winner, matcher, options)
+                report["edge_audit"] = audit.run(options, report["start_frame"])
         marks = [n - options.skip for n in (getattr(options, "time", None) or ())]
         if marks and marks[-1] >= report["picture_count"]:
             marks = []

@@ -177,7 +177,8 @@ def synchronize(options):
                       video_sha256=options.video_sha256, prefix_sha256=info["tas_sha256"],
                       rom_sha256=info["rom_sha256"], ratnes_sha256=info["ratnes_sha256"],
                       capture_sha256=capture.signature.hexdigest(), crop=source.crop,
-                      corners=source.corners, overscan=source.overscan, ignore=source.ignore.copy())
+                      corners=source.corners, overscan=source.overscan, ignore=source.ignore.copy(),
+                      scale_filter=source.scale_filter)
         pts = None
         if source.fps is None and not source.raw:
             pts = [capture.time(i) for i in range(len(capture.index))]

@@ -11,6 +11,7 @@ or audio. They are **not the runners' original input files**.
 | [Can a whole recording replay?](#a-complete-game-with-a-visible-controller) | 19,487 movie rows reached the ending with help from the controller display |
 | [What survives when we hide that display?](#blind-test-on-the-same-recording) | All eight A presses lined up, five releases lined up, 319 of 536 whole pad readings agreed |
 | [Can a recent run yield an opening?](#two-recent-mario-openings) | Two untrimmed archived streams yielded different first jumps |
+| [Can we transfer the start and finish cues?](#transfer-the-start-and-finish) | Both starts agreed with the independent boot search. The video intervals were within 18 ms of the posted times |
 | [What about a CRT camera?](#two-views-of-a-crt-run) | Three A presses agreed to one frame with the direct view under a restricted input model |
 | [What about edited footage?](#a-disputed-speedrun) | One reference matched much longer spans than another. The opposing-direction claim stayed inconclusive |
 
@@ -93,6 +94,53 @@ disagreement at startup. Pictures 64–71 fit poorly, with a worst tile
 error of 169.67. Pictures 72–75 matched exactly. The cause of the early
 difference is unresolved.
 
+### Degrade the complete recording
+
+We halved both dimensions, added noise and compressed the entire video
+again. This uses the same source and profile. We developed the counter
+fitting method on the first 2,400 pictures.
+
+```sh
+ffmpeg -nostdin -v error -threads 2 -i "$src/4 57.mp4" \
+    -vf 'scale=640:600:flags=area,noise=alls=12:allf=t+u:all_seed=23' \
+    -fps_mode passthrough -pix_fmt yuv420p -c:v libx264 -crf 30 -threads 3 "$out/smaller.mp4"
+python3 tools/sentar "$combo" "$out/smaller.mp4" --counter-start 900 --fit-counter \
+    --display "$profile" --beam 2 --lookahead 8 --time 664 18542 \
+    -o "$out/noisy.rnm" --review "$out/noisy.html"
+cmp "$out/reset.rnm" "$out/noisy.rnm"
+```
+
+| Measurement | Original | Smaller encode |
+| --- | ---: | ---: |
+| Counter readings matching the original, strict | 19,454 | 18,067 |
+| Counter readings after adaptive fit matching the original | — | 19,448 |
+| Readable controller observations | 19,454 | 19,452 |
+| Gaps in the reconstructed movie | 296 | 300 |
+| Exact RGB pictures vs replay | 225 | 0 |
+| Timed interval | 4:57.976 | 4:57.976 |
+
+Strict matching missed 1,131 readings and misread 256. With adaptive
+fitting, the remaining six disagreements were one row each, at source
+pictures 1,404, 11,809, 11,839, 15,114, 16,631 and 16,750. The two unreadable
+button observations were at 498 and 499. Despite the different evidence,
+the **entire 19,487-row RNM was byte-identical**. This tests repeatability
+across encodes with a controller display. The underlying inputs are still
+unknown. Encoder versions can affect the experiment.
+
+Can we recover the **timing** too? Transfer the two visible events from
+the clean video without supplying the target picture numbers. The
+`--map` option looks up the selected pictures in the new replay report.
+
+```sh
+python3 tools/sentar splits "$src/4 57.mp4" "$out/smaller.mp4" \
+    --mark 664,204,22,30,12 --mark 18542,205,96,47,64 --shift 2 \
+    --map "$out/noisy.json" -o "$out/marks.json" --review "$out/marks.html"
+```
+
+The search picked 664 and 18,542 again, from seven start candidates and
+two finish candidates. The recording interval was 297.966666 seconds.
+Looking up the two marks on the replay clock gave **4:57.976**.
+
 ### Check the time independently
 
 The video has a slightly different clock from the emulator. Use the
@@ -132,7 +180,8 @@ during development.
 python3 tools/sentar "$smb" "$src/4 57.mp4" --boot .:40,T,.:154 \
     --sync 900 --frames 536 --fps native --check-display "$profile" \
     --ignore 0,0,256,36 --pads .,R,B,RB,BA,RBA,DB,RDB,DBA,RDBA \
-    --beam 8 --lookahead 4 --jitter 1 -o "$out/blind.rnm" --review "$out/blind.html"
+    --beam 8 --lookahead 4 --jitter 1 --audit-edges 60 \
+    -o "$out/blind.rnm" --review "$out/blind.html"
 ```
 
 Sentar placed video picture 659 at movie row 190 and started inference at
@@ -149,6 +198,27 @@ release at 1,023, inferred at 1,141. The full pad matched 319 times. Even
 the B button, correct on 535 of 536 pictures, had one extra inferred edge.
 An input can appear important when first pressed and stop having a visible
 effect while it stays down.
+
+### Can the button timings move?
+
+We shifted one press or release at a time by up to 60 movie rows without
+crossing the next change to that button. Six of 23 tested edges had more
+than one timing that reproduced every sampled console picture. **None of
+the eight A presses could move** in this test. Each of the three A releases
+that missed the display could move. The review lists the viable rows.
+
+| Jump | Display release mapped to movie row | Inferred release | All equivalent rows tested |
+| --- | ---: | ---: | --- |
+| First | 329 | 338 | 326–339 |
+| Second | 349 | 360 | 348–361 |
+| Seventh | 555 | 673 | 613–692 |
+
+These alternatives even preserved the raw pictures between samples. For
+the first two jumps the display's timing is one of the alternatives. For
+the seventh the displayed release falls outside the tested radius.
+The test held the other inputs and the video alignment fixed. Changing
+several buttons together or allowing small visual errors may admit more
+solutions.
 
 ## Two recent Mario openings
 
@@ -182,6 +252,43 @@ worst 8×8 error from 62.55 to 112.56 or 118.00. The timing matters under
 that test. The single-row audit still found a visually silent alternative
 on **129 of 130 rows** in each clip. A silent alternative can change only
 one bit of the pad.
+
+### Transfer the start and finish
+
+We marked two changes on **Kryisu's video** and looked for them in each
+complete WebM. We gave `splits` the gameplay rectangles and allowed two
+pixels of translation. It had no ROM, inputs, posted time or target
+picture numbers. The first box watches the timer, the second the area
+around the axe.
+
+```sh
+transfer_marks() {
+    python3 tools/sentar splits "$src/4 57.mp4" "$src/$1.webm" \
+        --mark 664,204,22,30,12 --mark 18542,205,96,47,64 --shift 2 \
+        --crop "$2" --overscan 8 -o "$out/$3-marks.json" --review "$out/$3-marks.html"
+}
+transfer_marks gWerwfLe-MU 686,0,1234,1080 niftski
+transfer_marks c8mZMi1FyU0 186,20,1024,896 lekukie
+```
+
+| Source | Pictures searched | Start → finish | Recording clock | Sampling range | Posted time |
+| --- | ---: | --- | ---: | --- | ---: |
+| [Niftski](https://www.youtube.com/watch?v=gWerwfLe-MU&t=319s) | 36,737 | 1,515 → 19,174 | 4:54.317 | 4:54.300–4:54.334 | 4:54.299 |
+| [LeKukie](https://www.youtube.com/watch?v=c8mZMi1FyU0&t=316s) | 22,595 | 1,349 → 19,010 | 4:54.350 | 4:54.334–4:54.366 | 4:54.365 |
+
+We checked the pictures on both sides of each transition. Both starts
+agreed with the separate ROM-based synchronization above. The recorded
+intervals differ from the posted times by +18 ms and −15 ms. The first
+posted time is 1 ms outside the sampling range. The ranges account only
+for time between adjacent observations on the WebM clock. Differences
+in timestamps, capture clocks and timing conventions remain possible.
+
+An earlier version using color alone could not choose between LeKukie's
+finish and the pipe room fading to black at picture 16,923. The small
+box changed in a similar way. Checking the surrounding edges reduced
+that candidate's score to 0.089, against 0.430 at the finish. We used
+these recordings to develop and check this method. Inspect the alternatives
+on other runs before using the timings.
 
 ## Two views of a CRT run
 
@@ -293,6 +400,13 @@ similarity. They are neither independent votes nor a statistical test.
 | Disputed upload × klmz | 3,105 / 10,352 | 9 | 506 | 126 | 118 / 0 | 234 | 124 / 5 |
 | Same upload × HappyLee | 421 / 10,352 | 3 | 68 | 4 | 3 / 0 | 8 | 4 / 0 |
 | Niftski × klmz | 4,719 / 18,600 | 20 | 373 | 64 | 28 / 29 | 124 | 76 / 30 |
+
+![Intervals of visual agreement and local responses to holding the previous pad](examples/scan-comparison.svg)
+
+The gray bars mark the spans. Green ticks above the bars mean the original
+inputs fit better. Orange ticks below mean holding the previous pad fit
+better. Each tick is at the mean presentation time of the pictures sampled
+in that block. Weak or invisible interventions have no tick.
 
 The longest klmz match in the disputed upload ran from video picture
 **4,099 to 5,194** and movie row 7,994 to 10,189. It had 1,090 changing

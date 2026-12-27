@@ -78,6 +78,8 @@ def page(report, gallery):
     model = {key: report[key] for key in fields}
     if "timing" in report:
         model["timing"] = report["timing"]
+    if "edge_audit" in report:
+        model["edges"] = report["edge_audit"]
     if "counter_start" in report:
         model["counter_start"] = report["counter_start"]
     if "synchronization" in report:

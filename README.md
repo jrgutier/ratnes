@@ -173,8 +173,9 @@ of a known TAS after cuts, compression and dropped frames.
 
 In [Kryisu’s 4:57.976](https://archive.org/details/4-57_20261130), the on-screen
 controller and frame counter made a [full 19,487-row replay](tools/sentar/examples/kryisu-reconstruction.rnm)
-possible. It reaches the ending. We then hid the display for a separate test over
-536 pictures. Every A press lined up, but only **319 of 536** complete pad readings agreed.
+possible. It reaches the ending, and a [noisy half-size re-encode](tools/sentar/recordings.md#degrade-the-complete-recording)
+gave the same RNM byte for byte. In a separate test we hid the display.
+All eight A presses lined up. Only **319 of 536** complete pad readings agreed.
 
 ![Eight A presses line up in the two timelines. One inferred release is 118 pictures late.](tools/sentar/examples/kryisu-jumps.svg)
 
@@ -184,9 +185,11 @@ possible. It reaches the ending. We then hid the display for a separate test ove
 | [LeKukie’s 4:54.365](https://www.youtube.com/watch?v=c8mZMi1FyU0&t=22s) | [Opening movie](tools/sentar/examples/lekukie-opening.rnm) · first inferred A press at video frame 1,418 |
 | [Kosmic’s April Fools video](https://www.youtube.com/watch?v=hDitYMLZ1QU&t=11s) | [CRT camera](tools/sentar/examples/kosmic-crt.rnm) and [direct capture](tools/sentar/examples/kosmic-direct.rnm) · three A presses within one frame, assuming Right+B |
 
-The [recording experiments](tools/sentar/recordings.md) include the exact commands,
-source videos and a disputed run where the evidence for Left+Right changes with
-screen registration. A replay shows one way to explain the pictures. **Video alone
+The [timing experiment](tools/sentar/recordings.md#transfer-the-start-and-finish)
+found the same start and finish cues in two other streams, within 18 ms of the
+posted times on the video clocks. The [disputed run](tools/sentar/recordings.md#a-disputed-speedrun)
+shows how a small shift can change the evidence for Left+Right.
+A replay shows one way to explain the pictures. **Video alone
 cannot establish who supplied the inputs or whether someone cheated.**
 
 ## Building

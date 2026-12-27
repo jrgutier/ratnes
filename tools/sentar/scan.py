@@ -94,7 +94,8 @@ def recording(options):
         decode(reference, options)
         info.update(frames=len(reference.index), capture_sha256=reference.signature.hexdigest(),
                     settings={k: getattr(options, k) for k in
-                              ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan")})
+                              ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan",
+                               "scale_filter")})
         yield info, reference
 
 
@@ -132,7 +133,7 @@ def scan(capture, reference, info, view, options):
     rows = inspect_path(capture, reference, view, path, steps, shift, info, options)
     spans = segments(rows, options)
     settings = {k: getattr(options, k) for k in
-                ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan",
+                ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan", "scale_filter",
                  "ignore", "shift", "min_run", "min_motion", "min_motion_score", "max_mae",
                  "max_conflict", "challenge")}
     settings.update(steady=getattr(options, "steady", None), motion_window=getattr(options, "motion_window", 1))

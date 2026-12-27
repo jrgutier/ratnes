@@ -106,12 +106,15 @@ def source_options(source, prefix):
     box.add_argument(prefix + "corners", type=coordinates, metavar="X0,Y0,...,X3,Y3",
                      help="screen corners in source pixels, TL TR BL BR")
     source.add_argument(prefix + "overscan", type=int, default=0, help="NES rows absent at both top and bottom")
+    source.add_argument(prefix + "scale-filter", choices=("area", "neighbor"), default="area",
+                        help="average each pixel area or sample its center when resizing")
 
 
 def arguments():
     parser = argparse.ArgumentParser(prog="sentar", description=(
         "Infer controller inputs from video using ratnes. A replay cannot establish cheating."),
-        epilog="Other commands: sync (opening), time (marked events), scan (known TAS), compare (two recordings).",
+        epilog="Other commands: sync (opening), splits (transfer marks), time (marked events), "
+               "scan (known TAS), compare (two recordings).",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     recording_options(parser)
     parser.add_argument("-o", "--output", required=True, type=Path, help="new .rnm file")
@@ -142,19 +145,23 @@ def arguments():
     search.add_argument("--pads2", type=pads, default=".",
                         help="player two choices, tried in combination with every --pads choice")
     search.add_argument("--beam", type=int, default=8, help="surviving branches per step")
-    search.add_argument("--metric", choices=("rgb", "edges"), default="rgb",
-                        help="rank by clipped color error or by nearby edges with a small color term")
+    search.add_argument("--metric", choices=("rgb", "edges", "luma"), default="rgb",
+                        help="compare color, nearby edges or brightness (luma)")
     search.add_argument("--lookahead", type=int, default=2, help="future held-input frames for ranking")
     search.add_argument("--jitter", type=int, default=0, help="allow up to N frames of accumulated drift")
     search.add_argument("--refine", type=int, default=0, metavar="N",
                         help="try up to N single-input corrections with full suffix replay, then audit")
     search.add_argument("--audit", action="store_true",
                         help="check which individual input changes preserve sampled replay pictures")
+    search.add_argument("--audit-edges", type=int, default=0, metavar="N",
+                        help="shift each press and release up to N rows and test the replay")
     mode = search.add_mutually_exclusive_group()
     mode.add_argument("--exhaustive", type=int, metavar="T", help="keep all paths within T per RGB channel")
     mode.add_argument("--backtrack", type=int, metavar="T", help="find one path with every 8x8 tile MAE at most T")
     mode.add_argument("--track", type=int, metavar="T", help="follow holds and repair recent rows within tile MAE T")
     search.add_argument("--rewind", type=int, default=16, metavar="N", help="recent inputs to try changing in --track")
+    search.add_argument("--rescue", type=int, default=0, metavar="N",
+                        help="with --track, reopen up to 16 rows with a beam of up to N states")
     search.add_argument("--keep-prefix", action="store_true",
                         help="save the verified part of an incomplete --track run (still exits 3)")
     search.add_argument("--max-trials", type=int, default=20000, help="trial limit in --backtrack and --track")
@@ -227,6 +234,8 @@ def check_recording(parser, opts):
         check_corners(parser, opts.corners)
     if opts.raw and (opts.crop or opts.corners or opts.overscan):
         parser.error("--raw already has NES dimensions, use --ignore to mask borders")
+    if opts.raw and opts.scale_filter != "area":
+        parser.error("--raw already has NES dimensions and cannot use a scale filter")
 
 
 def validate(parser, opts):
@@ -237,7 +246,7 @@ def validate(parser, opts):
     if opts.candidate and (opts.exhaustive is not None or opts.backtrack is not None or opts.track is not None or
                            opts.jitter or opts.find_start):
         parser.error("--candidate checks one movie at a fixed start and timing, optionally with --refine or --audit")
-    for name in ("start", "find_start", "lead", "lookahead", "jitter", "refine"):
+    for name in ("start", "find_start", "lead", "lookahead", "jitter", "refine", "audit_edges"):
         if (getattr(opts, name) or 0) < 0:
             parser.error(f"--{name.replace('_', '-')} must be nonnegative")
     if opts.find_start and opts.lead:
@@ -251,6 +260,8 @@ def validate(parser, opts):
         parser.error("--fold-final requires --exhaustive")
     if opts.keep_prefix and opts.track is None:
         parser.error("--keep-prefix requires --track")
+    if opts.rescue < 0 or (opts.rescue and opts.track is None):
+        parser.error("--rescue requires --track and a nonnegative beam width")
     if opts.time and not opts.skip <= opts.time[0] < opts.time[1]:
         parser.error("--time requires increasing source picture numbers after --skip")
     if opts.gap_pads and not opts.display:
@@ -262,6 +273,8 @@ def validate(parser, opts):
         parser.error("--counter-start needs at least five pictures, --display and no supplied opening")
     if opts.metric == "edges" and any(v is not None for v in (opts.track, opts.exhaustive, opts.backtrack)):
         parser.error("--metric edges ranks hypotheses. Hard limits use measured RGB errors.")
+    if opts.metric == "luma" and opts.exhaustive is not None:
+        parser.error("--exhaustive checks RGB channels and cannot use --metric luma")
     if opts.display and (opts.candidate or opts.track is not None or opts.exhaustive is not None
                          or opts.backtrack is not None or opts.jitter or opts.find_start or opts.audit
                          or opts.refine or opts.pads2 != [0] or opts.pads != pads("common")):
@@ -342,6 +355,9 @@ def publish(options, report, text, gallery):
     print(f"{info['exact_pictures']}/{report['picture_count']} exact pictures, "
           f"mean RGB error {info['mean_mae']}, worst 8x8 error {info['worst_tile_mae']} "
           f"at video frame {info['worst_video_frame']}")
+    if "worst_luma_mae" in info:
+        print(f"Brightness scoring, worst 8x8 luma error {info['worst_luma_mae']} "
+              f"at video frame {info['worst_luma_frame']}.")
     if "timing" in report:
         from .timing import describe
         print(describe(report["timing"]))
@@ -350,6 +366,10 @@ def publish(options, report, text, gallery):
     if "display_check" in report:
         check = report["display_check"]
         print(f"Matched the masked controller display on {check['equal']}/{check['readable']} readable pictures.")
+    if "edge_audit" in report:
+        audit = report["edge_audit"]
+        print(f"{audit['alternatives']}/{audit['tested']} tested button events can move within "
+              f"±{audit['radius']} rows without changing sampled console pictures.")
     if report["status"] == "partial":
         print(f"Verified prefix only. Tracking stopped at movie frame {report['search']['movie_frame']} "
               f"({report['search']['reason']}). No cheating verdict.")
@@ -477,6 +497,9 @@ def main(argv=None):
             return scan_main(argv[1:], comparison=True)
         if argv and argv[0] == "sync":
             return sync_main(argv[1:])
+        if argv and argv[0] == "splits":
+            from .splits import splits_main
+            return splits_main(argv[1:])
         if argv and argv[0] == "time":
             from .timing import time_main
             return time_main(argv[1:])

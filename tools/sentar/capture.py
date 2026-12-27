@@ -183,7 +183,8 @@ def filters(options):
         coords = ":".join(str(v) for v in options.corners)
         chain.append(f"perspective={coords}:sense=source:interpolation=cubic")
     height = HEIGHT - 2 * options.overscan
-    chain += [f"scale={WIDTH}:{height}:flags=area", "format=rgb24"]
+    sampling = getattr(options, "scale_filter", "area")
+    chain += [f"scale={WIDTH}:{height}:flags={sampling}", "format=rgb24"]
     if options.overscan:
         chain.append(f"pad={WIDTH}:{HEIGHT}:0:{options.overscan}")
     return ",".join(chain)

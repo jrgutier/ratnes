@@ -390,11 +390,23 @@ class Track(Backtrack):
         state, chain = self.checkpoints[len(self.pads)]
         return [Node(state, trace, chain=chain)]
 
+    def alternatives(self, end):
+        """Use spare states for a local beam only when the user requested one."""
+        width = min(self.options.rescue, (self.options.max_states - len(self.checkpoints) - 1) // 2)
+        if width <= 0:
+            return
+        from .rescue import reopen
+        self.stats["reopened"] = self.stats.get("reopened", 0) + 1
+        result = reopen(self, end, width)
+        if result:
+            self.stats["repaired_windows"] = self.stats.get("repaired_windows", 0) + 1
+            yield result
+
     def methods(self, i):
         """Prioritize local changes over increasingly expensive edits to older holds."""
         return (self.proposals(i), self.rolls(i), self.pulses(i), self.slides(i), self.releases(i),
                 self.echoes(i), self.filled(i), self.chords(i), self.pivots(i), self.taps(i),
-                self.pairs(i), self.interruptions(i), self.pauses(i), self.rolls(i, True),
+                self.alternatives(i), self.pairs(i), self.interruptions(i), self.pauses(i), self.rolls(i, True),
                 self.proposals(i, True))
 
     def run(self):

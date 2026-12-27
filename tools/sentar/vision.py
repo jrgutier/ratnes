@@ -50,6 +50,20 @@ def lanes(size):
     return ones * 255, ones << 8
 
 
+def luma(rgb):
+    """Rounded 77:150:29 luma. Each weighted sum, including rounding, fits in 16 bits."""
+    size = len(rgb) // 3
+    mask, guard = lanes(size)
+    channels = [int.from_bytes(rgb[c::3], "little") for c in range(3)]
+    result = 0
+    for shift in (0, 8):
+        value = guard >> 1
+        for channel, weight in zip(channels, (77, 150, 29)):
+            value += ((channel >> shift) & mask) * weight
+        result |= ((value >> 8) & mask) << shift
+    return result.to_bytes(size, "little")
+
+
 def absolute(a, b):
     """Exact bytewise absolute differences, using 16-bit lanes to isolate borrows."""
     size = len(a)
@@ -162,13 +176,18 @@ class View:
             raise ValueError("--outliers must leave at least one pixel to compare")
         self.mask = mask
         self.blocks = self.tile_spans()
+        self.luma = getattr(options, "metric", None) == "luma"
+        self.scoring_blocks = self.blocks
+        if self.luma:
+            self.scoring_blocks = [(i, [(a // 3, b // 3) for a, b in spans], size // 3)
+                                   for i, spans, size in self.blocks]
         self.tile_limit = options.backtrack if options.backtrack is not None else getattr(options, "track", None)
         self.ranking = self.tile_limit is None and options.exhaustive is None
         self.edges = Edges(mask) if getattr(options, "metric", None) == "edges" else None
         if self.tile_limit:
             self.hot = None
-            self.block_of = [0] * (3 * self.pixels)
-            for k, (_, spans, _) in enumerate(self.blocks):
+            self.block_of = [0] * (self.pixels if self.luma else 3 * self.pixels)
+            for k, (_, spans, _) in enumerate(self.scoring_blocks):
                 for start, end in spans:
                     self.block_of[start:end] = [k] * (end - start)
         self.spans = []
@@ -204,7 +223,7 @@ class View:
             return False
         if self.hot is not None:
             # Failed branches often all miss the same small moving object.
-            _, spans, size = self.blocks[self.hot]
+            _, spans, size = self.scoring_blocks[self.hot]
             total = sum(abs(a[i] - b[i]) for start, end in spans for i in range(start, end))
             if total > self.tile_limit * size:
                 return False
@@ -212,8 +231,8 @@ class View:
         # A tile can only fail if some channel in it exceeds the limit.
         # Search the packed flags in C, summing only those tiles and only once.
         flags = delta.translate(threshold(self.tile_limit))
-        if flags.count(1) > len(self.blocks):
-            for k, (_, spans, size) in enumerate(self.blocks):
+        if flags.count(1) > len(self.scoring_blocks):
+            for k, (_, spans, size) in enumerate(self.scoring_blocks):
                 if sum(sum(delta[l:r]) for l, r in spans) > self.tile_limit * size:
                     self.hot = k
                     return False
@@ -223,7 +242,7 @@ class View:
         while i >= 0:
             k = self.block_of[i]
             if k not in checked:
-                _, spans, size = self.blocks[k]
+                _, spans, size = self.scoring_blocks[k]
                 if sum(sum(delta[l:r]) for l, r in spans) > self.tile_limit * size:
                     self.hot = k
                     return False
@@ -237,12 +256,28 @@ class View:
         offset = (dx + dy * WIDTH) * 3
         return b"".join(rgb[a + offset:b + offset] for a, b in self.spans)
 
+    def project(self, rgb, dx=0, dy=0):
+        pixels = self.extract(rgb, dx, dy)
+        return luma(pixels) if self.luma else pixels
+
+    def brightness(self, a, b):
+        if not self.luma:
+            return {}
+        if a == b:
+            return dict(worst_luma_mae=0.0, worst_luma_xy=None)
+        delta = absolute(luma(a), luma(b))
+        worst, at = max((sum(sum(delta[l:r]) for l, r in spans) / size, i)
+                        for i, spans, size in self.scoring_blocks)
+        return dict(worst_luma_mae=round(worst, 5),
+                    worst_luma_xy=[at % (WIDTH // 8) * 8, at // (WIDTH // 8) * 8] if worst else None)
+
     def metrics(self, actual, observation, shift, tolerance=None):
         """Full precision, independently of search quantization and clipping."""
         a, b = self.extract(actual), self.extract(observation, *shift)
         if a == b:
             return dict(mae=0.0, max_error=0, different_pixels=0, worst_tile_mae=0.0,
-                        worst_tile_xy=None, shift=list(shift), outliers=None if tolerance is None else 0)
+                        worst_tile_xy=None, shift=list(shift), outliers=None if tolerance is None else 0,
+                        **self.brightness(a, b))
         delta = absolute(a, b)
         peak = max(delta)
         different = population(outside(delta, 0))
@@ -256,7 +291,7 @@ class View:
         return dict(mae=round(total / (self.pixels * 3), 5), max_error=peak,
                     different_pixels=different, worst_tile_mae=round(worst, 5),
                     worst_tile_xy=[at % (WIDTH // 8) * 8, at // (WIDTH // 8) * 8] if worst else None,
-                    shift=list(shift), outliers=outliers)
+                    shift=list(shift), outliers=outliers, **self.brightness(a, b))
 
 
 class Observation:
@@ -265,9 +300,9 @@ class Observation:
     def __init__(self, view, rgb):
         self.view = view
         self.rgb = rgb
+        self.center = view.project(rgb)
         if not view.ranking:
             return
-        self.center = view.extract(rgb)
         self.low = packed(self.center, _LOW)
         if view.edges:
             self.descriptor = view.edges.describe(rgb)
@@ -275,13 +310,14 @@ class Observation:
         self.samples = []
         if len(view.shifts) > 1:
             for shift in view.shifts:
-                sample = view.extract(rgb, *shift)[::37]
+                sample = view.project(rgb, *shift)[::37]
                 self.samples.append((shift, packed(sample, _LOW)))
 
     def compare(self, pixels, high, tolerance, features=None):
         if self.view.tile_limit is not None:
             for shift in self.view.shifts:
-                if self.view.tiles_fit(pixels, self.view.extract(self.rgb, *shift)):
+                measured = self.center if shift == (0, 0) else self.view.project(self.rgb, *shift)
+                if self.view.tiles_fit(pixels, measured):
                     return 0, shift
             return None, None
         if tolerance is not None:
@@ -301,7 +337,8 @@ class Observation:
             sample = pixels[::37]
             short = packed(sample, _HIGH)
             shift, _ = min(self.samples, key=lambda item: loss(short, item[1], len(sample)))
-        low = self.low if shift == (0, 0) else packed(self.view.extract(self.rgb, *shift), _LOW)
+        measured = self.center if shift == (0, 0) else self.view.project(self.rgb, *shift)
+        low = self.low if shift == (0, 0) else packed(measured, _LOW)
         value = loss(high, low, len(pixels))
         if self.view.edges:
             if shift not in self.features:
@@ -309,7 +346,7 @@ class Observation:
             error = self.view.edges.distance(features, self.features[shift])
             # Retain some color evidence even when the entire screen is flat.
             value = error * 128 + value // 8
-        if value == 0 and pixels != self.view.extract(self.rgb, *shift):
+        if value == 0 and pixels != measured:
             value = 1
         return value, shift
 
@@ -331,7 +368,7 @@ class Matcher:
         self.observe = observe
 
     def prepare(self, actual):
-        pixels = self.view.extract(actual)
+        pixels = self.view.project(actual)
         high = packed(pixels, _HIGH) if self.view.ranking else None
         edges = self.view.edges
         features = edges.neighborhood(edges.describe(actual)) if edges else None
@@ -367,6 +404,7 @@ class Matcher:
         metrics = self.view.metrics(actual, observation.rgb, shift, self.tolerance)
         if self.tolerance is not None and metrics["outliers"] != score:
             raise ValueError("recount disagrees with image comparison")
-        if self.view.tile_limit is not None and metrics["worst_tile_mae"] > self.view.tile_limit:
+        tile_key = "worst_luma_mae" if self.view.luma else "worst_tile_mae"
+        if self.view.tile_limit is not None and metrics[tile_key] > self.view.tile_limit:
             raise ValueError("fresh replay violates the requested tile error limit")
         return score, metrics

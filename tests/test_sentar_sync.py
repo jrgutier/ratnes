@@ -22,13 +22,15 @@ from tools.sentar.challenge import measure, replacements, windows
 from tools.sentar.display import by_counter, bridge, counter, exclusion, profile, resets
 from tools.sentar.evidence import contradiction, interior
 from tools.sentar.emulator import append_inputs
+from tools.sentar.events import events, introduces_opposition
 from tools.sentar.scan import scan, summarize
 from tools.sentar.scan_review import page
+from tools.sentar.splits import chains, find_marks
 from tools.sentar.sync import locate
 from tools.sentar.timing import describe, measure as interval, timestamp
 from tools.sentar.track import Track
 from tools.sentar.viewport import Transition, bounds, changes, discover, transform
-from tools.sentar.vision import Edges, View, absolute, count_outliers, population
+from tools.sentar.vision import Edges, View, absolute, count_outliers, luma, population
 from tools.video.presets import region_fps
 
 
@@ -66,6 +68,156 @@ def defaults():
 
 
 class SentarVideoSync(unittest.TestCase):
+    def test_luma_and_partial_tiles_match_direct_integer_calculation(self):
+        rng = random.Random(671)
+        rgb = rng.randbytes(3 * 2999)
+        self.assertEqual(luma(rgb), bytes((77*r + 150*g + 29*b + 128) // 256
+                                         for r, g, b in zip(rgb[::3], rgb[1::3], rgb[2::3])))
+        opts = defaults()
+        opts.metric, opts.track = "luma", 5
+        opts.ignore = [(0, 0, 7, 8), (7, 1, 1, 7)]
+        view = View(opts)
+        a = bytes(RGB_SIZE)
+        b = bytearray(RGB_SIZE)
+        b[:24] = bytes([5] * 24)
+        self.assertTrue(view.tiles_fit(view.project(a), view.project(b)))
+        b[21:24] = bytes([6] * 3)
+        self.assertFalse(view.tiles_fit(view.project(a), view.project(b)))
+        score = view.metrics(a, b, (0, 0))
+        self.assertEqual((score["worst_luma_mae"], score["worst_luma_xy"]), (6, [0, 0]))
+        b[21:24] = bytes([0, 0, 40])
+        self.assertTrue(view.tiles_fit(view.project(a), view.project(b)))
+        self.assertGreater(view.metrics(a, b, (0, 0))["worst_tile_mae"], 5)
+
+    def test_split_context_rejects_an_identical_local_fade_to_black(self):
+        opts = defaults()
+        opts.ref = defaults()
+        opts.mark = [(1, 200, 0, 48, 24)]
+        opts.min_change = .5
+        a = screen(0)
+        b = bytearray(a)
+        for i in range(24):
+            start = 3 * (256 * i + 200)
+            b[start:start + 144] = bytes(144)
+        result = find_marks(opts, sequence([a, bytes(b)]),
+                            sequence([a, bytes(RGB_SIZE), a, bytes(b)]))
+        self.assertEqual(result["status"], "aligned")
+        self.assertEqual(result["marks"][0]["selected"]["video_frame"], 3)
+
+    def test_split_sequence_uses_order_and_retains_second_best(self):
+        def entry(frame, score):
+            return dict(video_frame=frame, score=score)
+
+        paths = chains([[entry(3, .7), entry(9, 1)], [entry(3, .9), entry(8, .9), entry(10, .4)]])
+        self.assertEqual([[row["video_frame"] for row in p] for _, p in paths], [[3, 8], [9, 10]])
+        self.assertEqual(chains([[entry(4, 1)], [entry(4, 1)]]), [])
+        self.assertEqual(chains([[entry(7, 1)], []]), [])
+
+    def test_repeated_and_missing_splits_have_no_definite_timing(self):
+        opts = defaults()
+        opts.ref = defaults()
+        opts.mark = [(1, 0, 0, 200, 150)]
+        opts.min_change = 0.5
+        a, b = screen(0), screen(1)
+        result = find_marks(opts, sequence([a, b]), sequence([a, b, a, b]))
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertEqual(result["runner_up"], [3])
+        self.assertEqual(result["margin"], 0)
+        self.assertIsNone(result["marks"][0]["selected"]["seconds"])
+        result = find_marks(opts, sequence([a, b]), sequence([b, a, a, a]))
+        self.assertEqual(result["status"], "no_match")
+        self.assertIsNone(result["marks"][0]["selected"])
+        opts.ignore = [(0, 0, 200, 150)]
+        with self.assertRaisesRegex(ValueError, "too little visible"):
+            find_marks(opts, sequence([a, b]), sequence([a, b]))
+
+    def test_transfer_marks_to_different_clocks_and_check_movie_binding(self):
+        from hashlib import sha256
+
+        def display(left, right, dx=0):
+            image = bytearray(RGB_SIZE)
+            for x, value in [(40, left), (160, right)]:
+                for y in range(42, 50):
+                    i = 3 * (y * 256 + x + dx)
+                    image[i:i+24] = bytes([value] * 24)
+            return image
+
+        with tempfile.TemporaryDirectory() as folder:
+            ref, src = Path(folder, "ref.rgb"), Path(folder, "target.rgb")
+            ref.write_bytes(b"".join(display(250 * (i >= 3), 250 * (i >= 5)) for i in range(7)))
+            src.write_bytes(b"".join(display(5 + 210 * (i >= 6), 6 + 220 * (i >= 10), 2)
+                                     for i in range(14)))
+            report = dict(tool="sentar", status="replayed", region="ntsc",
+                          video_sha256=sha256(src.read_bytes()).hexdigest(),
+                          pictures=[dict(video_frame=i, movie_frame=2*i+1, seconds=i/30) for i in range(14)])
+            mapping = Path(folder, "trace.json")
+            mapping.write_text(json.dumps(report))
+            target, html = Path(folder, "out.json"), Path(folder, "review.html")
+            cmd = [sys.executable, "-B", str(SENTAR), "splits", str(ref), str(src),
+                   "--raw", "--fps", "30", "--ref-raw", "--ref-fps", "60",
+                   "--skip", "3", "--ref-skip", "2", "--shift", "2", "--map", str(mapping),
+                   "--mark", "3,38,39,12,14", "--mark", "5,158,39,12,14",
+                   "--review", str(html), "-o", str(target)]
+            done = subprocess.run(cmd, timeout=30, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            data = json.loads(target.read_text())
+            self.assertEqual([m["selected"]["video_frame"] for m in data["marks"]], [6, 10])
+            self.assertEqual(data["marks"][0]["selected"]["shift"], [2, 0])
+            self.assertEqual(data["marks"][0]["selected"]["seconds"], 0.2)
+            self.assertEqual(data["elapsed"]["recording"]["pictures"], 4)
+            self.assertEqual(data["elapsed"]["recording"]["range_seconds"], [0.1, 0.166666666])
+            self.assertEqual(data["timing"]["movie_frames"], 8)
+            self.assertEqual(data["timing"]["frame_range"], [7, 9])
+            self.assertEqual(html.read_text().count("data:image/png"), 8)
+            report["video_sha256"] = "another recording"
+            mapping.write_text(json.dumps(report))
+            done = subprocess.run(cmd[:-4] + ["-o", str(Path(folder, "bad.json"))],
+                                  timeout=30, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn("same recording", done.stderr)
+
+    def test_press_shifts_keep_adjacent_transitions_and_the_other_player(self):
+        moves = list(events([0, 0x40, 0x8040, 0x8040, 0x8000, 0, 0], 3))
+        self.assertEqual(moves, [(0x40, 1, 1, 3), (0x40, 4, 2, 6),
+                                 (0x8000, 2, 1, 4), (0x8000, 5, 3, 6)])
+        self.assertTrue(introduces_opposition(0xc080, 0x40))
+        self.assertTrue(introduces_opposition(0x1000, 0x2000))
+        self.assertFalse(introduces_opposition(0xc000, 0x40))
+        self.assertFalse(introduces_opposition(0xc0, 0x40))
+        self.assertEqual(list(events([0, 1, 0], 9)), [(1, 1, 1, 1), (1, 2, 2, 2)])
+
+    def test_reopen_interacting_hidden_changes_and_honor_the_budget(self):
+        class Machine:
+            def restore(self, state):
+                self.state = state
+
+            def save(self):
+                return self.state
+
+            def play(self, pad):
+                self.state += bytes([pad])
+                return self.state
+
+        class Match:
+            groups = [[i] for i in range(6)]
+
+            def compare(self, step, video):
+                if step == 5 and video != bytes([1, 0, 1, 0, 0, 1]):
+                    return None
+                return 0
+
+        opts = defaults()
+        opts.pads, opts.previous_pad, opts.lookahead = [0, 1], 0, 2
+        opts.max_states, opts.rescue = 80, 32
+        track = Track(Machine(), Match(), opts)
+        track.pads = [0] * 5
+        track.checkpoints.update({i: (bytes(i), b"") for i in range(6)})
+        self.assertEqual(list(track.alternatives(5)), [(0, [1, 0, 1, 0, 0, 1])])
+        self.assertLessEqual(track.stats["peak_states"], opts.max_states)
+        opts.max_trials = track.stats["trials"] + 2
+        self.assertEqual(list(track.alternatives(5)), [])
+        self.assertEqual(track.failure, "trial_limit")
+
     def test_timing_keeps_video_clock_separate_from_console_event_windows(self):
         pictures = [dict(video_frame=90+i, movie_frame=row, seconds=i/30)
                     for i, row in enumerate((8, 10, 10, 11, 14, 15))]
@@ -489,6 +641,20 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(edges["summary"]["exact_pictures"], 5)
         self.assertEqual(edges["movie_sha256"], result["movie_sha256"])
 
+    def test_luma_tracking_replays_color_distortion_with_independent_rgb_metrics(self):
+        keys = [0, 1, 1, 2, 2, 0]
+        take = [bytearray(frame) for frame in frames(self.game, keys)]
+        for rgb in take:
+            rgb[:24*8] = b"\0\0\x20" * 64
+        recovered = self.invoke("luma", take, "--start", 7, "--metric", "luma", "--track", 5,
+                                "--pads", ".,A,B", "--review", self.root / "luma.html")
+        self.assertEqual(recovered["settings"]["metric"], "luma")
+        self.assertEqual(recovered["summary"]["exact_pictures"], 0)
+        self.assertGreater(recovered["summary"]["worst_tile_mae"], recovered["summary"]["worst_luma_mae"])
+        self.assertEqual([r["pad"] for r in recovered["inputs"]],
+                         ["........", ".......A", ".......A", "......B.", "......B.", "........"])
+        self.assertIn("worst_luma_mae", (self.root / "luma.html").read_text())
+
     def test_timed_review_includes_both_markers_and_their_predecessors(self):
         take = [bytes(RGB_SIZE)] * 2 + frames(self.game, [0, 1, 0, 2] * 12)
         html = self.root / "interval.html"
@@ -502,6 +668,25 @@ class SentarSyncReplay(unittest.TestCase):
             self.assertIn(f'"video_frame": {frame},', page)
         cmd = [sys.executable, "-B", str(SENTAR), "time", str(self.root / "marked.json"), "7", "43", "--json"]
         self.assertEqual(json.loads(subprocess.check_output(cmd)), result["timing"])
+
+    def test_timing_audit_distinguishes_hidden_rows_and_raw_replay(self):
+        keys = [0, 0, 1, 1, 1, 0, 0]
+        take = frames(self.game, keys)
+        original = self.invoke("full", take, "--start", 7, "--pads", ".,A", "--exhaustive", 0,
+                               "--audit-edges", 3)
+        self.assertEqual(original["edge_audit"]["alternatives"], 0)
+        self.assertEqual(original["edge_audit"]["tested"], 2)
+        result = self.invoke("half", take[::2], "--candidate", self.root / "full.rnm", "--start", 7,
+                             "--fps", 30, "--audit-edges", 3, "--max-states", 1,
+                             "--review", self.root / "half.html")
+        self.assertEqual(result["movie_sha256"], original["movie_sha256"])
+        audit = result["edge_audit"]
+        self.assertEqual(audit["alternatives"], 2)
+        press, release = audit["events"]
+        self.assertEqual(press["sampled_matches"], [8, 9])
+        self.assertEqual(press["raw_matches"], [9])
+        self.assertEqual(release["sampled_matches"], [12, 13])
+        self.assertEqual(release["raw_matches"], [12])
 
     def test_unseen_first_row_and_terminal_projection(self):
         self.game.write_bytes(sprite_rom(delayed=True))

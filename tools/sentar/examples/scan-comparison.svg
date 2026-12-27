@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 397" role="img" aria-labelledby="title desc">
+  <title id="title">Where did the inputs in the reference matter?</title>
+  <desc id="desc">Matched spans of three comparisons by time. Interventions changing the reference to a hold favor the reference 118 times in one scan and 28 times in the control, where 29 also favor the hold.</desc>
+  <rect width="1080" height="397" rx="14" fill="#f3f5ef"/>
+  <g font-family="system-ui, sans-serif" fill="#182e2f">
+    <text x="26" y="38" font-size="23" font-weight="700">When did the buttons make a difference?</text>
+    <text x="1055" y="37" text-anchor="end" font-size="14" fill="#415d5a">12-row tests · Original video time</text>
+    <g font-size="15">
+      <path d="M27 69h27" stroke="#607778" stroke-width="10"/><text x="64" y="74">Aligned footage</text>
+      <path d="M238 57v13" stroke="#007567" stroke-width="3"/><text x="249" y="74">Reference fits better</text>
+      <path d="M457 67v13" stroke="#b14517" stroke-width="3"/><text x="468" y="74">Holding fits better</text>
+      <text x="1053" y="74" text-anchor="end" font-weight="600">Better fit, reference / hold</text>
+    </g>
+    <path d="M200 95V312" stroke="#c2d1c9" stroke-dasharray="3 4"/><text x="200" y="334" fill="#46635f" font-size="14" text-anchor="middle">0:00</text>
+    <path d="M320 95V312" stroke="#c2d1c9" stroke-dasharray="3 4"/><text x="320" y="334" fill="#46635f" font-size="14" text-anchor="middle">1:00</text>
+    <path d="M440 95V312" stroke="#c2d1c9" stroke-dasharray="3 4"/><text x="440" y="334" fill="#46635f" font-size="14" text-anchor="middle">2:00</text>
+    <path d="M560 95V312" stroke="#c2d1c9" stroke-dasharray="3 4"/><text x="560" y="334" fill="#46635f" font-size="14" text-anchor="middle">3:00</text>
+    <path d="M680 95V312" stroke="#c2d1c9" stroke-dasharray="3 4"/><text x="680" y="334" fill="#46635f" font-size="14" text-anchor="middle">4:00</text>
+    <path d="M800 95V312" stroke="#c2d1c9" stroke-dasharray="3 4"/><text x="800" y="334" fill="#46635f" font-size="14" text-anchor="middle">5:00</text>
+    <path d="M920 95V312" stroke="#c2d1c9" stroke-dasharray="3 4"/><text x="920" y="334" fill="#46635f" font-size="14" text-anchor="middle">6:00</text>
+    <text x="26" y="125" font-size="16" font-weight="640">Disputed upload</text>
+    <text x="26" y="145" fill="#415d5a" font-size="15">vs klmz</text>
+    <path d="M200.00 128H890.76" stroke="#d8e2dc" stroke-width="12"/>
+    <path d="M208.01 128H227.23" stroke="#607778" stroke-width="12"/>
+    <path d="M253.12 128H264.00" stroke="#607778" stroke-width="12"/>
+    <path d="M336.14 128H345.95" stroke="#607778" stroke-width="12"/>
+    <path d="M356.09 128H377.71" stroke="#607778" stroke-width="12"/>
+    <path d="M390.79 128H408.14" stroke="#607778" stroke-width="12"/>
+    <path d="M448.38 128H459.86" stroke="#607778" stroke-width="12"/>
+    <path d="M473.54 128H546.61" stroke="#607778" stroke-width="12"/>
+    <path d="M554.29 128H573.71" stroke="#607778" stroke-width="12"/>
+    <path d="M581.25 128H605.00" stroke="#607778" stroke-width="12"/>
+    <path d="M208.51 120v-13 M214.05 120v-13 M214.85 120v-13 M216.92 120v-13 M217.32 120v-13 M217.72 120v-13 M218.92 120v-13 M220.89 120v-13 M222.52 120v-13 M225.33 120v-13 M339.91 120v-13 M340.71 120v-13 M345.04 120v-13 M356.66 120v-13 M357.46 120v-13 M357.89 120v-13 M359.46 120v-13 M360.73 120v-13 M361.46 120v-13 M362.26 120v-13 M362.66 120v-13 M363.90 120v-13 M365.06 120v-13 M365.47 120v-13 M367.47 120v-13 M368.23 120v-13 M368.60 120v-13 M371.07 120v-13 M371.84 120v-13 M372.61 120v-13 M374.67 120v-13 M375.81 120v-13 M449.28 120v-13 M450.12 120v-13 M450.98 120v-13 M451.75 120v-13 M452.15 120v-13 M452.95 120v-13 M454.55 120v-13 M454.95 120v-13 M456.12 120v-13 M457.76 120v-13 M458.16 120v-13 M458.56 120v-13 M477.24 120v-13 M478.04 120v-13 M479.25 120v-13 M483.32 120v-13 M484.45 120v-13 M486.89 120v-13 M487.65 120v-13 M488.05 120v-13 M488.79 120v-13 M490.06 120v-13 M491.66 120v-13 M492.83 120v-13 M495.23 120v-13 M497.20 120v-13 M498.46 120v-13 M499.63 120v-13 M501.27 120v-13 M503.67 120v-13 M504.07 120v-13 M507.21 120v-13 M508.41 120v-13 M510.81 120v-13 M512.01 120v-13 M514.08 120v-13 M514.85 120v-13 M516.02 120v-13 M518.42 120v-13 M519.69 120v-13 M520.05 120v-13 M521.69 120v-13 M523.62 120v-13 M525.63 120v-13 M526.83 120v-13 M528.03 120v-13 M528.43 120v-13 M529.63 120v-13 M530.80 120v-13 M532.37 120v-13 M533.17 120v-13 M534.83 120v-13 M535.64 120v-13 M538.37 120v-13 M538.81 120v-13 M539.57 120v-13 M540.01 120v-13 M540.84 120v-13 M541.24 120v-13 M542.31 120v-13 M542.74 120v-13 M544.38 120v-13 M544.78 120v-13 M545.18 120v-13 M573.27 120v-13 M583.28 120v-13 M584.08 120v-13 M585.32 120v-13 M586.12 120v-13 M588.09 120v-13 M588.45 120v-13 M590.49 120v-13 M591.29 120v-13 M592.09 120v-13 M592.49 120v-13 M592.89 120v-13 M594.03 120v-13 M594.89 120v-13 M597.70 120v-13 M598.10 120v-13 M598.87 120v-13 M599.67 120v-13 M602.10 120v-13 M602.90 120v-13 M603.30 120v-13 M603.67 120v-13" stroke="#007567" stroke-width="2"/>
+    <text x="984" y="134" text-anchor="end" font-size="18" font-weight="700" fill="#007567">118</text>
+    <text x="1011" y="134" text-anchor="start" font-size="18" font-weight="700" fill="#b14517">0</text>
+    <text x="997" y="134" text-anchor="middle" font-size="18" fill="#57706d">/</text>
+    <text x="26" y="198" font-size="16" font-weight="640">Disputed upload</text>
+    <text x="26" y="218" fill="#415d5a" font-size="15">vs HappyLee</text>
+    <path d="M200.00 201H890.76" stroke="#d8e2dc" stroke-width="12"/>
+    <path d="M208.88 201H216.88" stroke="#607778" stroke-width="12"/>
+    <path d="M390.92 201H404.47" stroke="#607778" stroke-width="12"/>
+    <path d="M466.13 201H472.47" stroke="#607778" stroke-width="12"/>
+    <path d="M214.05 193v-13 M214.85 193v-13 M471.70 193v-13" stroke="#007567" stroke-width="2"/>
+    <text x="984" y="207" text-anchor="end" font-size="18" font-weight="700" fill="#007567">3</text>
+    <text x="1011" y="207" text-anchor="start" font-size="18" font-weight="700" fill="#b14517">0</text>
+    <text x="997" y="207" text-anchor="middle" font-size="18" fill="#57706d">/</text>
+    <text x="26" y="271" font-size="16" font-weight="640">Niftski</text>
+    <text x="26" y="291" fill="#415d5a" font-size="15">vs klmz</text>
+    <path d="M246.67 274H866.63" stroke="#d8e2dc" stroke-width="12"/>
+    <path d="M264.50 274H267.60" stroke="#607778" stroke-width="12"/>
+    <path d="M270.13 274H279.30" stroke="#607778" stroke-width="12"/>
+    <path d="M285.20 274H291.63" stroke="#607778" stroke-width="12"/>
+    <path d="M310.67 274H329.40" stroke="#607778" stroke-width="12"/>
+    <path d="M331.10 274H335.23" stroke="#607778" stroke-width="12"/>
+    <path d="M337.07 274H346.57" stroke="#607778" stroke-width="12"/>
+    <path d="M347.20 274H352.60" stroke="#607778" stroke-width="12"/>
+    <path d="M378.00 274H381.17" stroke="#607778" stroke-width="12"/>
+    <path d="M422.70 274H445.00" stroke="#607778" stroke-width="12"/>
+    <path d="M446.67 274H462.43" stroke="#607778" stroke-width="12"/>
+    <path d="M465.83 274H469.80" stroke="#607778" stroke-width="12"/>
+    <path d="M494.87 274H498.33" stroke="#607778" stroke-width="12"/>
+    <path d="M585.53 274H591.67" stroke="#607778" stroke-width="12"/>
+    <path d="M711.27 274H714.77" stroke="#607778" stroke-width="12"/>
+    <path d="M729.60 274H733.73" stroke="#607778" stroke-width="12"/>
+    <path d="M751.67 274H760.30" stroke="#607778" stroke-width="12"/>
+    <path d="M760.90 274H768.27" stroke="#607778" stroke-width="12"/>
+    <path d="M769.70 274H779.20" stroke="#607778" stroke-width="12"/>
+    <path d="M784.37 274H791.73" stroke="#607778" stroke-width="12"/>
+    <path d="M825.60 274H830.47" stroke="#607778" stroke-width="12"/>
+    <path d="M267.13 266v-13 M285.52 266v-13 M286.72 266v-13 M287.12 266v-13 M287.52 266v-13 M326.85 266v-13 M328.07 266v-13 M331.68 266v-13 M332.08 266v-13 M338.45 266v-13 M342.45 266v-13 M348.85 266v-13 M350.85 266v-13 M422.98 266v-13 M424.58 266v-13 M466.25 266v-13 M495.08 266v-13 M586.55 266v-13 M588.15 266v-13 M751.88 266v-13 M763.42 266v-13 M767.38 266v-13 M773.82 266v-13 M774.68 266v-13 M777.55 266v-13 M788.33 266v-13 M789.20 266v-13 M829.67 266v-13" stroke="#007567" stroke-width="2"/>
+    <text x="984" y="280" text-anchor="end" font-size="18" font-weight="700" fill="#007567">28</text>
+    <path d="M265.92 282v13 M328.92 282v13 M332.88 282v13 M333.28 282v13 M338.85 282v13 M339.65 282v13 M341.25 282v13 M344.85 282v13 M348.45 282v13 M350.05 282v13 M351.65 282v13 M379.32 282v13 M467.05 282v13 M468.25 282v13 M468.65 282v13 M469.05 282v13 M469.45 282v13 M713.85 282v13 M753.82 282v13 M756.92 282v13 M757.72 282v13 M758.52 282v13 M758.92 282v13 M759.72 282v13 M765.78 282v13 M766.98 282v13 M775.15 282v13 M777.95 282v13 M790.82 282v13" stroke="#b14517" stroke-width="2"/>
+    <text x="1011" y="280" text-anchor="start" font-size="18" font-weight="700" fill="#b14517">29</text>
+    <text x="997" y="280" text-anchor="middle" font-size="18" fill="#57706d">/</text>
+    <text x="26" y="373" font-size="15">Each tick marks a preference in a visible test. Nearby ticks overlap. A long match can contain no visible input changes.</text>
+  </g>
+</svg>

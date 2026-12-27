@@ -11,6 +11,7 @@ clips. They give no estimate of accuracy on arbitrary runs or real cameras.
 | [Test cartridge](#when-the-buttons-are-visible) | 12/12 bytes recovered uniquely from noisy H.264 |
 | [Long noisy recording](#five-minutes-of-noisy-input-recovery) | 18,000/18,000 controller bytes recovered and checked independently |
 | [Scanning a TAS](#scanning-a-full-movie-and-locating-edits) | Aligned all 6,056 pictures of a known reference and found both edits in a 30 Hz cut |
+| [Withholding that TAS](#withhold-the-tas-and-recover-a-long-prefix) | 2,646 raw pictures reproduced from H.264. A clean run inferred five extra Left+Right rows |
 | [Opening from power-on](#from-power-on) | 270/270 pictures restored, 245/270 pad bytes |
 | [Later gameplay](#later-gameplay-with-the-default-inputs) | Reopening the last 30 rows corrected a drift at the end |
 | [Different emulator](#independent-mesen-recording) | Different colors still permitted the same picture sequence in ratnes |
@@ -249,6 +250,79 @@ cut = json.loads((d / "splice-new.json").read_bytes())["pictures"]
 expected = [start + i*2 for start in (320, 2700, 1450) for i in range(300)]
 assert [p["movie_frame"] for p in cut] == expected
 print(len(cut), "aligned after editing")
+PY
+```
+
+## Withhold the TAS and recover a long prefix
+
+Use `full.mkv` and `long.mp4` from the previous experiment. Here the search
+starts at power-on and receives **no reference inputs**. We chose the pad
+alphabet and tested the settings while working with this movie. This is a
+development benchmark. Both runs return exit 3 and keep only the verified
+prefix. Neither reconstructs the whole TAS.
+
+| Measurement | Lossless RGB | Noisy H.264 |
+| --- | ---: | ---: |
+| Inferred rows | 2,693 | 2,646 |
+| Exact matches against decoded video | 2,693 | 0 |
+| Raw emulator pictures matching the source TAS | 2,693 | 2,646 |
+| Controller bytes matching the source TAS | 1,898 | 1,821 |
+| Trials | 257,835 | 145,000 |
+| Reason for stopping | Lost track | Trial limit |
+
+The compressed video had a worst RGB tile error of 49.39. Sampling pixel
+centers and comparing brightness brought the worst luma tile error to 13.39.
+The search allowed 15. The independent comparison below checks the full
+9-bit output of the emulator, including color.
+
+**Why a controller replay can mislead.** In the clean run the original
+pressed Left+Right on 11 rows. The recovered movie reproduced all 11, plus
+five extra rows at 469 and 2,678–2,681. The same video therefore admits
+histories that disagree about opposing directions. Even the overall
+controller agreement is inflated by long holds. From row 195 through
+1,449 the clean replay agreed on just 470 of 1,255 pad bytes.
+
+```sh
+pads=.,T,A,B,BA,R,RA,RB,RBA,L,LA,LB,LBA,D,DB,DBA,RD,RDB,RDBA,RL,RLB
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/full.mkv" \
+    --fps native --frames 6056 --pads "$pads" --track 0 --lookahead 3 --rewind 96 \
+    --max-trials 310000 --keep-prefix --progress 50 -o "$TMPDIR/clean.rnm" || test "$?" -eq 3
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/long.mp4" \
+    --fps native --crop auto --metric luma --scale-filter neighbor --frames 6056 \
+    --pads "$pads" --track 15 --lookahead 3 --rewind 96 --max-trials 145000 \
+    --keep-prefix --progress 50 -o "$TMPDIR/noisy.rnm" || test "$?" -eq 3
+```
+
+Render the source independently and check the accumulated picture hash
+at the end of each prefix. A single changed pixel at any earlier row
+changes the chain.
+
+```sh
+tools/builder.sh run python3 -B -c '
+import hashlib, sys
+from tools.video.pipe_client import PipeSession
+with PipeSession(["/work/build/ratnes-dev"],sys.argv[1],movie=sys.argv[2]) as p:
+    chain = b""
+    for i in range(p.movie_total):
+        frame = p.step_movie()[0]
+        chain = hashlib.sha256(chain + hashlib.sha256(frame).digest()).digest()
+        print(chain.hex())
+' "$rom" "$movie" > "$TMPDIR/source-chains.txt"
+python3 -B - <<'PY'
+import json, os
+from pathlib import Path
+from tools.video.movie_util import inspect_movie
+d = Path(os.environ["TMPDIR"])
+chains = (d / "source-chains.txt").read_text().splitlines()
+original = inspect_movie("runs/mario-3416.fm2").pads
+for name in ["clean", "noisy"]:
+    r = json.loads((d / (name + ".json")).read_text())
+    recovered = inspect_movie(str(d / (name + ".rnm"))).pads
+    assert len(recovered) == len(r["pictures"]) and r["start_frame"] == 0
+    assert chains[len(recovered)-1] == r["replay_chain_sha256"]
+    print(name, len(recovered), "pictures,", sum(a == b for a,b in zip(original,recovered)), "pads")
+    print("extra Left+Right", [i for i,(a,b) in enumerate(zip(original,recovered))
+                               if b[0] & 192 == 192 and a[0] & 192 != 192])
 PY
 ```
 

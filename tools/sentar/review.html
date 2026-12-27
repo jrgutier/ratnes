@@ -42,6 +42,10 @@ kbd.on{border-color:var(--accent);background:var(--accent);color:white;font-weig
 kbd.mixed{border-style:dashed}
 #alternatives{overflow-wrap:anywhere;line-height:1.8;max-height:8em;overflow:auto}
 #effects{margin-top:16px;overflow:auto}
+#edges{margin-top:16px;border-top:1px solid var(--line);padding-top:16px}
+#edges p{font-size:14px;margin-top:6px;color:var(--muted)}
+#edges select{font:14px ui-monospace,monospace;color:var(--ink);background:var(--paper);padding:5px}
+#edge-detail{overflow-wrap:anywhere}
 #validation{border-top:1px solid var(--line);margin-top:20px;padding-top:16px;overflow:auto}
 #clock,#validation p{margin:6px 0 14px;color:var(--muted);font-size:14px}
 #interval{border:1px solid var(--line);border-left:4px solid var(--accent);padding:12px 16px;margin:16px 0}
@@ -91,7 +95,7 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
   <dl>
     <div><dt>Exact pictures</dt><dd id="exact"></dd></div>
     <div><dt>Mean RGB error</dt><dd id="mean"></dd></div>
-    <div><dt>Worst tile error</dt><dd id="worst"></dd></div>
+    <div><dt>Worst RGB tile error</dt><dd id="worst"></dd></div>
     <div><dt>Rows with alternatives</dt><dd id="ambiguous"></dd></div>
   </dl>
   <p id="clock" hidden></p>
@@ -142,6 +146,19 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
   <div id="selected"></div>
   <p id="alternatives"></p>
   <button id="next-gap" hidden>Next gap or display conflict</button>
+  <section id="edges" hidden>
+    <div class="row">
+      <h2>Press and release timing</h2>
+      <div>
+        <select id="event" aria-label="Select a button event"></select>
+        <button id="edge-jump">Show row</button>
+      </div>
+    </div>
+    <p id="edge-count"></p>
+    <p id="edge-detail"></p>
+    <p>These trials move one press or release at a time, holding the alignment and all other inputs fixed.
+    An unchanged picture sequence still allows other histories. A change can be too small to see in a recording.</p>
+  </section>
   <div id="validation" hidden>
     <h2>Masked controller check</h2><p id="agreement"></p>
     <table><thead><tr><th>Button</th><th>Same value</th><th>Press</th><th>Release</th></tr></thead>
@@ -158,7 +175,7 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
   <button id="forced" hidden></button>
   <footer>
     <p id="scope"></p>
-    <p>Brighter pixels indicate larger channel differences. Gray areas were excluded. The outline marks the worst 8×8 tile.
+    <p>Brighter pixels indicate larger channel differences. Gray areas were excluded. The outline marks the worst RGB 8×8 tile.
     All errors are in 8-bit RGB levels. A visual match alone cannot establish how a run was made.</p>
     <p>Movie SHA-256 &nbsp; <code id="hash"></code></p>
   </footer>
@@ -177,6 +194,7 @@ const unchecked = ["candidate", "first_match", "display"].includes(data.history_
 write("mode", data.region.toUpperCase() + "  /  " +
   (data.mode === "candidate" ? "Candidate replay" : data.mode + " search") +
   (data.metric === "edges" ? "  /  edge scoring" : "") +
+  (data.metric === "luma" ? "  /  luma scoring" : "") +
   (data.tile_limit !== undefined ? "  /  tile MAE ≤ " + data.tile_limit : "") +
   (data.requested ? "  /  prefix only, " + data.requested + " pictures requested" : ""));
 write("mean", fmt(summary.mean_mae));
@@ -191,6 +209,10 @@ write("start", "Video frame " + data.first);
 write("end", "Video frame " + (data.first + data.picture_count - 1));
 write("hash", data.movie_sha256);
 const notes = [];
+if (summary.worst_luma_mae !== undefined) {
+  notes.push("Worst 8×8 luma error " + fmt(summary.worst_luma_mae) + " at picture " +
+    summary.worst_luma_frame + ". The chart and outlined tiles show RGB differences.");
+}
 if (data.counter_start) {
   const s = data.counter_start;
   notes.push("Counter starts at video " + s.video_frame + " ↔ row " + s.movie_frame +
@@ -355,7 +377,8 @@ function choose(i) {
       tile.style.top = (100 * p.worst_tile_xy[1] / 240) + "%";
     }
   });
-  write("stats", "Mean error " + fmt(p.mae) + "   ·   Worst tile " + fmt(p.worst_tile_mae) +
+  write("stats", "Mean RGB error " + fmt(p.mae) + "   ·   Worst RGB tile " + fmt(p.worst_tile_mae) +
+    (p.worst_luma_mae !== undefined ? "   ·   Worst luma tile " + fmt(p.worst_luma_mae) : "") +
     "   ·   Pixels differing " + p.different_pixels.toLocaleString() + "   ·   Shift (" + p.shift.join(", ") + ")");
   browse(p.movie_frame);
 }
@@ -418,6 +441,43 @@ samples.forEach(({picture:p},i) => {
 el("prev").onclick = () => choose(current - 1);
 el("next").onclick = () => choose(current + 1);
 el("peak").onclick = () => choose(peak);
+function ranges(rows) {
+  const out = [];
+  for (let i=0; i < rows.length; i++) {
+    const start = rows[i];
+    while (i+1 < rows.length && rows[i+1] === rows[i]+1) i++;
+    out.push(rows[i] === start ? String(start) : start + "–" + rows[i]);
+  }
+  return out.join(", ");
+}
+if (data.edges && data.edges.events.length) {
+  const e = data.edges;
+  for (const item of e.events) {
+    const title = item.movie_frame + " · P" + item.player + " " + item.button + " " + item.event;
+    el("event").add(new Option(title));
+  }
+  el("edges").hidden = false;
+  write("edge-count", e.alternatives + " of " + e.tested + " tested transitions can move within ±" +
+    e.radius + " rows while preserving the sampled console pictures.");
+  const showEvent = jump => {
+    const item = e.events[el("event").selectedIndex];
+    let text = item.tested ? "Tried movie rows " + item.first_tested + "–" + item.last_tested +
+      ". Sampled pictures match at " + ranges(item.sampled_matches) +
+      ". All raw pictures match at " + ranges(item.raw_matches) + "." :
+      "No room to shift this transition without removing a press or crossing the clip boundary.";
+    if (item.introduces_opposition.length) {
+      text += " Creates opposing directions at candidate times " + ranges(item.introduces_opposition) + ".";
+    }
+    write("edge-detail", text);
+    if (jump) {
+      el("player").value = String(item.player - 1);
+      left = right = -1;
+      browse(item.movie_frame);
+    }
+  };
+  el("edge-jump").onclick = el("event").onchange = () => showEvent(true);
+  showEvent(false);
+}
 if (data.timing) {
   const t = data.timing;
   el("interval").hidden = false;

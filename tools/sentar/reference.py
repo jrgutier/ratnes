@@ -19,6 +19,18 @@ from .vision import Renderer
 from .worker import receive_inputs, stage_inputs
 
 
+def trial_renderer(trials):
+    if isinstance(trials, dict) and "holds" in trials:
+        from .scan_holds import render_holds as render_trials
+    elif isinstance(trials, dict) and "rooms" in trials:
+        from .smb_replay import render_rooms as render_trials
+    elif isinstance(trials, dict) and "pair" in trials:
+        from .scan_pairs import render_pairs as render_trials
+    else:
+        from .challenge import render_trials
+    return render_trials
+
+
 def render(options, reference, folder):
     command = [options.ratnes] if options.ratnes else default_ratnes_cmd(str(ROOT))
     rom = options.rom
@@ -30,10 +42,16 @@ def render(options, reference, folder):
     binary = shutil.which(command[0])
     metadata.update(rom_sha256=digest(rom), ratnes_sha256=digest(binary) if binary else None)
     if getattr(options, "trials", None):
-        from .challenge import render_trials
+        render_trials = trial_renderer(options.trials)
         metadata.update(render_trials(command, rom, options, reference, folder))
         return metadata
     recorded = Path(folder, "reference.rnm")
+    trace = None
+    if getattr(options, "recover", False):
+        from .smb_lift import Lift, calibrate
+        from .smb_trace import Trace
+        lift = Lift(rom, folder)
+        trace = Trace(options.audio)
     with PipeSession(command, str(rom), movie=options.candidate, console=Record(recorded)) as pipe:
         if not pipe.movie_total:
             raise ValueError("the reference movie is empty")
@@ -50,6 +68,8 @@ def render(options, reference, folder):
             if step is None:
                 raise ValueError("reference movie ended early")
             frame = step[0]
+            if trace is not None:
+                trace.append(pipe, step[1])
             reference.append(-1.0, renderer.rgb(frame))
             if i >= start:
                 chain = extend(chain, frame)
@@ -62,13 +82,21 @@ def render(options, reference, folder):
     # Use the emulator's canonical frame numbering, including for FM2.
     metadata.update(pads=split_candidate(recorded, count - start),
                     replay_chain_sha256=chain.hex(), reference_sha256=reference.signature.hexdigest())
+    if trace is not None:
+        if start or pipe.region != "ntsc" or any(p > 255 for p in metadata["pads"]):
+            raise ValueError("SMB recovery needs a single-player NTSC reference from power-on")
+        clock = calibrate(lift, metadata["pads"], trace.ram)
+        metadata.update(trace=trace.pack(), clock=clock, header=recorded.read_text(encoding="ascii"))
     return metadata
 
 
 def remote_reference(options, reference, request):
-    # Only explicit --send-* files are sent. No video path, pixels or timestamps.
+    # Only explicit --send-* files are sent. Room recovery additionally sends
+    # numeric waypoints and sound scores. No source pixels or audio samples.
     info = dict(rom=options.rom, candidate=options.candidate, progress=options.progress,
                 limit=getattr(options, "limit", None),
+                recover=bool(getattr(options, "recover", False)),
+                audio=getattr(options, "audio", False),
                 verify_from=getattr(options, "verify_from", 0),
                 ratnes=options.ratnes or "/work/build/ratnes-dev", attachments=stage_inputs(options, request))
     for key in info["attachments"]:

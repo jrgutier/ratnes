@@ -15,7 +15,7 @@ from .capture import digest
 from .emulator import Machine, advance, append_inputs, format_input, previous_pad, record_prefix
 from .search import Search, Solution, extend, find_start, opposing
 from .refine import Sweep
-from .review import Gallery
+from .review import Gallery, highlights
 from .track import Track
 from .vision import Matcher, Renderer
 
@@ -97,6 +97,8 @@ def finish(report, command, options, movie, capture, matcher, winner, gallery):
     pictures = replay(command, options, movie, capture, matcher, winner, start, gallery)
     inputs = [input_row(start + i, pad, winner.possible[i], options.players)
               for i, pad in enumerate(winner.pads)]
+    for row, previous in zip(inputs, getattr(options, "seed", ())):
+        row["previous_pad"] = format_input(previous, options.players)
     if winner.flips is not None:
         for row, flips in zip(inputs, winner.flips):
             row["flips"] = flips
@@ -138,8 +140,8 @@ def describe(options, command, capture, region, matcher, start, offset):
                           ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan", "ignore",
                            "shift", "find_start", "lead", "beam", "metric", "lookahead", "jitter", "exhaustive",
                            "max_states", "outliers", "fold_final", "audit", "audit_edges", "refine", "backtrack",
-                           "scale_filter",
-                           "track", "rewind", "rescue", "keep_prefix", "max_trials")})
+                           "scale_filter", "audit_opposites",
+                           "track", "rewind", "rescue", "resume", "keep_prefix", "max_trials")})
 
 
 def unpack_rom(source, target):
@@ -223,6 +225,30 @@ def infer(pipe, matcher, options, report, choices):
     return winner
 
 
+def audit_inputs(pipe, initial, matcher, winner, options, report):
+    start = report["start_frame"]
+    if options.refine or options.audit:
+        report["refinement"] = Sweep(pipe, initial, matcher, winner, options).run(start)
+    if options.audit_edges:
+        from .events import EdgeAudit
+        report["edge_audit"] = EdgeAudit(pipe, initial, winner, matcher, options).run(options, start)
+    if options.audit_opposites:
+        from .opposition import Removal
+        report["direction_audit"], alternative = Removal(pipe, initial, winner, matcher, options).run(start)
+        return alternative
+    return None
+
+
+def verify_alternative(command, options, other, capture, matcher, alternative, report, text):
+    from .opposition import companion
+    audit = report["direction_audit"]
+    other.write_bytes(companion(text, audit).encode())
+    pictures = replay(command, options, other, capture, matcher, alternative, report["start_frame"], None)
+    if pictures != report["pictures"]:
+        raise ValueError("direction audit changed the observed replay")
+    audit["movie_sha256"] = digest(other)
+
+
 def solve_rom(capture, options):
     command = [options.ratnes] if options.ratnes else default_ratnes_cmd(str(ROOT))
     with tempfile.TemporaryDirectory(prefix="sentar-") as folder:
@@ -230,6 +256,10 @@ def solve_rom(capture, options):
         start, candidate = record_prefix(command, options, movie, capture)
         if options.track is not None:
             options.previous_pad = previous_pad(movie)
+            if options.resume:
+                if not set(candidate).issubset(options.pads):
+                    raise ValueError("include all resumed inputs in --pads and --pads2")
+                options.seed, candidate = candidate, None
         if candidate is not None:
             candidate_alphabet(candidate, options)
         with Machine(command, options.rom, movie, folder) as pipe:
@@ -260,19 +290,15 @@ def solve_rom(capture, options):
             else:
                 winner = check_candidate(pipe, matcher, candidate)
                 report["search"] = dict(trials=0, candidate_steps=len(candidate))
-            if options.refine or options.audit:
-                sweep = Sweep(pipe, initial, matcher, winner, options)
-                report["refinement"] = sweep.run(report["start_frame"])
-                del sweep
-            if options.audit_edges:
-                from .events import EdgeAudit
-                audit = EdgeAudit(pipe, initial, winner, matcher, options)
-                report["edge_audit"] = audit.run(options, report["start_frame"])
-        marks = [n - options.skip for n in (getattr(options, "time", None) or ())]
-        if marks and marks[-1] >= report["picture_count"]:
-            marks = []
-        gallery = Gallery(report["picture_count"], marks) if options.review else None
+            alternative = audit_inputs(pipe, initial, matcher, winner, options, report)
+        gallery = None
+        if options.review:
+            marks = highlights(report, options, winner, matcher.groups)
+            gallery = Gallery(report["picture_count"], marks)
         text = finish(report, command, options, movie, capture, matcher, winner, gallery)
+        if alternative is not None:
+            verify_alternative(command, options, Path(folder, "reduced.rnm"), capture,
+                               matcher, alternative, report, text)
         if choices:
             report["display"] = display
             report["history_scope"] = "display"

@@ -23,6 +23,7 @@ power-on state, palette, camera or a search that discarded the right branch.
 | Two visible events in a replay report | `python3 tools/sentar time recovered.json 664 18542` | Elapsed console frames, video time and the effect of gaps |
 | A readable controller display | Add `--display profile.json` | A movie based on the display with gaps identified |
 | A test of blind recovery | Add `--check-display profile.json` | Agreement and button timing against a display hidden during search |
+| Left+Right or Up+Down in a replay | Add [`--audit-opposites`](#test-opposing-directions-together) | Which opposing pairs can be removed together, with a second RNM if successful |
 | A possible source TAS | `python3 tools/sentar scan game.nes clip.mp4 --tas reference.fm2 -o scan.json --review scan.html` | Intervals to review against a supplied movie |
 | Two recordings, including a TV and a direct feed | `python3 tools/sentar compare direct.mp4 camera.mp4 -o clocks.json` | A picture-by-picture correspondence without a ROM |
 
@@ -436,8 +437,12 @@ helps rank repairs. Every accepted row still has to pass the same local
 Use `--rescue 8` to try several histories in the last 16 available rows
 when cheaper local repairs fail. This is an additional beam, ranked by
 how long holding each new pad continues to match, with fewer opposing
-inputs and fewer changes breaking ties. It shares the trial budget.
-It can use fewer branches, or none, if the checkpoint ring already
+inputs and fewer changes breaking ties. If those 16 rows cannot explain
+the mismatch, it can reopen up to 48 rows by varying just one directional
+axis on one controller at a time. It also tries pairs of directional
+taps around the start of longer holds in the retained history. A small
+change there can take many pictures to become visible. These searches
+share the trial budget. The beam can use fewer branches, or none, if the checkpoint ring already
 occupies the available `--max-states`. The saved movie is still only
 one witness.
 
@@ -448,6 +453,36 @@ frame would stop the search. Tracking failure never proves impossibility.
 The exit code is still 3. Resume with `--prefix trace.rnm`, taking an overlap
 with `--start` and `--skip` if a visually silent early choice may have caused
 the failure. Use the picture map to count rows when the frame rates differ.
+
+### Resume a partial search
+
+For example, suppose `partial.rnm` contains 3,032 rows from a recording
+with one picture per console step, starting at power-on. To reconsider the
+last 64 rows, start reading the video at picture 2,968.
+
+```sh
+python3 tools/sentar game.nes capture.mkv --fps native --prefix partial.rnm \
+    --resume 64 --skip 2968 --frames 610 --track 0 --rewind 96 --rescue 128 \
+    --pads B,BA,RB,RBA,LB,LBA,DB,DBA,RLB,RLBA,RDB,LDB,RLDB,L \
+    --max-trials 375000 --keep-prefix -o continued.rnm --review continued.html
+```
+
+Sentar plays the first 2,968 rows unchanged. It tries each of the final
+64 pads of the prefix before other choices and checks it against the
+recording. It can revise those guesses when a later picture disagrees.
+`--frames` includes the overlap. `search.resumed` counts the guesses
+covered by the result and `search.revised` counts how many changed.
+Each of these rows records its `previous_pad` next to the new `pad`.
+The review includes pictures at the first changed inputs.
+The original file is untouched. Use an input alphabet covering the
+reopened rows. A small alphabet can greatly reduce the cost.
+
+This needs `--track` and `--prefix`. Omit `--start` and `--sync`.
+When timing differs, find the appropriate `--skip` from the previous
+report. The new fixed timeline begins there. Check for phase shifts on
+recordings with skipped or duplicated pictures. Only the part starting
+at the overlap is compared on this pass. Use `--candidate` on the entire
+result for a final independent check.
 
 ### Check or improve an existing movie
 
@@ -555,6 +590,58 @@ preserves all emulated pictures at recorded times. The subset in `raw_possible`
 also preserves the missing pictures. The review marks choices in the difference
 with an asterisk. For example, in a 30 Hz recording an edit may affect only
 the pictures between samples. No amount of denoising can recover that evidence.
+
+### Test opposing directions together
+
+If a replay contains Left+Right or Up+Down, try removing those directions
+**together across the whole inferred segment**. For each pair on either
+controller, the test can keep both, keep either one or remove both. It
+fixes the rest of the buttons and the alignment. Only the inferred rows
+can change. A known prefix stays intact.
+
+```sh
+python3 tools/sentar game.nes recording.mkv --fps native \
+    --candidate guess.rnm --audit-opposites --max-trials 100000 \
+    -o checked.rnm --review directions.html
+```
+
+Use the original timing, start and frame selection. A candidate check
+uses fixed timing. For a changing alignment, request the audit during
+the original extraction. The comparison asks whether each edit history
+preserves **all raw emulator pixels at sampled rows**, even behind a
+mask. It can differ between samples. It does not compare against an
+input display. The reduced choices can lie outside the search alphabet.
+
+The test keeps every distinct surviving emulator state and counts all
+paths into it. It minimizes the number of opposing rows, then the number
+of opposing axes, then the number of buttons removed. If it improves the
+movie, it writes **`checked.reduced.rnm`** beside the original. Both
+movies get fresh replays from power-on. The review cycles through the
+original rows and shows the edits in that one alternative.
+
+The JSON field `direction_audit` includes the following results.
+
+- `source_rows` lists every opposing row tested. `histories` counts
+  surviving deletion histories, including the original.
+- `minimum_rows` is the smallest number of opposing rows in any one
+  surviving movie. `required_rows` lists rows that still have an opposing
+  pair in **every** survivor. Different survivors can keep different rows.
+- `edits` gives the replacements for one minimum movie. If it differs,
+  `all_raw_equal` includes missing pictures and `same_final_state`
+  compares complete saved bytes. The alternative may diverge later.
+- `--max-states` caps the number of distinct states per step.
+  `--max-trials` gives this audit its own budget of alternate frame
+  steps. A cutoff exits 3, keeps the original verified movie and
+  withholds the minimum and the second RNM.
+
+In a [known TAS test](experiments.md#can-five-extra-opposing-rows-be-removed)
+this removed five spurious opposing rows and preserved all 11 in the
+source. A minimum here only covers deletion of these directions. An
+earlier timing change or a different button can still yield another
+explanation. Use a short exhaustive test when you need to include every
+other combination as well.
+
+### Test individual press and release times
 
 **How precise was that jump?** Try `--audit-edges 12` to shift each press
 and release by up to 12 console rows. This also works on a supplied
@@ -746,9 +833,12 @@ repeat and capture hardware can buffer different amounts over time.
 
 Add `--review guess.html` for a self-contained, offline visual comparison.
 Use the arrow keys or click the error bars. Each bar represents the highest
-8×8 tile error in one interval, up to 16 intervals over the clip. The display
-opens at the largest error and shows the registered recording, verified replay
-and amplified channel differences. Excluded pixels are gray. The illustrated
+8×8 tile error in one interval, up to 16 intervals over the clip. Timing
+marks and up to 24 sampled audit rows can add pictures, including the
+preceding picture. The display opens at the largest error, or at an
+opposing input on an exact match when available. It shows the registered
+recording, verified replay and amplified channel differences.
+Excluded pixels are gray. The illustrated
 pad starts on that movie row, which may affect a later picture.
 
 The controller history below the pictures includes **every** inferred row.

@@ -155,23 +155,32 @@ def arguments():
                         help="check which individual input changes preserve sampled replay pictures")
     search.add_argument("--audit-edges", type=int, default=0, metavar="N",
                         help="shift each press and release up to N rows and test the replay")
+    search.add_argument("--audit-opposites", action="store_true",
+                        help="try removing opposing directions jointly and write .reduced.rnm on improvement")
+    bounded_options(search)
+    return parser
+
+
+def bounded_options(search):
     mode = search.add_mutually_exclusive_group()
     mode.add_argument("--exhaustive", type=int, metavar="T", help="keep all paths within T per RGB channel")
     mode.add_argument("--backtrack", type=int, metavar="T", help="find one path with every 8x8 tile MAE at most T")
     mode.add_argument("--track", type=int, metavar="T", help="follow holds and repair recent rows within tile MAE T")
     search.add_argument("--rewind", type=int, default=16, metavar="N", help="recent inputs to try changing in --track")
     search.add_argument("--rescue", type=int, default=0, metavar="N",
-                        help="with --track, reopen up to 16 rows with a beam of up to N states")
+                        help="with --track, reopen recent rows with a beam of up to N states")
+    search.add_argument("--resume", type=int, metavar="N",
+                        help="with --track, retry the final N rows of --prefix as editable guesses")
     search.add_argument("--keep-prefix", action="store_true",
                         help="save the verified part of an incomplete --track run (still exits 3)")
-    search.add_argument("--max-trials", type=int, default=20000, help="trial limit in --backtrack and --track")
+    search.add_argument("--max-trials", type=int, default=20000,
+                        help="frame trial limit for --backtrack, --track and separately --audit-opposites")
     search.add_argument("--outliers", type=int, default=0, metavar="N",
                         help="allow N pixels per picture to exceed --exhaustive T")
     search.add_argument("--fold-final", action="store_true",
                         help="count exhaustive final trials without retaining all final savestates")
     search.add_argument("--max-states", type=int, default=4096,
                         help="frontier, backtracking state limit or beam batch size")
-    return parser
 
 
 def opening_options(group):
@@ -262,6 +271,9 @@ def validate(parser, opts):
         parser.error("--keep-prefix requires --track")
     if opts.rescue < 0 or (opts.rescue and opts.track is None):
         parser.error("--rescue requires --track and a nonnegative beam width")
+    if opts.resume is not None and (opts.resume < 1 or opts.track is None or not opts.prefix or
+                                    opts.sync or opts.start is not None):
+        parser.error("--resume needs a positive count, --track and --prefix, without --start or --sync")
     if opts.time and not opts.skip <= opts.time[0] < opts.time[1]:
         parser.error("--time requires increasing source picture numbers after --skip")
     if opts.gap_pads and not opts.display:
@@ -271,8 +283,19 @@ def validate(parser, opts):
     if opts.counter_start is not None and (opts.counter_start < 5 or not opts.display or
                                            opts.prefix or opts.boot or opts.start is not None):
         parser.error("--counter-start needs at least five pictures, --display and no supplied opening")
+    check_mode(parser, opts)
+    if opts.output.suffix != ".rnm":
+        parser.error("--output must end in .rnm")
+    opts.report = opts.report or opts.output.with_suffix(".json")
+    paths = [opts.output, opts.report]
+    if opts.audit_opposites:
+        paths.append(opts.output.with_suffix(".reduced.rnm"))
+    check_paths(parser, opts, paths)
+
+
+def check_mode(parser, opts):
     if opts.metric == "edges" and any(v is not None for v in (opts.track, opts.exhaustive, opts.backtrack)):
-        parser.error("--metric edges ranks hypotheses. Hard limits use measured RGB errors.")
+        parser.error("--metric edges ranks hypotheses and cannot be used with hard limits.")
     if opts.metric == "luma" and opts.exhaustive is not None:
         parser.error("--exhaustive checks RGB channels and cannot use --metric luma")
     if opts.display and (opts.candidate or opts.track is not None or opts.exhaustive is not None
@@ -296,10 +319,6 @@ def validate(parser, opts):
             parser.error("--exhaustive already enumerates matches and cannot use --audit or --refine")
         if opts.jitter or opts.find_start:
             parser.error("--exhaustive requires fixed timing and start")
-    if opts.output.suffix != ".rnm":
-        parser.error("--output must end in .rnm")
-    opts.report = opts.report or opts.output.with_suffix(".json")
-    check_paths(parser, opts, [opts.output, opts.report])
 
 
 def check_paths(parser, opts, paths):
@@ -331,6 +350,25 @@ def print_constraints(c):
         print(f"All matches require opposing directions on movie {unit} {where}{rest}.")
 
 
+def publish_directions(output, text, audit):
+    from .opposition import companion
+    import hashlib
+
+    if audit["status"] != "complete":
+        print(f"Direction audit incomplete at row {audit['stopped_at']} ({audit['status']}). No conclusion.")
+        return
+    print(f"Deleting directions only from existing opposing pairs, {audit['minimum_rows']} of "
+          f"{len(audit['source_rows'])} opposing rows remain in a minimum replay.")
+    if audit["edits"]:
+        alternate = output.with_suffix(".reduced.rnm")
+        data = companion(text, audit).encode()
+        if hashlib.sha256(data).hexdigest() != audit["movie_sha256"]:
+            raise ValueError("reduced RNM changed after replay")
+        with alternate.open("xb") as file:
+            file.write(data)
+        print(f"Replayed {alternate} with equal raw pictures at all recorded times.")
+
+
 def publish(options, report, text, gallery):
     if text is not None:
         with options.output.open("x", encoding="utf-8", newline="\n") as file:
@@ -358,6 +396,9 @@ def publish(options, report, text, gallery):
     if "worst_luma_mae" in info:
         print(f"Brightness scoring, worst 8x8 luma error {info['worst_luma_mae']} "
               f"at video frame {info['worst_luma_frame']}.")
+    if "resumed" in report["search"]:
+        stats = report["search"]
+        print(f"Rechecked {stats['resumed']} prior inputs and revised {stats['revised']}.")
     if "timing" in report:
         from .timing import describe
         print(describe(report["timing"]))
@@ -370,10 +411,19 @@ def publish(options, report, text, gallery):
         audit = report["edge_audit"]
         print(f"{audit['alternatives']}/{audit['tested']} tested button events can move within "
               f"±{audit['radius']} rows without changing sampled console pictures.")
+    if "direction_audit" in report:
+        publish_directions(options.output, text, report["direction_audit"])
+        if report["direction_audit"]["status"] != "complete":
+            return 3
     if report["status"] == "partial":
         print(f"Verified prefix only. Tracking stopped at movie frame {report['search']['movie_frame']} "
               f"({report['search']['reason']}). No cheating verdict.")
         return 3
+    return report_scope(report)
+
+
+def report_scope(report):
+    info = report["summary"]
     if report["mode"] == "display":
         source = report["display"]
         if "counter_fit" in source:
@@ -386,7 +436,7 @@ def publish(options, report, text, gallery):
     if report["history_scope"] in ("first_match", "candidate"):
         action = "Checked the supplied movie" if report["history_scope"] == "candidate" else (
             "Stopped at the first matching movie")
-        print(f"{action}. Alternatives unchecked. No cheating verdict.")
+        print(f"{action}. Other histories may fit. No cheating verdict.")
         return 0
     count = report["histories"]
     labels = {"all_matches": ("matching history", "matching histories"),

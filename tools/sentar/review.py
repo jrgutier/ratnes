@@ -41,6 +41,32 @@ def panels(view, captured, rendered, shift):
     return [png(rgb) for rgb in (observed, actual, heat)]
 
 
+def highlights(report, options, solution, groups):
+    """Keep timing marks and up to 24 audited rows. Use actual alignment, including gaps."""
+    total = report["picture_count"]
+    selected = [n - options.skip for n in (options.time or ())]
+    if selected and selected[-1] >= total:
+        selected = []
+    directions = report.get("direction_audit", {})
+    rows = [e["movie_frame"] for e in directions.get("edits", ())]
+    rows.extend(report["start_frame"] + i for i, (previous, pad) in
+                enumerate(zip(getattr(options, "seed", ()), solution.pads)) if previous != pad)
+    rows.extend(directions.get("source_rows", ()))
+    edges = report.get("edge_audit", {}).get("events", ())
+    rows.extend(e["movie_frame"] for e in edges if len(e["sampled_matches"]) > 1)
+    rows.extend(e["movie_frame"] for e in edges)
+    if solution.directions is not None:
+        from .search import opposing
+        rows.extend(report["start_frame"] + i for i, p in enumerate(solution.possible) if all(map(opposing, p)))
+    if rows:
+        at = {}
+        for step, group in zip(solution.alignment, groups):
+            if group:
+                at.setdefault(report["start_frame"] + step, group[0])
+        selected.extend(list(dict.fromkeys(at[i] for i in rows if i in at))[:24])
+    return selected
+
+
 class Gallery:
     """Retain local error peaks, plus marked events and their preceding pictures."""
 
@@ -80,8 +106,12 @@ def page(report, gallery):
         model["timing"] = report["timing"]
     if "edge_audit" in report:
         model["edges"] = report["edge_audit"]
+    if "direction_audit" in report:
+        model["directions"] = report["direction_audit"]
     if "counter_start" in report:
         model["counter_start"] = report["counter_start"]
+    if "resumed" in report["search"]:
+        model["overlap"] = {key: report["search"][key] for key in ("resumed", "revised")}
     if "synchronization" in report:
         sync = report["synchronization"]
         model.update(anchor=sync["anchor_movie_frame"], start=sync["alternatives"][0])
@@ -103,6 +133,7 @@ def page(report, gallery):
     for picture in report["pictures"]:
         observations[picture["movie_frame"] - report["start_frame"]].append(picture["video_frame"])
     model.update(samples=samples, first=report["pictures"][0]["video_frame"],
-                 input_count=len(report["inputs"]), inputs=report["inputs"], observations=observations)
+                 input_count=len(report["inputs"]), inputs=report["inputs"], observations=observations,
+                 extra_samples=len(gallery) > 16)
     template = Path(__file__).with_name("review.html").read_text(encoding="utf-8")
     return template.replace("__MODEL__", json.dumps(model, allow_nan=False).replace("<", "\\u003c"))

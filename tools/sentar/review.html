@@ -146,6 +146,14 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
   <div id="selected"></div>
   <p id="alternatives"></p>
   <button id="next-gap" hidden>Next gap or display conflict</button>
+  <section id="directions" hidden>
+    <div class="row"><h2>Can opposing directions be removed?</h2>
+      <button id="see-direction" hidden>Inspect row</button>
+    </div>
+    <p id="direction-count"></p><p id="direction-detail"></p>
+    <p>The test deletes directions only from existing opposing pairs, leaving other buttons and timing fixed.
+    A different starting state, change to another input or recording error can change the answer.</p>
+  </section>
   <section id="edges" hidden>
     <div class="row">
       <h2>Press and release timing</h2>
@@ -176,7 +184,7 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
   <footer>
     <p id="scope"></p>
     <p>Brighter pixels indicate larger channel differences. Gray areas were excluded. The outline marks the worst RGB 8×8 tile.
-    All errors are in 8-bit RGB levels. A visual match alone cannot establish how a run was made.</p>
+    RGB and luma errors use 8-bit levels. A visual match alone cannot establish how a run was made.</p>
     <p>Movie SHA-256 &nbsp; <code id="hash"></code></p>
   </footer>
   <noscript>Enable JavaScript to inspect the embedded comparison pictures.</noscript>
@@ -200,15 +208,20 @@ write("mode", data.region.toUpperCase() + "  /  " +
 write("mean", fmt(summary.mean_mae));
 write("worst", fmt(summary.worst_tile_mae));
 write("exact", summary.exact_pictures + " / " + data.picture_count);
-write("ambiguous", unchecked ? "Unchecked" :
+write("ambiguous", unchecked ? (data.directions || data.edges ? "Targeted checks" : "Unchecked") :
   summary.ambiguous_inputs + " / " + data.input_count);
 write("sampling", samples.length === data.picture_count ? "One bar per picture" :
-  data.timing ? "Local error peaks and marked pictures, in time order" :
+  data.timing || data.extra_samples ? "Local error peaks and marked pictures, in time order" :
   "Worst 8×8 error in each of " + samples.length + " intervals");
 write("start", "Video frame " + data.first);
 write("end", "Video frame " + (data.first + data.picture_count - 1));
 write("hash", data.movie_sha256);
 const notes = [];
+if (data.overlap) {
+  const o = data.overlap;
+  notes.push("Rechecked " + o.resumed + " inputs from the previous movie and revised " + o.revised +
+    ". Earlier rows are fixed and outside this comparison.");
+}
 if (summary.worst_luma_mae !== undefined) {
   notes.push("Worst 8×8 luma error " + fmt(summary.worst_luma_mae) + " at picture " +
     summary.worst_luma_frame + ". The chart and outlined tiles show RGB differences.");
@@ -268,9 +281,7 @@ if (data.constraints) {
     label();
     el("forced").onclick = () => {
       const frame = forced[index];
-      const sample = samples.findIndex(s => s.picture.movie_frame === frame);
-      if (sample < 0) browse(frame);
-      else choose(sample);
+      inspectRow(frame);
       index = (index + 1) % forced.length;
       label();
     };
@@ -279,7 +290,7 @@ if (data.constraints) {
 write("scope", {
   all_matches:"Alternatives come from all matching histories within the specified bounds.",
   first_match:"Search stopped at the first matching movie. Other inputs may also fit.",
-  candidate:"Only the supplied movie was checked. Inspect the differences against the recording.",
+  candidate:"The displayed rows come from the supplied movie. Inspect the differences against the recording.",
   display:"Buttons come from an unverified on-screen display. Gaps and conflicts are resolved by replay.",
   retained_ties:"Alternatives come from tied branches retained by the beam. Other inputs may also fit.",
   sampled_edits:"Individual alternatives preserve every sampled replay picture. An asterisk marks those changing an unsampled picture.",
@@ -291,6 +302,38 @@ const last = first + data.input_count - 1;
 const narrow = matchMedia("(max-width:740px)");
 const paired = data.inputs[0].pad.includes("/");
 let current = peak, selected = first, left = -1, right = -1;
+if (data.directions) {
+  el("directions").hidden = false;
+  const d = data.directions;
+  if (d.status !== "complete") {
+    write("direction-count", "Incomplete at row " + d.stopped_at + " (" + d.status.replace("_", " ") + ").");
+  } else {
+    write("direction-count", "Opposing rows in this replay · " + d.source_rows.length +
+      ". Minimum with these deletions · " + d.minimum_rows +
+      ". Rows with opposing inputs in every surviving version · " + d.required_rows.length + ".");
+    if (d.edits.length) {
+      write("direction-detail", "A second RNM changed " + d.edits.length + " rows together. " +
+        (d.all_raw_equal ? "Every raw picture matched." : "Only unsampled pictures differed.") +
+        (d.same_final_state ? " The ending state also matched." : " The ending state differed."));
+    }
+    const link = el("see-direction");
+    if (d.source_rows.length) {
+      let index = 0;
+      const edits = new Map(d.edits.map(e => [e.movie_frame, e]));
+      const update = () => {
+        const row = d.source_rows[index], e = edits.get(row);
+        link.textContent = "Inspect row " + row + (e ? " · " + e.before + " → " + e.after : "");
+      };
+      link.hidden = false;
+      update();
+      link.onclick = () => {
+        inspectRow(d.source_rows[index]);
+        index = (index + 1) % d.source_rows.length;
+        update();
+      };
+    }
+  }
+}
 const gaps = data.inputs.filter(r => r.source && r.source !== "display").map(r => r.frame);
 if (gaps.length) {
   el("next-gap").hidden = false;
@@ -331,6 +374,11 @@ function column(row) {
   video.className = data.observations[row.frame - first].length ? "present" : "missing";
   b.append(video);
   return b;
+}
+function inspectRow(frame) {
+  const sample = samples.findIndex(s => s.picture.movie_frame === frame);
+  if (sample < 0) browse(frame);
+  else choose(sample);
 }
 function browse(frame) {
   selected = Math.min(last, Math.max(first, Number.isInteger(frame) ? frame : selected));
@@ -400,11 +448,16 @@ function showPad(row) {
     return inputLabel(pad) + (hidden ? "*" : "");
   });
   write("alternatives", others.length ? "? marks differing buttons. Other choices · " + others.join(", ") :
-    unchecked ? "Alternatives were not enumerated." : "No alternative found for this row.");
+    unchecked ? "Other individual pad values were not enumerated." : "No alternative found for this row.");
   if (row.source) {
     const source = {display:"Read from display.", gap:"Gap in display.", conflict:"Conflicting readings."};
     const evidence = row.tried ? " Tried " + row.tried.map(inputLabel).join(", ") + "." : "";
     write("alternatives", source[row.source] + evidence);
+  }
+  if (row.previous_pad) {
+    const note = row.previous_pad === row.pad ? "Kept the earlier input. " :
+      "Revised the earlier input " + inputLabel(row.previous_pad) + " → " + inputLabel(row.pad) + ". ";
+    el("alternatives").prepend(note);
   }
   el("alternatives").scrollTop = 0;
   showEffects(row.flips || {});
@@ -472,7 +525,7 @@ if (data.edges && data.edges.events.length) {
     if (jump) {
       el("player").value = String(item.player - 1);
       left = right = -1;
-      browse(item.movie_frame);
+      inspectRow(item.movie_frame);
     }
   };
   el("edge-jump").onclick = el("event").onchange = () => showEvent(true);
@@ -509,6 +562,10 @@ document.addEventListener("keydown", e => {
   if (e.key === "ArrowLeft") choose(current - 1);
   if (e.key === "ArrowRight") choose(current + 1);
 });
-choose(peak);
+const revision = data.inputs.find(r => r.previous_pad && r.previous_pad !== r.pad);
+const focus = data.directions?.edits?.[0]?.movie_frame ?? data.directions?.source_rows[0] ??
+  forced[0] ?? revision?.frame;
+const primary = samples.findIndex(s => s.picture.movie_frame === focus);
+choose(primary >= 0 && summary.worst_tile_mae === 0 ? primary : peak);
 </script>
 </html>

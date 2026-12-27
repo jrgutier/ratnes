@@ -36,13 +36,18 @@ def record_prefix(command, options, path, capture):
             if start is None:
                 start = pipe.movie_total
             advance(pipe, start)
+            if options.resume:
+                if options.resume > start:
+                    raise ValueError("--resume exceeds the length of the prefix")
+                start -= options.resume
+                count = options.resume
         else:
             start = start or 0
             pipe.step_n(start)
         pipe._send("quit")
         if pipe._readline() != "ok bye" or pipe.proc.wait() != 0:
             raise PipeClientError("could not record the initial movie")
-    return start, split_candidate(path, count) if options.candidate else None
+    return start, split_candidate(path, count) if options.candidate or options.resume else None
 
 
 def split_candidate(path, count):

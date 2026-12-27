@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from test_sentar import RATNES, SENTAR, frames, sprite_rom
@@ -23,6 +24,9 @@ from tools.sentar.display import by_counter, bridge, counter, exclusion, profile
 from tools.sentar.evidence import contradiction, interior
 from tools.sentar.emulator import append_inputs
 from tools.sentar.events import events, introduces_opposition
+from tools.sentar.opposition import Removal, variants
+from tools.sentar.rescue import axes, axis_choices, drift
+from tools.sentar.search import extend
 from tools.sentar.scan import scan, summarize
 from tools.sentar.scan_review import page
 from tools.sentar.splits import chains, find_marks
@@ -68,6 +72,113 @@ def defaults():
 
 
 class SentarVideoSync(unittest.TestCase):
+    def test_reopen_one_axis_preserves_other_buttons_and_prioritizes_holds(self):
+        allowed = {0, 2, 66, 130, 194, 192, 34}
+        self.assertEqual(axis_choices(allowed, 66, 130, 192), [130, 2, 66, 194])
+        self.assertEqual(axis_choices(allowed, 34, 130, 192), [34])
+        self.assertEqual(axis_choices({0, 64 << 8, 128 << 8}, 0, 64 << 8, 192 << 8),
+                         [64 << 8, 0, 128 << 8])
+
+        class Machine:
+            def restore(self, state):
+                self.state = state
+
+            def save(self):
+                return self.state
+
+            def play(self, pad):
+                if not self.state:
+                    self.state = bytes([pad])
+                return self.state
+
+        class Match:
+            groups = [[i] for i in range(30)]
+
+            def compare(self, i, image):
+                return 0 if i < 29 or image == bytes([66]) else None
+
+        opts = defaults()
+        opts.pads, opts.previous_pad = sorted(allowed), 2
+        track = Track(Machine(), Match(), opts)
+        track.pads = [2] * 28 + [130]
+        track.checkpoints[0] = (b"", b"")
+        start, pads = axes(track, 29, 4)
+        self.assertEqual((start, len(pads), pads[0]), (0, 30, 66))
+        self.assertTrue(all((pad & 63) == 2 for pad in pads))
+
+    def test_only_existing_opposing_pairs_can_change_on_either_pad(self):
+        self.assertEqual(list(variants(0x8081)), [0x8081])
+        choices = set(variants(0xfff1))
+        self.assertEqual(len(choices), 256)
+        self.assertIn(0x0f01, choices)
+        self.assertEqual({value & 0x0f0f for value in choices}, {0x0f01})
+
+    def test_joint_direction_edits_keep_complete_histories_through_state_merges(self):
+        class Machine:
+            def branch(self, state, pad):
+                self.state = bytes([pad]) if not state else b"done"
+                if not state:
+                    return b"no feedback"
+                return b"match" if state == bytes([pad]) else b"unequal"
+
+            def save(self):
+                return self.state
+
+        opts = defaults()
+        opts.players = 1
+        matcher = SimpleNamespace(groups=[[0], [1]])
+        chain = extend(extend(b"", b"no feedback"), b"match")
+        original = SimpleNamespace(pads=[192, 192], alignment=[0, 1], chain=chain, state=b"done")
+        report, alt = Removal(Machine(), b"", original, matcher, opts).run(50)
+        self.assertEqual(report["histories"], "4")
+        self.assertEqual(report["minimum_rows"], 0)
+        self.assertEqual(report["source_rows"], [50, 51])
+        self.assertEqual(report["required_rows"], [])
+        self.assertEqual([r["movie_frame"] for r in report["edits"]], [50, 51])
+        self.assertEqual(alt.pads[0], alt.pads[1])
+        self.assertIn(alt.pads[0], (64, 128))
+        self.assertEqual(original.pads, [192, 192])
+        self.assertTrue(report["all_raw_equal"] and report["same_final_state"])
+        opts.max_states = 3
+        incomplete, alt = Removal(Machine(), b"", original, matcher, opts).run(50)
+        self.assertEqual(incomplete["status"], "state_limit")
+        self.assertIsNone(alt)
+        self.assertNotIn("minimum_rows", incomplete)
+
+    def test_removing_an_unsampled_opposing_pair_can_change_the_unseen_picture(self):
+        class Echo:
+            def branch(self, state, pad):
+                return bytes([pad])
+
+            def save(self):
+                return b"ok"
+
+        opts = defaults()
+        opts.players = 1
+        matcher = SimpleNamespace(groups=[[], [0]])
+        chain = extend(extend(b"", bytes([192])), bytes([48]))
+        source = SimpleNamespace(pads=[192, 48], alignment=[0, 1], chain=chain, state=b"ok")
+        result, alt = Removal(Echo(), b"ok", source, matcher, opts).run(0)
+        self.assertEqual(result["required_rows"], [1])
+        self.assertEqual(result["minimum_rows"], 1)
+        self.assertEqual(result["histories"], "4")
+        self.assertFalse(result["all_raw_equal"])
+        self.assertNotEqual(alt.chain, chain)
+
+    def test_long_hold_can_hide_separated_nudges_on_one_axis(self):
+        opts = defaults()
+        opts.pads = [2, 3, 131, 66]
+        opts.previous_pad = 2
+        track = Track(None, SimpleNamespace(groups=[[]] * 32), opts)
+        track.pads = [3] * 5 + [2] * 26
+        track.checkpoints[3] = None
+        edits = list(drift(track, 31))
+        self.assertIn((4, [131, 2, 66] + [2] * 25), edits)
+        for i, pads in edits:
+            self.assertGreaterEqual(i, 3)
+            self.assertEqual(len(pads), 32 - i)
+            self.assertTrue(set(pads) <= set(opts.pads))
+
     def test_luma_and_partial_tiles_match_direct_integer_calculation(self):
         rng = random.Random(671)
         rgb = rng.randbytes(3 * 2999)
@@ -654,6 +765,60 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual([r["pad"] for r in recovered["inputs"]],
                          ["........", ".......A", ".......A", "......B.", "......B.", "........"])
         self.assertIn("worst_luma_mae", (self.root / "luma.html").read_text())
+
+    def test_direction_audit_replays_the_companion_and_withholds_it_on_cutoff(self):
+        from hashlib import sha256
+
+        self.game.write_bytes(sprite_rom(delayed=True))
+        take = frames(self.game, [192] * 3)
+        args = ["--start", 7, "--pads", "RL", "--track", 0, "--audit-opposites"]
+        result = self.invoke("paired", take, *args, "--review", self.root / "paired.html")
+        audit = result["direction_audit"]
+        self.assertEqual(audit["source_rows"], [7, 8, 9])
+        self.assertEqual(audit["required_rows"], [7, 8])
+        self.assertEqual((audit["histories"], audit["minimum_rows"]), ("4", 2))
+        self.assertTrue(audit["all_raw_equal"])
+        self.assertFalse(audit["same_final_state"])
+        companion = self.root / "paired.reduced.rnm"
+        self.assertEqual(sha256(companion.read_bytes()).hexdigest(), audit["movie_sha256"])
+        checked = self.invoke("checked", take, "--start", 7, "--candidate", companion)
+        self.assertEqual(checked["replay_chain_sha256"], result["replay_chain_sha256"])
+        self.assertIn("direction-count", (self.root / "paired.html").read_text())
+        limited = self.invoke("capped", take, "--start", 7, "--candidate", self.root / "paired.rnm",
+                              "--audit-opposites", "--max-trials", 1, code=3)
+        self.assertEqual(limited["direction_audit"]["status"], "trial_limit")
+        self.assertNotIn("minimum_rows", limited["direction_audit"])
+        self.assertFalse((self.root / "capped.reduced.rnm").exists())
+
+    def test_resume_revises_only_the_requested_tail_and_checks_new_observations(self):
+        prior = frames(self.game, [1, 2, 2, 2])
+        self.invoke("seed", prior, "--start", 7, "--pads", "A,B", "--track", 0)
+        old = self.root / "seed.rnm"
+        original = old.read_bytes()
+        updated = frames(self.game, [1, 2, 1, 2, 1, 0])
+        result = self.invoke("extended", updated, "--skip", 2, "--prefix", old, "--resume", 2,
+                             "--track", 0, "--pads", ".,A,B", "--review", self.root / "extended.html")
+        self.assertEqual((result["start_frame"], result["summary"]["exact_pictures"]), (9, 4))
+        self.assertEqual(result["search"]["resumed"], 2)
+        self.assertEqual(result["search"]["revised"], 1)
+        self.assertEqual([r.get("previous_pad") for r in result["inputs"]],
+                         ["......B.", "......B.", None, None])
+        self.assertIn('"overlap": {"resumed": 2, "revised": 1}', (self.root / "extended.html").read_text())
+        self.assertEqual([r["pad"] for r in result["inputs"]],
+                         [".......A", "......B.", ".......A", "........"])
+        self.assertEqual(old.read_bytes(), original)
+        new = (self.root / "extended.rnm").read_bytes().splitlines()
+        self.assertEqual(new[:-4], original.splitlines()[:-2])
+        checked = self.invoke("extended_check", updated, "--candidate", self.root / "extended.rnm",
+                              "--start", 7)
+        self.assertEqual(checked["summary"]["exact_pictures"], 6)
+        for i, args in enumerate([["--resume", 99], ["--resume", 2, "--pads", "A"],
+                                  ["--resume", 1, "--start", 9], ["--resume", 7]]):
+            cmd = [sys.executable, "-B", str(SENTAR), str(self.game), str(self.raw), "--raw",
+                   "--prefix", str(old), "--ratnes", RATNES, "--track", "0", *map(str, args),
+                   "-o", str(self.root / f"wrong{i}.rnm")]
+            done = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
 
     def test_timed_review_includes_both_markers_and_their_predecessors(self):
         take = [bytes(RGB_SIZE)] * 2 + frames(self.game, [0, 1, 0, 2] * 12)

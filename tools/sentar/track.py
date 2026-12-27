@@ -21,6 +21,9 @@ class Track(Backtrack):
         self.width = limit - int(self.cache_prefix)
         self.checkpoints = OrderedDict()
         self.pads = []
+        self.seed = getattr(options, "seed", ())
+        if len(self.seed) > self.n:
+            raise ValueError("--resume exceeds the number of selected console steps")
         self.stats = dict(trials=0, corrections=0, proposals=0, reused_steps=0, peak_states=1, deepest=0)
 
     def choices(self, pad):
@@ -384,6 +387,9 @@ class Track(Backtrack):
         self.stats["corrections"] += 1
 
     def frontier(self):
+        if self.seed:
+            self.stats["resumed"] = min(len(self.seed), len(self.pads))
+            self.stats["revised"] = sum(a != b for a, b in zip(self.seed, self.pads))
         trace = Trace(0)
         for i, pad in enumerate(self.pads):
             trace = Trace(i + 1, [(trace, pad)])
@@ -395,25 +401,36 @@ class Track(Backtrack):
         width = min(self.options.rescue, (self.options.max_states - len(self.checkpoints) - 1) // 2)
         if width <= 0:
             return
-        from .rescue import reopen
+        from .rescue import axes, reopen
         self.stats["reopened"] = self.stats.get("reopened", 0) + 1
         result = reopen(self, end, width)
+        if not result and not self.failure:
+            result = axes(self, end, width)
         if result:
             self.stats["repaired_windows"] = self.stats.get("repaired_windows", 0) + 1
             yield result
+
+    def drift(self, end):
+        if self.options.rescue:
+            from .rescue import drift
+            yield from drift(self, end)
 
     def methods(self, i):
         """Prioritize local changes over increasingly expensive edits to older holds."""
         return (self.proposals(i), self.rolls(i), self.pulses(i), self.slides(i), self.releases(i),
                 self.echoes(i), self.filled(i), self.chords(i), self.pivots(i), self.taps(i),
-                self.alternatives(i), self.pairs(i), self.interruptions(i), self.pauses(i), self.rolls(i, True),
+                self.drift(i), self.alternatives(i), self.pairs(i), self.interruptions(i),
+                self.pauses(i), self.rolls(i, True),
                 self.proposals(i, True))
 
     def run(self):
         self.checkpoints[0] = self.machine.save(), b""
         for i in range(self.n):
-            pad = self.held()
+            pad = self.seed[i] if i < len(self.seed) else self.held()
             video = self.try_step(i, pad)
+            if video is None and i < len(self.seed) and pad != self.held() and not self.failure:
+                pad = self.held()
+                video = self.try_step(i, pad)
             if video is not None:
                 self.accept(pad, video)
             else:

@@ -326,6 +326,59 @@ for name in ["clean", "noisy"]:
 PY
 ```
 
+### Can five extra opposing rows be removed?
+
+The first clean reconstruction above contains 16 rows with Left+Right.
+Try deleting directions from **all** those pairs in the same search.
+The audit does not see the source FM2.
+
+```sh
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/full.mkv" --fps native \
+    --candidate "$TMPDIR/clean.rnm" --send-candidate --frames 2693 \
+    --audit-opposites --max-trials 220000 --progress 500 \
+    --review "$TMPDIR/checked.html" -o "$TMPDIR/checked.rnm"
+python3 -B - <<'PY'
+import json, os
+from pathlib import Path
+from tools.video.movie_util import inspect_movie
+d = Path(os.environ["TMPDIR"])
+audit = json.loads((d / "checked.json").read_bytes())["direction_audit"]
+assert audit["status"] == "complete"
+assert audit["all_raw_equal"] and audit["same_final_state"]
+def pairs(path):
+    return [i for i, (pad, _) in enumerate(inspect_movie(str(path)).pads[:2693]) if pad & 192 == 192]
+assert pairs(d / "checked.reduced.rnm") == pairs("runs/mario-3416.fm2") == audit["required_rows"]
+print(audit["histories"], "deletion histories,", audit["minimum_rows"], "opposing rows at minimum")
+PY
+```
+
+There were **32 surviving deletion histories**. The search tested 388
+alternate frame steps and kept up to 24 distinct states. The second
+movie removed the five extra opposing pairs. It produced identical
+raw pictures and the same final savestate as the first replay.
+The remaining 11 opposing row numbers agreed with the source. Only
+1,900 complete pad bytes agreed, up from 1,898. For example, both held
+Left+Right at row 195 but only the source held B there.
+
+The minimum is conditional. The search did not change a jump, move a
+press to another row or change the input immediately before a pair.
+It is possible for a conflict to survive this audit and disappear under
+a different input hypothesis.
+
+For a control, now give sentar the original FM2 and test all 6,056 rows
+at one sample per row. This includes the inputs after the first closing
+text. There are **33 opposing pairs on 28 rows**. After 30,646 alternate
+steps, reaching a peak of 1,620 distinct states, only the unmodified
+movie survived. No companion was written. This compares variants with
+the original **replay**. It says nothing about whether those differences
+can be seen in the compressed MP4.
+
+```sh
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/long.mp4" --crop auto --fps native \
+    --candidate "$movie" --audit-opposites --max-trials 120000 --progress 1000 \
+    --review "$TMPDIR/control.html" -o "$TMPDIR/control.rnm"
+```
+
 ## From power-on
 
 On the first 270 frames of [the repository's Mario movie](../../runs/mario-3416.fm2),

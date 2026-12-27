@@ -777,13 +777,30 @@ function addText(parent, tag, text) {
   parent.appendChild(child);
   return child;
 }
+if (data.through) {
+  const label = el("location");
+  const event = data.through.match;
+  label.hidden = false;
+  label.textContent = event ? "Stopped at the finish patch on movie row " + event.movie_frame +
+    ". Check both timing cues independently. " : "No finish patch confirmed on both clocks.";
+  if (event) {
+    for (const frame of [event.video_frame - 1, event.video_frame]) {
+      const index = samples.findIndex(s => s.picture.video_frame === frame);
+      if (index < 0) continue;
+      const name = frame === event.video_frame ? "Finish" : "Before";
+      addText(label, "button", name + " · " + frame).onclick = () => choose(index);
+    }
+  }
+}
 if (data.location) {
   const r = data.location;
   el("location").hidden = false;
   const status = r.marks.length ? "Located both events" :
     (r.status === "ambiguous" ? "Multiple possible intervals" : "No matching interval");
-  write("location", status + " · Start and finish patches appeared " + r.appearances.join(" and ") +
-    " times in the replay. The video confirmed " + r.confirmed.join(" and ") + " transitions.");
+  const info = status + " · Start and finish patches appeared " + r.appearances.join(" and ") +
+    " times in the replay. The video confirmed " + r.confirmed.join(" and ") + " transitions.";
+  const warning = r.marks.length && r.aligned === false ? " Transitions disagree with tracking." : "";
+  addText(el("location"), "span", " " + info + warning);
 }
 if (data.holdout) {
   const h = data.holdout;
@@ -815,7 +832,8 @@ function cueReading(title, edge, patches) {
   const row = edge.rows.length === 1 ? " ↔ RNM row " + edge.rows[0] :
     (edge.rows.length ? " · " + edge.rows.length + " matching rows" : " · no matching transition");
   add(box, "h3", title + " · Video " + edge.video_frame + row);
-  add(box, "p", "Area " + edge.box.join(", ") + " · Tested rows " + edge.window.join("–"));
+  const where = edge.window ? " · Tested rows " + edge.window.join("–") : "";
+  add(box, "p", "Area " + edge.box.join(", ") + where);
   const grid = add(box, "div", "");
   grid.className = "cue-grid";
   for (const label of ["", "Before", "After"]) add(grid, "span", label);
@@ -840,6 +858,15 @@ if (data.cue_audit && data.cue_patches) {
   cueReading("Start", c.start, data.cue_patches[0]);
   cueReading("Finish", c.end, data.cue_patches[1]);
   write("cue-note", c.scope + " Replay crops appear only for a single match.");
+} else if (data.cue_patches && data.timing && data.through?.timed) {
+  el("cue-audit").hidden = false;
+  write("cue-result", "Transitions used for automatic timing");
+  data.cue_patches.forEach((patch, i) => {
+    const mark = i ? data.timing.end : data.timing.start;
+    const edge = { box: patch.box, rows: [mark.movie_frame], video_frame: mark.video_frame };
+    cueReading(i ? "Finish" : "Start", edge, patch);
+  });
+  write("cue-note", "Both transitions matched the replay during this interval. Check other possible timings with verify.");
 }
 if (data.timing) {
   const t = data.timing;

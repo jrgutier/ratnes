@@ -584,6 +584,10 @@ class Track(Backtrack):
         del largest[10:]
 
     def run(self):
+        finish = None
+        if getattr(self.options, "through", None):
+            from .cue_transfer import Finish
+            finish = Finish(self.options)
         self.checkpoints[0] = self.machine.save(), b""
         while len(self.pads) < self.n:
             i = len(self.pads)
@@ -597,6 +601,12 @@ class Track(Backtrack):
                 return self.frontier() if i and self.options.keep_prefix else []
             if len(self.pads) <= i:
                 continue
+            if finish:
+                step = len(self.pads) - 1
+                event = finish.entered(self.matcher, self.last_video, self.matcher.groups[step])
+                if event:
+                    self.stats["finish"] = event
+                    break
             if self.options.progress and (i + 1) % self.options.progress == 0:
                 print(f"sentar tracked {i+1}/{self.n} steps, {self.stats['corrections']} corrections, "
                       f"{self.stats['trials']} trials", file=sys.stderr, flush=True)

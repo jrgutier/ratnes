@@ -86,6 +86,50 @@ def defaults():
 
 
 class SentarVideoSync(unittest.TestCase):
+    def test_preceding_picture_survives_transport_without_changing_the_first_observation(self):
+        from tools.sentar.capture import decode
+        pictures = [screen(i) for i in range(4)]
+        with tempfile.TemporaryDirectory() as folder:
+            opts = defaults()
+            opts.video = Path(folder, "example.rgb")
+            opts.video.write_bytes(b"".join(pictures))
+            opts.raw = True
+            opts.frames = 1
+            clip = Capture(io.BytesIO(), preceding=True)
+            with self.assertRaisesRegex(ValueError, "predecessor"):
+                decode(clip, opts)
+            opts.skip = 2
+            decode(clip, opts)
+        payload = clip.file.getvalue()
+        remote = Capture(io.BytesIO(), preceding=True)
+        with self.assertRaisesRegex(ValueError, "missing picture"):
+            remote.receive(io.BytesIO(payload[:RGB_SIZE-1]))
+        remote.receive(io.BytesIO(payload))
+        self.assertEqual(remote.previous, pictures[1])
+        self.assertEqual(len(remote.index), 1)
+        self.assertEqual(remote.picture(0), pictures[2])
+        self.assertEqual(remote.signature.digest(), clip.signature.digest())
+        offsets = [1, 1, -1, -1]
+        registered = Registered(remote, offsets)
+        expected = Registered(sequence(pictures), offsets).picture(1)
+        self.assertEqual(onset.prior(registered, 0, opts, {}), expected)
+
+    def test_timing_a_shifted_start_requires_the_replay_clock_to_agree(self):
+        pictures = [screen(i) for i in range(7)]
+        opts = defaults()
+        opts.track, opts.skip, opts.cue_window = 0, 0, 2
+        opts.cues, opts.cue_source = [[0, 0, 256, 240]] * 2, "source"
+        view = onset.area(opts, opts.cues[0])
+        opts.cue_hashes = [onset.signature(view, pictures[i]) for i in (2, 6)]
+        # The right picture appears one observation later than the clock predicts.
+        video = sequence([pictures[i] for i in (0, 1, 1, 2, 4, 5, 6)])
+        locator = cue_transfer.Locator(video, list(range(7)), opts, dict(offsets=None))
+        for i, rgb in enumerate(pictures):
+            locator.consider(i, rgb)
+        result = locator.aligned(dict(movie_frame=6, video_frame=6))
+        self.assertEqual(result["marks"], [3, 6])
+        self.assertFalse(result["aligned"])
+
     def test_shifted_cue_moves_the_target_box_without_moving_the_video(self):
         opts = defaults()
         opts.track, opts.skip, opts.cue_window = 0, 0, 2
@@ -724,11 +768,45 @@ class SentarVideoSync(unittest.TestCase):
         track.allowed.add(3)
         self.assertEqual(list(history.approaches(track, 100)),
                          [(17, [0x4003, 0x8003, 3], 0x4000, 0xc000), (17, [3, 0x8003, 3], 0x4000, 0xc000)])
+        self.assertEqual(list(history.approaches(track, 100, True)),
+                         [(17, [0x4003, 0x8003, 0x8003, 3], 0x4000, 0xc000),
+                          (17, [3, 0x8003, 0x8003, 3], 0x4000, 0xc000)])
         track.options.lookback = 82
         self.assertEqual(list(history.approaches(track, 100)), [])
         track.options.lookback = 120
         path[21] = 3
         self.assertEqual(list(history.approaches(track, 100)), [])
+
+    def test_sparse_turn_scores_later_motion_before_committing_the_first_repair(self):
+        class Machine:
+            state = (0, 0, False)
+
+            def restore(self, state):
+                self.state = state
+
+            def save(self):
+                return self.state
+
+            def play(self, pad):
+                i, tap, coast = self.state
+                if i < 80 and pad == 66:
+                    tap = i
+                if i == 79:
+                    coast = pad == 2
+                self.state = i + 1, tap, coast
+                return bytes([int(i == 169 and tap in (69, 77) and coast), int(i == 185 and tap == 69)])
+
+        opts = defaults()
+        opts.previous_pad, opts.pads = 130, [130, 2, 66]
+        opts.lookback, opts.rewind, opts.max_states = 120, 16, 20
+        opts.seed = [130] * 80 + [66] * 89
+        target = [bytes([int(i == 169), int(i == 185)]) for i in range(190)]
+        matcher = SimpleNamespace(groups=[[i] for i in range(190)],
+                                  compare=lambda i, x: 0 if x == target[i] else None)
+        track = Track(Machine(), matcher, opts)
+        self.assertTrue(track.run())
+        self.assertEqual(track.pads[69:81], [66] + [130] * 9 + [2, 66])
+        self.assertEqual(track.stats["history_repairs"], 1)
 
     def test_sparse_boundaries_budget_and_second_port(self):
         opts = defaults()
@@ -2487,6 +2565,50 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(failed["marks"], [])
         self.assertEqual(failed["location"]["status"], "no_match")
         self.assertNotIn("cue_audit", failed)
+
+    def test_track_through_a_replayed_patch_truncates_the_capture_and_verifies_independently(self):
+        pictures = frames(self.game, [0] * 10)
+        box = [0, 152, 256, 32]
+        opts = defaults()
+        opts.track = 0
+        view = onset.area(opts, box)
+        before = dict(box=box, after_rgb_sha256=onset.signature(view, pictures[2]))
+        after = dict(box=box, after_rgb_sha256=onset.signature(view, pictures[6]))
+        template = self.root / "template.json"
+        template.write_text(json.dumps(dict(cue_audit=dict(start=before, end=after))))
+        args = ["--skip", 2, "--start", 9, "--track", 0, "--pads", ".", "--through", template,
+                "--ignore", "0,152,256,32", "--audit-clock", 2]
+        review = self.root / "cut.html"
+        result = self.invoke("cut", pictures, *args, "--review", review)
+        self.assertEqual(result["status"], "replayed")
+        self.assertEqual(result["through"]["match"]["video_frame"], 6)
+        self.assertEqual(result["through"]["match"]["movie_frame"], 13)
+        self.assertTrue(result["location"]["aligned"])
+        self.assertEqual(result["location"]["marks"], [2, 6])
+        self.assertEqual(result["timing"]["movie_frames"], 4)
+        self.assertTrue(result["through"]["timed"])
+        self.assertNotIn("cue_patches", result)
+        self.assertIn('"cue_patches":', review.read_text())
+        self.assertEqual((result["picture_count"], result["available_pictures"]), (5, 8))
+        self.assertNotEqual(result["capture_sha256"], result["available_sha256"])
+        self.assertEqual(result["clock_audit"]["pictures"], 5)
+        cmd = [sys.executable, "-B", str(SENTAR), "verify", str(self.game), str(self.raw),
+               str(self.root / "cut.rnm"), "--ratnes", RATNES, "--cues-from", str(template)]
+        replay = subprocess.run(cmd, timeout=90, capture_output=True, text=True)
+        self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
+        self.assertIn("Selected video pictures 2 and 6", replay.stdout)
+        # Tracking can still stop when the start's left neighbor was lost.
+        changed = pictures.copy()
+        changed[1] = changed[2]
+        no_start = self.invoke("nostart", changed, *args)
+        self.assertIsNotNone(no_start["through"]["match"])
+        self.assertFalse(no_start["location"]["aligned"])
+        self.assertNotIn("timing", no_start)
+        # A matching patch in the replay alone cannot end the search.
+        pictures[6] = pictures[5]
+        no_cut = self.invoke("nocut", pictures, *args, code=1)
+        self.assertIsNone(no_cut["through"]["match"])
+        self.assertEqual(no_cut["picture_count"], 8)
 
     def test_verify_can_save_and_independently_recheck_a_fitted_clock(self):
         # The moving clock sprite is hidden throughout tracking. One

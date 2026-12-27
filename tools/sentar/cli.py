@@ -117,14 +117,11 @@ def arguments():
     parser = argparse.ArgumentParser(prog="sentar", description=(
         "Infer controller inputs from video using ratnes. A replay cannot establish cheating."),
         epilog="Other commands: sync (opening), splits (transfer marks), time (marked events), "
-               "scan (known TAS), compare (two recordings), verify (fresh replay), inputs (two RNMs).",
+               "scan (known TAS), compare (two recordings), tally (counter changes), verify (fresh replay), "
+               "inputs (two RNMs).",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     recording_options(parser)
-    parser.add_argument("-o", "--output", required=True, type=Path, help="new .rnm file")
-    parser.add_argument("--report", type=Path, help="new JSON report (default beside movie)")
-    parser.add_argument("--time", type=int, nargs=2, metavar=("FIRST", "LAST"),
-                        help="measure two events at absolute video picture numbers and include them in --review")
-    parser.add_argument("--send-candidate", action="store_true", help="transfer the local --candidate to the builder")
+    result_options(parser)
     search = parser.add_argument_group("input search")
     search.add_argument("--preset", choices=preset.CARTS,
                         help="tracking defaults for a 60 Hz Mario stream or a two-game cartridge capture")
@@ -132,6 +129,25 @@ def arguments():
                         help="resume a track with its settings, repeat in order to revisit an older segment")
     movie = opening_options(search)
     movie.add_argument("--candidate", help="check a supplied movie from --start instead of running the beam")
+    search_options(search)
+    audit_options(search)
+    bounded_options(search)
+    return parser
+
+
+def result_options(parser):
+    parser.add_argument("-o", "--output", required=True, type=Path, help="new .rnm file")
+    parser.add_argument("--report", type=Path, help="new JSON report (default beside movie)")
+    parser.add_argument("--time", type=int, nargs=2, metavar=("FIRST", "LAST"),
+                        help="measure two events at absolute video picture numbers and include them in --review")
+    parser.add_argument("--through", type=Path, metavar="CHECK",
+                        help="stop --track at a finish patch, time both cues when uniquely aligned on replay")
+    parser.add_argument("--cue-shift", type=int, metavar="N",
+                        help="allow a replay offset up to N pixels in each direction with --through (0..4)")
+    parser.add_argument("--send-candidate", action="store_true", help="transfer the local --candidate to the builder")
+
+
+def search_options(search):
     search.add_argument("--fit-menu", type=int, metavar="N",
                         help="vary the last Start press and wait by up to N rows using --candidate or --track")
     search.add_argument("--menu-cues", action="store_true",
@@ -166,9 +182,6 @@ def arguments():
                         help="compare color, nearby edges or brightness (luma)")
     search.add_argument("--lookahead", type=int, default=2, help="future held-input frames for ranking")
     search.add_argument("--jitter", type=int, default=0, help="allow up to N frames of accumulated drift")
-    audit_options(search)
-    bounded_options(search)
-    return parser
 
 
 def audit_options(search):
@@ -342,10 +355,21 @@ def check_clock(parser, opts):
         parser.error("--audit-clock needs 1..16 with --track, --backtrack or --exhaustive")
 
 
-def check_mode(parser, opts):
+def check_timing(parser, opts):
     check_clock(parser, opts)
+    if opts.through:
+        if opts.track is None or opts.candidate:
+            parser.error("--through needs --track without --candidate")
+        if not 0 <= (opts.cue_shift or 0) <= 4:
+            parser.error("--cue-shift must be 0..4 pixels")
+    elif opts.cue_shift is not None:
+        parser.error("--cue-shift needs --through")
     if opts.preroll < 0 or (opts.preroll and not (opts.mapping and opts.candidate)):
         parser.error("--preroll needs a positive count with --map and --candidate")
+
+
+def check_mode(parser, opts):
+    check_timing(parser, opts)
     if opts.trim_holds < 0 or (opts.trim_holds and opts.track is None and not opts.candidate):
         parser.error("--trim-holds needs a positive duration with --track or --candidate")
     if opts.trim_holds and opts.refine:
@@ -453,6 +477,7 @@ def publish_directions(output, text, audit):
 
 
 def publish(options, report, text, gallery):
+    patches = report.pop("cue_patches", None)
     if text is not None:
         with options.output.open("x", encoding="utf-8", newline="\n") as file:
             file.write(text)
@@ -468,6 +493,8 @@ def publish(options, report, text, gallery):
         print(f"No match under the specified constraints at movie frame {at}. See {options.report}")
         return 1
     if gallery:
+        if patches:
+            report["cue_patches"] = patches
         with options.review.open("x", encoding="utf-8") as file:
             file.write(page(report, gallery))
         print(f"Visual review in {options.review}")
@@ -480,6 +507,18 @@ def publish(options, report, text, gallery):
         print(f"Verified prefix only. Tracking stopped at movie frame {report['search']['movie_frame']} "
               f"({report['search']['reason']}). No cheating verdict.")
         return 3
+    if "through" in report:
+        event = report["through"].get("match")
+        if not event:
+            print("Selected pictures replayed, but the requested finish was not observed.")
+            return 1
+        print(f"Finish patch appeared at video {event['video_frame']} and movie row {event['movie_frame']}. "
+              "Check the interval independently with verify --cues-from.")
+        if "location" in report:
+            from .cue_transfer import describe
+            print(describe(report["location"]))
+            if report["location"]["marks"] and not report["location"]["aligned"]:
+                print("The transferred events disagree with the tracking clock. No automatic time selected.")
     return report_scope(report)
 
 
@@ -628,6 +667,15 @@ def prepare_recording(argv):
         from . import continuation
         options = continuation.parse(parser, argv, options)
     validate(parser, options)
+    if options.through:
+        from .cue_transfer import area, template
+        boxes, hashes, source = template(options.through)
+        for box in boxes:
+            area(options, box)
+        options.cues, options.cue_hashes, options.cue_source = boxes, hashes, source
+        options.cue_window = 8
+        options.through = dict(box=boxes[1], after_rgb_sha256=hashes[1], source_sha256=source,
+                               shift_limit=options.cue_shift or 0)
     check_display = options.check_display
     del options.check_display
     if options.display or check_display:
@@ -670,7 +718,7 @@ def extract_main(argv):
     with opening(options), tempfile.TemporaryFile() as scratch:
         sync = align_start(options)
         attachments = stage_inputs(options, scratch)
-        capture = Capture(scratch)
+        capture = Capture(scratch, preceding=bool(options.through and options.skip))
         decode(capture, options)
         if options.time and not options.skip <= options.time[0] < options.time[1] < options.skip + len(capture.index):
             raise ValueError("--time marks must lie in the selected video range after synchronization")
@@ -684,9 +732,14 @@ def extract_main(argv):
     report = result[0]
     if counter_start:
         report["counter_start"] = counter_start
-    if options.time and result[1] is not None and options.time[1] < options.skip + report["picture_count"]:
+    marks = options.time
+    if not marks and report.get("location", {}).get("aligned"):
+        marks = report["location"]["marks"]
+    if marks and result[1] is not None and marks[1] < options.skip + report["picture_count"]:
         from .timing import measure, source_times
-        report["timing"] = measure(report, *options.time)
+        report["timing"] = measure(report, *marks)
+        if not options.time:
+            report["through"]["timed"] = True
         if not options.raw:
             source_times(report["timing"], options.video)
     if sync:
@@ -709,6 +762,9 @@ def main(argv=None):
         if argv and argv[0] == "inputs":
             from .inputs import inputs_main
             return inputs_main(argv[1:])
+        if argv and argv[0] == "tally":
+            from .tally import tally_main
+            return tally_main(argv[1:])
         if argv and argv[0] == "verify":
             from .verify import verify_main
             return verify_main(argv[1:])

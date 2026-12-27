@@ -72,6 +72,7 @@ def remote(capture, options, attachments):
     for key in ("output", "report", "video"):
         del args[key]
     args["attachments"] = attachments
+    args["previous_sha256"] = hashlib.sha256(capture.previous).hexdigest() if capture.preceding else None
     for name in attachments:
         args[name] = name + Path(args[name]).suffix.lower()
     args["review"] = bool(options.review)
@@ -81,8 +82,9 @@ def remote(capture, options, attachments):
     capture.file.seek(0)
     reply = subprocess.run(command, cwd=ROOT, stdin=capture.file, stdout=subprocess.PIPE, check=True)
     report, text, gallery = json.loads(reply.stdout)
-    count = report.get("requested_pictures", report["picture_count"])
-    if count != len(capture.index) or report["capture_sha256"] != capture.signature.hexdigest():
+    count = report.get("requested_pictures", report.get("available_pictures", report["picture_count"]))
+    received = report.get("available_sha256", report["capture_sha256"])
+    if count != len(capture.index) or received != capture.signature.hexdigest():
         raise ValueError("builder received different pictures or timestamps")
     for name, info in attachments.items():
         key = "rom_archive" if name == "rom" and "rom_archive_sha256" in report else name
@@ -95,8 +97,10 @@ def main():
     options = Namespace(**json.loads(sys.argv[1]))
     with tempfile.TemporaryDirectory(dir="/tmp") as folder, tempfile.TemporaryFile() as scratch:
         receive_inputs(options, sys.stdin.buffer, folder)
-        capture = Capture(scratch)
+        capture = Capture(scratch, preceding=bool(options.previous_sha256))
         capture.receive(sys.stdin.buffer)
+        if capture.preceding and hashlib.sha256(capture.previous).hexdigest() != options.previous_sha256:
+            raise ValueError("picture before the timing interval changed during transfer")
         result = solve(capture, options)
         json.dump(result, sys.stdout, allow_nan=False)
 

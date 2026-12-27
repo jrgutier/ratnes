@@ -15,6 +15,7 @@ or audio. They are **not the runners' original input files**.
 | [Can we transfer the start and finish cues?](#transfer-the-start-and-finish) | Both starts agreed with the independent boot search. The video intervals were within 18 ms of the posted times |
 | [What about a CRT camera?](#two-views-of-a-crt-run) | Three A presses agreed to one frame with the direct view under a restricted input model |
 | [What about edited footage?](#a-disputed-speedrun) | One reference matched much longer spans than another. The opposing-direction claim stayed inconclusive |
+| [Can the counters disagree with the action?](#count-the-coins) | The disputed clip had one more joint update than disappearing coins. Five controls stayed within the bound |
 | [Can it spot a slow replay?](#a-slow-motion-repeat) | The estimated rate was 0.5× across 245 pictures. A different passage gave no match |
 
 The results depend on the exact encodes, viewport, initial states and search
@@ -251,6 +252,17 @@ from the search itself. These results measure what the procedure can
 reconstruct on this particular encode. Test other videos independently.
 The preset excludes opposing directions. It cannot settle whether the
 player ever pressed them.
+
+**Replaying the example and repeating the search are different tests.**
+After adding more ways to repair long holds, we repeated the preset
+without `--check-display`, then used `inputs` on the result. The search
+used the same mask. Every video picture kept the same movie row.
+The new solution held A for 219 extra rows, 3,951–4,169 inclusive.
+Only pictures 4,022, 4,029 and 4,227 changed in the comparison report.
+The rate of agreement with the display became 9,776 of 18,854 (51.9%).
+The 195 shared presses, 146 shared releases and measured interval were
+unchanged. Use the included movies and `verify` to reproduce the exact
+measurements of the earlier solution.
 
 ### Could Start have been 21 frames later?
 
@@ -755,6 +767,82 @@ done
 scan_recording control "$src/gWerwfLe-MU.webm" "$src/klmz.fm2" \
     --skip 1400 --frames 18600 --crop 686,0,1234,1080 --overscan 8 --ignore 0,0,256,64
 ```
+
+### Count the coins
+
+[Tiempo reported](https://www.tiempo.com.mx/noticia/badabun_acusan_video_falso_mario_bros_speed_run_youtube_2020/)
+that the coin counter advanced by 12 during a jump that collected 11.
+We checked the [room at 14 seconds](https://www.youtube.com/watch?v=OWn0XgBJuLI&t=14s)
+without a ROM or a reference movie. The question here is whether the
+visible coins could account for **all** the observed changes. Assume a
+fixed view, no respawns, no other source of joint score and coin updates
+and at most one such update per coin.
+
+```sh
+room() {
+    name=$1
+    layout=$2
+    clip=$3
+    shift 3
+    python3 tools/sentar tally "$src/$clip" "$@" \
+        --layout "tools/sentar/examples/$layout-tally.json" \
+        -o "$out/room-$name.json" --review "$out/room-$name.html"
+}
+room disputed badabun badabun.mp4 --skip 430 --frames 100 \
+    --crop 748,22,1138,1028 --overscan 8
+room kryisu smb '4 57.mp4' --skip 1131 --frames 213 --scale-filter neighbor
+room niftski smb gWerwfLe-MU.webm --skip 1984 --frames 211 \
+    --crop 686,0,1234,1080 --overscan 8 --scale-filter neighbor
+room lekukie smb c8mZMi1FyU0.webm --skip 1809 --frames 220 \
+    --crop 186,20,1024,896 --overscan 8 --scale-filter neighbor
+```
+
+In pictures 430–529 all 19 sites started bright. **Eight remained**.
+[The tally](README.md#check-a-stationary-room) found **12** adjacent pairs
+in which both counters changed at all three settings. The later pictures
+were 463, 468, 469, 472, 473, 474, 475, 478, 481, 484, 485 and 488,
+between 15.449 and 16.283 seconds. The level digits stayed fixed. As a
+separate check, read the crops for pictures 436 and 523 in the HTML.
+The coin count goes from 01 to 13 and the score from 000400 to 002800.
+These readings agree with the earlier report. The algorithm only counts
+simultaneous changes.
+
+![Eleven missing coins and twelve joint updates in one clip, versus zero to three fewer updates than coins in five controls.](examples/counter-check.svg)
+
+We also passed pictures 666–843 inclusive of the two FM2 replays above
+through the standard layout. On the raw 256×240 RGB24 frames from ratnes,
+klmz had 10 joint updates for 11 removals and HappyLee had 10 for 13.
+Several coins can contribute to the same update even at full frame rate.
+Use `tally room.rgb --raw --layout tools/sentar/examples/smb-tally.json`
+with `-o` for a raw clip containing just those pictures.
+
+What breaks this check? Start from the disputed MP4 and change only
+its sampling, noise or size.
+
+```sh
+for variant in noise half small
+do
+    case "$variant" in
+        noise) filter="scale=640:576:flags=area,noise=alls=12:allf=t+u:all_seed=7" ;;
+        half) filter="select='not(mod(n,2))',scale=640:576:flags=area" ;;
+        small) filter="scale=320:288:flags=area" ;;
+    esac
+    ffmpeg -nostdin -v error -i "$src/badabun.mp4" -an \
+        -vf "trim=start_frame=430:end_frame=530,setpts=PTS-STARTPTS,crop=1138:1028:748:22,$filter" \
+        -fps_mode passthrough -pix_fmt yuv420p -c:v libx264 -crf 27 -threads 3 "$out/$variant.mp4"
+    python3 tools/sentar tally "$out/$variant.mp4" --overscan 8 \
+        --layout tools/sentar/examples/badabun-tally.json \
+        -o "$out/$variant.json" --review "$out/$variant.html" || test $? = 1
+done
+```
+
+All three versions still showed 11 disappearances. The noisy 640×576
+copy preserved all 12 updates. Keeping every other picture hid one.
+At 320×288, two settings found 12 and the strictest found eight. That
+last result is `threshold_sensitive` (exit 1). Even perfect agreement
+between the three settings cannot rule out blending, a bad layout or
+another source of points. The excess is a specific reason to review a
+short passage. It cannot explain how the recording was made.
 
 ### Which inputs made a visible difference?
 

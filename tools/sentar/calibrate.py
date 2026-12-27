@@ -112,6 +112,13 @@ class Registered:
                 start = i
         self.chunks = [(3 * (WIDTH * y + a), 3 * (WIDTH * y + b)) for y in ys for a, b in runs]
 
-    def picture(self, i):
-        source = self.capture.picture(i)
+    def remap(self, source):
         return b"".join(source[a:b] for a, b in self.chunks)
+
+    def picture(self, i):
+        return self.remap(self.capture.picture(i))
+
+    @property
+    def previous(self):
+        rgb = getattr(self.capture, "previous", None)
+        return self.remap(rgb) if rgb is not None else None

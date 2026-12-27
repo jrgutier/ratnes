@@ -49,6 +49,8 @@ def highlights(report, options, solution, groups):
     selected = [n - options.skip for n in (options.time or ())]
     if selected and selected[-1] >= total:
         selected = []
+    if report.get("through", {}).get("match"):
+        selected.extend([0, report["through"]["match"]["video_frame"] - options.skip])
     selected.extend(i - options.skip for i in report.get("menu_audit", {}).get("review_pictures", ()))
     selected.extend(event["video_frame"] - options.skip for event in report["search"].get("clock_edits", ())[:12])
     selected.extend(event["video_frame"] - options.skip for event in report["search"].get("costliest", ())
@@ -146,7 +148,7 @@ def page(report, gallery):
     samples, rejected = illustrations(report, gallery)
     fields = ("summary", "picture_count", "mode", "region", "history_scope", "movie_sha256")
     model = {key: report[key] for key in fields}
-    optional = ("timing", "cue_audit", "cue_patches", "location", "holdout", "holdout_examples",
+    optional = ("timing", "cue_audit", "cue_patches", "location", "through", "holdout", "holdout_examples",
                 "counter_start", "mapping", "menu_fit", "holds")
     model.update({key: report[key] for key in optional if key in report})
     if "clock_audit" in report:

@@ -34,6 +34,9 @@ def prior(capture, index, opts, data):
         return capture.picture(index - 1)
     if not opts.skip:
         raise ValueError("a cue needs a picture preceding the mark")
+    neighbor = getattr(capture, "previous", None)
+    if neighbor is not None:
+        return neighbor
     options = copy(opts)
     options.frames = 1
     options.skip -= 1

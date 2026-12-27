@@ -749,6 +749,12 @@ class SentarVideo(unittest.TestCase):
             decode(capture, options)
             self.assertEqual(capture.timeline("ntsc"), [[0], [], [1]])
             self.assertEqual([capture.picture(i) for i in range(2)], data[1:3])
+            left = Capture(io.BytesIO(), preceding=True)
+            decode(left, options)
+            self.assertEqual(left.previous, data[0])
+            self.assertEqual(left.signature.digest(), capture.signature.digest())
+            self.assertEqual(left.origin, capture.origin)
+            self.assertEqual(left.timeline("ntsc"), capture.timeline("ntsc"))
             options.crop = "auto"
             capture = Capture(io.BytesIO())
             decode(capture, options)

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<title>Counter check · sentar</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:28px 20px 48px;max-width:960px;background:#f6f5ef;color:#1b2d32;
+font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}h1,h2{line-height:1.2;letter-spacing:-.025em}
+h1{margin:.3em 0 .6em;font-size:clamp(25px,4vw,36px)}h2{font-size:22px;margin:1.25em 0 .4em}
+small{letter-spacing:.12em;font-weight:bold;color:#006d60;text-transform:uppercase}
+p{max-width:88ch;margin:.65em 0}code{overflow-wrap:anywhere}label{cursor:pointer}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px}
+figure{margin:8px 0 0}figcaption{font-weight:650;margin-bottom:.4em}
+.screen{position:relative}.screen img{width:100%;display:block}img{image-rendering:pixelated}
+svg{position:absolute;inset:0;width:100%;height:100%;stroke-width:.9;fill:none}
+#boxes:not(:checked)~main svg{display:none}.occupied{stroke:#66ffcd}.empty{stroke:#ff945c}
+.unknown{stroke:#ff63d5}.counter{stroke:#ffdd70}.guard{stroke:#95caff;stroke-dasharray:2 1}
+.legend{font-size:14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:.8em 0}
+.legend span{white-space:nowrap;background:#16262b;border-radius:3px;padding:4px 9px}
+.scroll{overflow:auto;background:white}table{border-collapse:collapse;width:100%;font-size:14px}
+td,th{padding:9px 10px;white-space:nowrap;border-bottom:1px solid #d3dcd7;text-align:left}
+thead{color:#385455;background:#e6ebe6}td.digits{background:#192328}
+.digits img{margin-right:12px;vertical-align:middle}footer{font-size:13px;margin-top:22px;color:#435455}
+</style></head><body>
+<small>sentar / Counter check</small>
+<h1>@result@</h1>
+<p>@scope@ A discrepancy calls for inspection. It cannot establish how a recording was made.</p>
+<input type="checkbox" id="boxes" checked> <label for="boxes">Show measured areas</label>
+<main>@first@@last@</main>
+<div class="legend"><span style="color:#66ffcd">Occupied</span><span style="color:#ff945c">Empty</span>
+<span style="color:#ff63d5">Unclear</span><span style="color:#ffdd70">Counters</span>
+<span style="color:#95caff">Fixed area</span></div>
+<p>Each label uses @window@ pictures at that end. The images show one sample each. Toggle the outlines
+to check for objects that move, flash, or hide behind another object.</p>
+<h2>Joint changes · @count@ candidates</h2>
+<p>Compare each picture with its immediate predecessor. The counts show pixels that changed by
+at least 96 brightness units in each counter. The last column says how many of the three threshold settings
+detected the change. The JSON contains all candidates.</p>
+<div class="scroll"><table><thead><tr><th>Picture</th><th>Before</th><th>After</th>
+<th>Pixels</th><th>Settings</th></tr></thead><tbody>@rows@</tbody></table></div>
+<footer>Source video SHA-256 · <code>@source@</code></footer></body></html>

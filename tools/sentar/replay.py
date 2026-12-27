@@ -29,7 +29,7 @@ def progress(options, stage, done, total):
         print(f"sentar {stage} {done}/{total} rows", file=sys.stderr, flush=True)
 
 
-def replay(command, options, movie, capture, matcher, winner, start, gallery, clock=None):
+def replay(command, options, movie, capture, matcher, winner, start, gallery, clock=None, cues=None):
     pictures = []
     chain = b""
     position = -1
@@ -37,7 +37,11 @@ def replay(command, options, movie, capture, matcher, winner, start, gallery, cl
     with Machine(command, options.rom, movie, movie.parent) as pipe:
         if pipe.movie_total != start + len(winner.pads):
             raise ValueError("recovered movie has the wrong length")
-        advance(pipe, start)
+        if cues and start:
+            advance(pipe, start - 1)
+            cues.consider(start - 1, matcher.renderer.rgb(pipe.step_movie()[0]))
+        else:
+            advance(pipe, start)
         for step, target in enumerate(winner.alignment):
             while position < target:
                 frame = pipe.step_movie()
@@ -48,6 +52,8 @@ def replay(command, options, movie, capture, matcher, winner, start, gallery, cl
                 position += 1
                 if clock:
                     clock.consider(position + start, video)
+                if cues:
+                    cues.consider(position + start, matcher.renderer.rgb(video))
                 progress(options, "replayed", position + 1, len(winner.pads))
             for index in matcher.groups[step]:
                 score, metrics = matcher.inspect(index, video)
@@ -106,17 +112,35 @@ def constraints(winner, start):
                 forced_opposing_rows=required)
 
 
-def finish(report, command, options, movie, capture, matcher, winner, gallery):
+def recheck(report, command, options, movie, capture, matcher, winner, gallery):
     start = report["start_frame"]
+    if "available_pictures" in report:
+        report["available_sha256"] = report["capture_sha256"]
+        report["capture_sha256"] = capture.prefix_digest(report["picture_count"])
     append_inputs(movie, report["start_offset"]["idle"], winner.pads)
-    clock = None
+    clock = cues = None
+    stop = report.get("through", {}).get("match")
+    if stop or options.audit_clock:
+        rows = [start + position for group, position in zip(matcher.groups, winner.alignment) for _ in group]
+    if stop:
+        from .cue_transfer import Locator
+        cues = Locator(capture, rows, options, dict(offsets=getattr(options, "registration", None)))
     if options.audit_clock:
         from .clock_audit import Audit
-        rows = [start + position for group, position in zip(matcher.groups, winner.alignment) for _ in group]
         clock = Audit(matcher, rows, options.audit_clock)
-    pictures = replay(command, options, movie, capture, matcher, winner, start, gallery, clock)
+    pictures = replay(command, options, movie, capture, matcher, winner, start, gallery, clock, cues)
     if clock:
         report["clock_audit"] = clock.report(options.skip)
+    if cues:
+        report["location"] = cues.aligned(stop)
+        if gallery and report["location"]["aligned"] and report["location"]["confirmed"] == [1, 1]:
+            report["cue_patches"] = cues.preview()
+    return pictures
+
+
+def finish(report, command, options, movie, capture, matcher, winner, gallery):
+    pictures = recheck(report, command, options, movie, capture, matcher, winner, gallery)
+    start = report["start_frame"]
     inputs = [input_row(start + i, pad, winner.possible[i], options.players)
               for i, pad in enumerate(winner.pads)]
     for row, previous in zip(inputs, getattr(options, "seed", ())):
@@ -259,6 +283,11 @@ def infer(pipe, matcher, options, report, choices):
         search.schedule = choices
     frontier = search.run()
     report["search"] = search.stats
+    if getattr(options, "through", None):
+        event = search.stats.pop("finish", None)
+        if event:
+            event["movie_frame"] = report["start_frame"] + len(search.pads) - 1
+        report["through"] = dict(options.through, match=event)
     if search.failure:
         if options.track is not None:
             rejection(search, report["start_frame"], options)
@@ -270,12 +299,13 @@ def infer(pipe, matcher, options, report, choices):
     winner = Solution.extract(frontier, search.exhaustive)
     if options.backtrack is not None or options.track is not None:
         winner.scope = "first_match"
-    if search.failure:
+    if search.failure or report.get("through", {}).get("match"):
         matcher.groups = matcher.groups[:len(winner.pads)]
         checked = sum(len(group) for group in matcher.groups)
         if not checked:
             return None
-        report["requested_pictures"] = report["picture_count"]
+        key = "requested_pictures" if search.failure else "available_pictures"
+        report[key] = report["picture_count"]
         report["picture_count"] = checked
     if "clock_edits" in search.stats:
         # A cut-off during the forecast may leave a pending edit past

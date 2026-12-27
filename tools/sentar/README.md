@@ -19,6 +19,7 @@ power-on state, palette, camera or a search that discarded the right branch.
 | An untrimmed 60 Hz [Mario stream](#mario-recording-presets) | `python3 tools/sentar game.nes stream.webm --preset smb --frames 600 -o run.rnm` | Locate gameplay, fit the opening and infer a checked segment |
 | A recording and matching ROM | `python3 tools/sentar game.nes capture.mp4 --frames 120 -o guess.rnm` | A beam-search hypothesis checked by fresh replay |
 | A clean, long emulator capture | Add `--track 0 --keep-prefix --fps native` | A movie matching the measured pixels up to the first unresolved mismatch |
+| Extra footage after the finish | Add [`--through`](#stop-at-a-finish-cue) with a replay cue reference | Stop at the finish and time the run when both cues agree with the replay |
 | A recording with missing or extra frames | Add [`--track 20 --jitter 2`](#repair-the-capture-clock) after calibrating the error limit | A checked RNM and the clock adjustments, with every picture retained |
 | A successful or partial tracking pass | [`--extend run.json`](#resume-a-partial-search) | Reopen the tail and continue with the previous geometry and controls |
 | A previously aligned recording | Add [`--map prior.json`](#repeat-a-comparison-on-the-same-clock) | A new search or candidate check on the same picture schedule |
@@ -39,6 +40,7 @@ power-on state, palette, camera or a search that discarded the right branch.
 | Long stretches where a button seems stuck down | [`--trim-holds 96 --rest-pads .,RB`](#test-long-button-holds) | A second input history that produces exactly the same raw pictures |
 | Left+Right or Up+Down in a replay | Add [`--audit-opposites`](#test-opposing-directions-together) | Which opposing pairs can be removed together, with a second RNM if successful |
 | A possible source TAS | `python3 tools/sentar scan game.nes clip.mp4 --tas reference.fm2 -o scan.json --review scan.html` | Intervals to review against a supplied movie |
+| A fixed room with disappearing objects and two counters | [Count visible updates](#check-a-stationary-room) with `tally` | A check for more joint changes than disappearances, with crops of each transition |
 | Two recordings, including a TV and a direct feed | `python3 tools/sentar compare direct.mp4 camera.mp4 -o clocks.json` | A picture-by-picture correspondence without a ROM |
 | Footage that may be slowed down or sped up | Add [`--speed auto`](#recognize-a-speed-change) to `compare` or `scan` | A playback rate estimate and the number of distinct anchors supporting it |
 
@@ -1098,6 +1100,51 @@ picture]` in `location.examples`. Missing the picture before a cut or
 recording several attempts can prevent a unique match. Inspect both
 transitions in the HTML before using the time.
 
+### Stop at a finish cue
+
+If the stream continues after the run, use the same reference to
+bound a tracking pass. For example, start with the untrimmed
+[two-game cartridge recording](recordings.md#from-the-stream-to-the-axe).
+
+```sh
+ref=tools/sentar/examples/kryisu-hidden.json
+python3 tools/sentar "$combo" "$video" --preset smb-combo-stream \
+    --through "$ref" --cue-shift 1 -o through.rnm --review through.html
+python3 tools/sentar verify "$combo" "$video" through.rnm \
+    --cues-from "$ref" --cue-shift 1 -o events.json --review events.html
+```
+
+The first command needs neither timestamp. It decodes the selected
+video in advance as usual, so consider `--frames` to limit the data
+transferred or stored for long broadcasts. The search stops on the
+first tracked row where the **rendered** finish patch matches the
+reference exactly, a video picture fits that patch and the preceding
+video picture fails it at the same registration. This check includes
+any pixels hidden from normal tracking. A patch repeated earlier in
+the game can stop a movie early. Choose a distinctive one.
+
+The fresh power-on replay then looks for **both** transitions in the
+tracked interval. It compares adjacent pictures, using the preceding
+video picture even when the start is the first tracked picture. Each
+transition has to distinguish the two sides at the same registration.
+It tests pictures mapped within eight rows of a replay transition.
+One ordered pair must survive. Both placements must agree with the
+tracked clock, including the finish that stopped the search. Only then
+does it report an automatic time. An explicit `--time` takes precedence.
+
+See `through.match` and `location` in the report. When sentar supplies
+the timing marks itself it sets `through.timed` to true.
+With one confirmed transition apiece, inspect the before and after
+crops for each in the HTML. A verified stop can have **no time** if
+the recording lacks the picture before the start, the clock disagrees
+or more than one start fits. The second command rechecks the movie,
+looks on both sides of the tracked interval where available and
+checks other nearby replay transitions at each mark. Neither test
+examines later finishes beyond this movie.
+If tracking reaches the end of the selected pictures without the cue,
+it saves the checked replay and returns 1. An unresolved search still
+returns 3. Use `--through` with `--track`, including the tracking presets.
+
 ### Check every reading in a hidden region
 
 An independent check is especially useful on a run without a controller
@@ -1619,6 +1666,55 @@ Use `--smooth` to reduce interference from dither or scaling during
 retrieval. Final color and motion measurements use the original pixels.
 Separate a montage into passages when the rate changes between edits.
 See [a slow-motion repeat and a control](recordings.md#a-slow-motion-repeat).
+
+### Check a stationary room
+
+In [one disputed recording](recordings.md#count-the-coins), the two counters
+changed together **12** times while **11** coins disappeared. To check the
+same interval, use the 1080p archive and the layout for its particular crop.
+This command needs only the video, Python, FFmpeg and ffprobe.
+
+```sh
+python3 tools/sentar tally badabun.mp4 --skip 430 --frames 100 \
+    --crop 748,22,1138,1028 --overscan 8 \
+    --layout tools/sentar/examples/badabun-tally.json \
+    -o room.json --review room.html
+```
+
+This test assumes a stationary camera, bright objects on black, and at most
+one joint update per disappearance. Several pickups can share an update.
+Check that the objects cannot reappear and there are no other ways for
+both counters to change. A flashing glyph, video blend or edit can also
+make a single update look like several. Inspect the transitions in the
+offline HTML before drawing conclusions.
+
+To check another crop, copy [the regular layout](examples/smb-tally.json).
+All boxes use `[x, y, width, height]` in the normalized 256×240 image,
+including any overscan padding. Keep them disjoint, inside the recording.
+
+| Layout field | What to select | What sentar checks |
+| --- | --- | --- |
+| `sites` | A small patch in each object's bright center | Mean luma ≤8 for empty or ≥24 for occupied in at least 80% of pictures at each end |
+| `counters` | Two or more numeric fields, excluding animated icons | Each field changes between the same two adjacent pictures |
+| `guard` | One high-contrast patch that should stay fixed, such as the level number | Fewer than four pixels differ from the first reading by 80 or more |
+
+Use `--window 12` (default) for twelve settled pictures at **each** end.
+Only the endpoints determine how many objects disappeared. This lets
+the player pass in front of objects during play. The counters are measured
+throughout. For each change sentar counts pixels whose absolute luma
+difference is at least 80, 96 or 112. It requires at least 4, 5 or 6
+such pixels respectively in **each** counter. It does no digit recognition.
+
+| Status | Interpretation | Exit |
+| --- | --- | --- |
+| `excess_updates` | All three counts exceed the disappearances. Check the model and review these pictures. | 0 |
+| `within_bound` | All counts fit the bound. Missing pictures can hide an excess. | 0 |
+| `threshold_sensitive` | The settings disagree about the excess. | 1 |
+| `inconclusive` | Unclear or new objects, unstable endpoints, flicker, guard change or low contrast. Inspect `issues`. | 1 |
+
+The JSON contains video and capture fingerprints, the layout, endpoint
+votes and per-transition measurements. The report records the observed
+pattern. It cannot identify an edit, a source movie or a player.
 
 ## Read the report
 

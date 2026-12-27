@@ -61,7 +61,7 @@ def shifts(track, start, stop, direction, axis, first):
             yield i, revised
 
 
-def approaches(track, end):
+def approaches(track, end, delay=False):
     """A tap before a reversal can change the landing after a long, quiet interval."""
     path = track.pads
     first = max(next(iter(track.history)), end - track.options.lookback)
@@ -80,7 +80,9 @@ def approaches(track, end):
             if any(pad & axis != (direction ^ axis) for pad in path[start:turn]):
                 break
             for tap in (direction, 0):
-                edit = path[start:turn]
+                # Releasing on the first row of the turn postpones it
+                # by one row. A release on the approach leaves it fixed.
+                edit = path[start:turn + int(delay)]
                 edit[0] = (edit[0] & ~axis) | tap
                 edit[-1] &= ~axis
                 if edit[0] in track.allowed and edit[-1] in track.allowed:
@@ -90,8 +92,12 @@ def approaches(track, end):
 def candidates(track, end):
     for args in gaps(track, end):
         for start, edit in shifts(track, *args):
-            yield start, edit, args[2], args[3]
-    yield from approaches(track, end)
+            yield start, edit, args[2], args[3], 0
+    for delay in (False, True):
+        for start, edit, direction, axis in approaches(track, end, delay):
+            # Quiet frames can leave several taps indistinguishable, even
+            # after the first visible movement. Compare a longer forecast.
+            yield start, edit, direction, axis, STRIDE
 
 
 def finishes(track, direction, axis):
@@ -114,23 +120,22 @@ def replay(track, step, start, edit, end):
     return True
 
 
-def finish(track, end, direction, axis):
+def finish(track, end, direction, axis, target):
     state = track.machine.save()
     best = None
     farthest = end
-    target = min(track.n, end + 1 + track.options.lookahead)
     for pair in finishes(track, direction, axis):
         track.machine.restore(state)
         j = end - 1
         while j < target and track.try_step(j, pair[int(j >= end)]) is not None:
             j += 1
         if track.failure:
-            return None
+            return None, end
         if j > farthest:
             best, farthest = pair, j
             if j == target:
                 break
-    return best
+    return best, farthest
 
 
 def commit(track, step, start, edit, ending):
@@ -149,15 +154,21 @@ def commit(track, step, start, edit, ending):
 def retry(track, end):
     if not track.history:
         return False
-    for start, edit, direction, axis in candidates(track, end):
+    best = None
+    farthest = end
+    for start, edit, direction, axis, preview in candidates(track, end):
         step = next(i for i in reversed(track.history) if i <= start)
         track.stats["history_attempts"] = track.stats.get("history_attempts", 0) + 1
         if replay(track, step, start, edit, end):
             track.stats["peak_states"] = max(track.stats["peak_states"], track.retained() + 1)
-            ending = finish(track, end, direction, axis)
-            if ending:
-                commit(track, step, start, edit, ending)
-                return True
+            target = min(track.n, end + 1 + max(preview, track.options.lookahead))
+            ending, reach = finish(track, end, direction, axis, target)
+            if reach > farthest:
+                best, farthest = (step, start, edit, ending), reach
+                if not preview or reach == target:
+                    break
         if track.failure:
             return False
-    return False
+    if best:
+        commit(track, *best)
+    return best is not None

@@ -40,11 +40,20 @@ def unpack_picture(data):
 class Capture:
     """Keep only an index and a few active pictures in memory, even for an entire run."""
 
-    def __init__(self, file):
+    def __init__(self, file, preceding=False):
         self.file = file
         self.index = []
         self.origin = None
         self.signature = hashlib.sha256()
+        self.preceding = preceding
+        self.previous = None
+
+    def read_previous(self, stream):
+        """A left neighbor for timing. Keep it outside the measured sequence and clock."""
+        self.previous = stream.read(RGB_SIZE)
+        if len(self.previous) != RGB_SIZE:
+            raise ValueError("missing picture before the timing interval")
+        self.file.write(self.previous)
 
     def time(self, i):
         if self.origin is not None:
@@ -66,8 +75,17 @@ class Capture:
         self.index.append((seconds, self.file.tell(), len(data)))
         self.file.write(data)
 
+    def prefix_digest(self, count):
+        """Bind a deliberately shortened replay to just the observations it used."""
+        prefix = Capture(None)
+        for index in range(count):
+            prefix.identify(self.index[index][0], self.picture(index))
+        return prefix.signature.hexdigest()
+
     def receive(self, stream):
         """The Mac has FFmpeg. The Linux builder only needs this stream."""
+        if self.preceding:
+            self.read_previous(stream)
         while True:
             header = stream.read(_PACKET.size)
             if not header:
@@ -172,10 +190,10 @@ def detect_crop(path, skip, limit, overscan=0):
     return x, y, w, h
 
 
-def filters(options):
+def filters(options, preceding=False):
     chain = []
-    if options.skip:
-        chain.append(f"trim=start_frame={options.skip}")
+    if options.skip > preceding:
+        chain.append(f"trim=start_frame={options.skip - preceding}")
     if options.crop:
         x, y, w, h = options.crop
         chain.append(f"crop={w}:{h}:{x}:{y}:exact=1")
@@ -192,9 +210,11 @@ def filters(options):
 
 def read_frames(capture, stream, options, pts):
     if options.raw:
-        for _ in range(options.skip):
+        for _ in range(options.skip - capture.preceding):
             if len(stream.read(RGB_SIZE)) != RGB_SIZE:
                 raise ValueError("raw input ended before --skip")
+    if capture.preceding:
+        capture.read_previous(stream)
     while options.frames is None or len(capture.index) < options.frames:
         data = stream.read(RGB_SIZE)
         if not data:
@@ -216,6 +236,8 @@ def read_frames(capture, stream, options, pts):
 
 
 def decode(capture, options):
+    if capture.preceding and not options.skip:
+        raise ValueError("the first video picture has no predecessor")
     path = str(Path(options.video).resolve(strict=True))
     if not os.path.isfile(path):
         raise ValueError("video must be a regular file")
@@ -236,9 +258,9 @@ def decode(capture, options):
         else:
             pts = []
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-map", "0:v:0",
-           "-vf", filters(options), "-fps_mode", "passthrough"]
+           "-vf", filters(options, capture.preceding), "-fps_mode", "passthrough"]
     if options.frames:
-        cmd += ["-frames:v", str(options.frames)]
+        cmd += ["-frames:v", str(options.frames + capture.preceding)]
     cmd += ["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
         try:

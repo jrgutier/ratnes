@@ -219,6 +219,7 @@ python3 tools/sentar inputs tools/sentar/examples/kryisu-reconstruction.rnm tool
 | [Niftski’s 4:54.299](https://www.youtube.com/watch?v=gWerwfLe-MU&t=25s) | [Full run](tools/sentar/examples/niftski-run.rnm) · [timing check](tools/sentar/examples/niftski-run.json) · first inferred A press at picture 1,616 |
 | [LeKukie’s 4:54.365](https://www.youtube.com/watch?v=c8mZMi1FyU0&t=22s) | [Opening movie](tools/sentar/examples/lekukie-opening.rnm) · first inferred A press at video frame 1,418 |
 | [Kosmic’s April Fools video](https://www.youtube.com/watch?v=hDitYMLZ1QU&t=11s) | [CRT camera](tools/sentar/examples/kosmic-crt.rnm) and [direct capture](tools/sentar/examples/kosmic-direct.rnm) · three A presses within one frame, assuming Right+B |
+| [Badabun’s disputed run](https://www.youtube.com/watch?v=OWn0XgBJuLI&t=14s) | [Check the coin room](tools/sentar/recordings.md#count-the-coins) · 11 coins disappeared while both counters changed together 12 times |
 | [Ghosts ’n Goblins jumps](https://www.youtube.com/watch?v=vaUaaefKrTY&t=326s) | [Slow-motion replay](tools/sentar/recordings.md#a-slow-motion-repeat) · 245 pictures matched an earlier passage at half speed |
 
 The [timing experiment](tools/sentar/recordings.md#transfer-the-start-and-finish)

@@ -271,6 +271,29 @@ def vectors(width):
 
 
 class PackedScores(unittest.TestCase):
+    def test_device_keeps_the_encoded_pc_index(self):
+        raw = maskplan.encode(bytes(128), [14, 32, 33],
+                              [(4, 3, []), (5, 4, [(7, 3)]), (9, 3, [])])
+        # Equal masks at different offsets are legal. The index travels
+        # with the query, while the CPU interface returns the actual mask.
+        offset = len(raw) - len(maskplan.Plan(raw).body)
+        raw[offset - 1] = 3
+        plan = maskplan.Plan(raw)
+        self.assertEqual(plan.masks, [3, 3])
+        self.assertEqual(list(maskgpu.queries(plan)), [(4, 0, {}), (5, 1, {0: 1}), (9, 0, {})])
+        self.assertEqual(list(plan.weights()), [(4, 3, {}), (5, 3, {0: 1}), (9, 3, {})])
+        struct.pack_into("<I", raw, offset + maskplan.QUERY.size + 8, 2)
+        with self.assertRaisesRegex(ValueError, "invalid query"):
+            list(maskgpu.queries(plan))
+
+    def test_dense_and_sparse_shared_counts_pack_identically(self):
+        rows = [(i, 0, {0: 3, 1: i % 7 + 1, 3: 10}) for i in range(16)]
+        masks = [15, 2, 6, 8]
+        expected = maskgpu.packed(rows, masks, 128)
+        for extra in (44, 45, 4096):
+            with self.subTest(extra=extra):
+                self.assertEqual(maskgpu.packed(rows, masks + [0] * extra, 128), expected)
+
     def test_final_row_reduces_common_weights(self):
         masks = [15, 5, 6, 8]
         rows = [(k, 0, {2: 6, 1: 3, 3: 1}) for k in range(63)]

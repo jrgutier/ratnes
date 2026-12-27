@@ -49,11 +49,18 @@ def packed(rows, masks, words):
     """Charge the common terms once, without losing repeated equal masks."""
     common, initial = maskplan.shared(rows, masks)
     initial.extend([0] * (BITS - len(initial)))
+    # Use direct indexing when the batch has at least as many shared terms
+    # as there are masks. Keep sparse lookups for large or unrelated tables.
+    dense = None
+    if len(masks) <= min(4096, len(rows) * len(common)):
+        dense = [0] * len(masks)
+        for i, n in common.items():
+            dense[i] = n
     offsets = [0]
     terms = []
     for _, _, weights in rows:
         for i, n in weights.items():
-            n -= common.get(i, 0)
+            n -= dense[i] if dense is not None else common.get(i, 0)
             # A single remaining conflict starts at bit zero. Its packed
             # term is just the mask index, with no shift to encode.
             if n == 1:
@@ -70,9 +77,8 @@ def packed(rows, masks, words):
 
 
 def queries(plan):
-    pcs = {m: i for i, m in enumerate(plan.masks)}
-    for key, pc, weights in plan.weights():
-        yield key, pcs[pc], weights
+    # The device already has the mask table in encoded order.
+    yield from plan.weights(indexed=True)
 
 
 def upload(q, stack, data):

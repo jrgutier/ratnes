@@ -137,7 +137,7 @@ class Plan:
             raise ValueError("mask has stray bits")
         self.body = data[offset + len(table):]
 
-    def _queries(self, counts):
+    def _queries(self, counts, indexed=False):
         position = 0
         seen = set()
         decode = lru_cache(maxsize=512)(_decode) if counts and self.count > 1 else None
@@ -163,7 +163,7 @@ class Plan:
             else:
                 _, groups = _decode(data, kinds, counts)
             position += n * CELL.size
-            yield key, self.masks[pc], groups
+            yield key, pc if indexed else self.masks[pc], groups
         if position != len(self.body):
             raise ValueError("trailing mask plan bytes")
 
@@ -171,9 +171,9 @@ class Plan:
         """Group the conflicting cells by their receiver mask."""
         yield from self._queries(False)
 
-    def weights(self):
-        """Count conflicts directly when the search only needs distances."""
-        yield from self._queries(True)
+    def weights(self, *, indexed=False):
+        """Count conflicts, optionally retaining the PC mask's table index."""
+        yield from self._queries(True, indexed)
 
     def rank(self, filters):
         """Apply every fee filter to one sum. Keep all ties in receiver order."""

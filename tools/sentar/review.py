@@ -71,8 +71,10 @@ def page(report, gallery):
         samples.append(dict(picture=picture, row=row, images=images))
     fields = ("summary", "picture_count", "mode", "region", "history_scope", "movie_sha256")
     model = {key: report[key] for key in fields}
-    if report["mode"] == "backtrack":
-        model["tile_limit"] = report["settings"]["backtrack"]
+    if report["mode"] in ("backtrack", "track"):
+        model["tile_limit"] = report["settings"][report["mode"]]
+    if report["status"] == "partial":
+        model["requested"] = report["requested_pictures"]
     if "constraints" in report:
         model.update(constraints=report["constraints"], tolerance=report["settings"]["exhaustive"],
                      outliers=report["settings"]["outliers"], pad_count=len(report["pads"]))

@@ -43,22 +43,55 @@ def loss(rendered, observed, size):
     return sum(delta.translate(_LOSS))
 
 
+@lru_cache(maxsize=4)
+def lanes(size):
+    ones = int.from_bytes(b"\x01\x00" * ((size + 1) // 2), "little")
+    return ones * 255, ones << 8
+
+
+def absolute(a, b):
+    """Exact bytewise absolute differences, using 16-bit lanes to isolate borrows."""
+    size = len(a)
+    if len(b) != size:
+        raise ValueError("mismatched picture sizes")
+    mask, guard = lanes(size)
+    x, y = int.from_bytes(a, "little"), int.from_bytes(b, "little")
+    result = 0
+    for shift in (0, 8):
+        diff = (guard | ((x >> shift) & mask)) - ((y >> shift) & mask)
+        negative = (guard ^ (diff & guard)) >> 8
+        result |= (((diff ^ (negative * 255)) + negative) & mask) << shift
+    return result.to_bytes(size, "little")
+
+
+@lru_cache(maxsize=16)
+def threshold(tolerance):
+    return bytes(i > tolerance for i in range(256))
+
+
+def outside(delta, tolerance):
+    """One low bit per pixel, set if any channel exceeds the limit."""
+    flags = delta.translate(threshold(tolerance))
+    return (int.from_bytes(flags[::3], "little") | int.from_bytes(flags[1::3], "little")
+            | int.from_bytes(flags[2::3], "little"))
+
+
+def population(bits):
+    if hasattr(int, "bit_count"):
+        return bits.bit_count()
+    return bits.to_bytes((bits.bit_length() + 7) // 8, "little").count(1)
+
+
 def count_outliers(a, b, tolerance, limit):
     """Count bad pixels once each. Return None as soon as the budget is exceeded."""
     if a == b:
         return 0
-    if not limit:
-        if tolerance and all(abs(x - y) <= tolerance for x, y in zip(a, b)):
-            return 0
+    if not limit and not tolerance:
         return None
-    count = 0
-    for i in range(0, len(a), 3):
-        if (abs(a[i] - b[i]) > tolerance or abs(a[i + 1] - b[i + 1]) > tolerance
-                or abs(a[i + 2] - b[i + 2]) > tolerance):
-            count += 1
-            if count > limit:
-                return None
-    return count
+    if not limit and any(abs(x - y) > tolerance for x, y in zip(a[:96], b[:96])):
+        return None
+    count = population(outside(absolute(a, b), tolerance))
+    return count if count <= limit else None
 
 
 class View:
@@ -82,7 +115,8 @@ class View:
         if self.outliers >= self.pixels:
             raise ValueError("--outliers must leave at least one pixel to compare")
         self.mask = mask
-        self.tile_limit = options.backtrack
+        self.blocks = self.tile_spans()
+        self.tile_limit = options.backtrack if options.backtrack is not None else getattr(options, "track", None)
         self.ranking = self.tile_limit is None and options.exhaustive is None
         if self.tile_limit is not None:
             self.tiles = self.tile_groups()
@@ -109,6 +143,19 @@ class View:
                 offset += 3
         return [group for group in groups if group]
 
+    def tile_spans(self):
+        """Map each 8x8 tile to its ranges in the contiguous visible RGB stream."""
+        offset = 0
+        blocks = [[] for _ in range(WIDTH * HEIGHT // 64)]
+        for i in range(0, len(self.mask), 8):
+            size = self.mask.count(1, i, i + 8) * 3
+            if size:
+                tile = (i // (WIDTH * 8)) * (WIDTH // 8) + (i % WIDTH) // 8
+                blocks[tile].append((offset, offset + size))
+                offset += size
+        return [(i, spans, sum(b - a for a, b in spans))
+                for i, spans in enumerate(blocks) if spans]
+
     def tiles_fit(self, a, b):
         """Exact per-tile RGB error bound, without rounding the reported mean."""
         if a == b:
@@ -133,31 +180,24 @@ class View:
 
     def metrics(self, actual, observation, shift, tolerance=None):
         """Full precision, independently of search quantization and clipping."""
-        offset = (shift[0] + shift[1] * WIDTH) * 3
-        totals = [0] * (WIDTH * HEIGHT // 64)
-        counts = [0] * len(totals)
-        total = peak = different = outside = 0
-        for i, keep in enumerate(self.mask):
-            if not keep:
-                continue
-            j = i * 3
-            k = j + offset
-            r = abs(actual[j] - observation[k])
-            g = abs(actual[j + 1] - observation[k + 1])
-            b = abs(actual[j + 2] - observation[k + 2])
-            total += r + g + b
-            peak = max(peak, r, g, b)
-            different += (r + g + b > 0)
-            if tolerance is not None and max(r, g, b) > tolerance:
-                outside += 1
-            block = (i // (WIDTH * 8)) * (WIDTH // 8) + (i % WIDTH) // 8
-            totals[block] += r + g + b
-            counts[block] += 3
-        worst, at = max((s / c, i) for i, (s, c) in enumerate(zip(totals, counts)) if c)
+        a, b = self.extract(actual), self.extract(observation, *shift)
+        if a == b:
+            return dict(mae=0.0, max_error=0, different_pixels=0, worst_tile_mae=0.0,
+                        worst_tile_xy=None, shift=list(shift), outliers=None if tolerance is None else 0)
+        delta = absolute(a, b)
+        peak = max(delta)
+        different = population(outside(delta, 0))
+        outliers = None if tolerance is None else population(outside(delta, tolerance))
+        total, worst, at = 0, 0, 0
+        for i, spans, size in self.blocks:
+            subtotal = sum(sum(delta[a:b]) for a, b in spans)
+            total += subtotal
+            if subtotal / size >= worst:
+                worst, at = subtotal / size, i
         return dict(mae=round(total / (self.pixels * 3), 5), max_error=peak,
                     different_pixels=different, worst_tile_mae=round(worst, 5),
                     worst_tile_xy=[at % (WIDTH // 8) * 8, at // (WIDTH // 8) * 8] if worst else None,
-                    shift=list(shift), outliers=None if tolerance is None else outside)
+                    shift=list(shift), outliers=outliers)
 
 
 class Observation:

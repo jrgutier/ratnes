@@ -16,6 +16,7 @@ from .emulator import Machine, advance, append_inputs, format_input, record_pref
 from .search import Search, Solution, extend, find_start, opposing
 from .refine import Sweep
 from .review import Gallery
+from .track import Track
 from .vision import Matcher, Renderer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -100,7 +101,7 @@ def finish(report, command, options, movie, capture, matcher, winner, gallery):
             row["raw_possible"] = [format_input(pad, options.players) for pad in sorted(choices)]
     if winner.directions is not None:
         report["constraints"] = constraints(winner, start)
-    report.update(status="replayed", movie_sha256=digest(movie),
+    report.update(status="partial" if "requested_pictures" in report else "replayed", movie_sha256=digest(movie),
                   replay_chain_sha256=winner.chain.hex(), slips=winner.slips,
                   history_scope=winner.scope, loss=winner.loss,
                   histories=count_label(winner.histories),
@@ -113,6 +114,10 @@ def describe(options, command, capture, region, matcher, start, offset):
     mode = "beam" if options.exhaustive is None else "exhaustive"
     if options.backtrack is not None:
         mode = "backtrack"
+    if options.track is not None:
+        mode = "track"
+    if options.display:
+        mode = "display"
     if options.candidate:
         mode = "candidate"
     return dict(tool="sentar", version=1, region=region, rom_sha256=digest(options.rom),
@@ -127,8 +132,9 @@ def describe(options, command, capture, region, matcher, start, offset):
                 players=options.players, pads=[format_input(pad, options.players) for pad in options.pads],
                 settings={k: getattr(options, k) for k in
                           ("skip", "frames", "fps", "raw", "crop", "auto_crop", "corners", "overscan", "ignore",
-                           "shift", "find_start", "beam", "lookahead", "jitter", "exhaustive",
-                           "max_states", "outliers", "audit", "refine", "backtrack", "max_trials")})
+                           "shift", "find_start", "lead", "beam", "lookahead", "jitter", "exhaustive",
+                           "max_states", "outliers", "fold_final", "audit", "refine", "backtrack",
+                           "track", "rewind", "keep_prefix", "max_trials")})
 
 
 def unpack_rom(source, target):
@@ -186,6 +192,32 @@ def check_candidate(pipe, matcher, pads):
                     1, pipe.save(), chain, loss, 0, "candidate", None)
 
 
+def infer(pipe, matcher, options, report, choices):
+    engine = {"track": Track, "backtrack": Backtrack}.get(report["mode"], Search)
+    search = engine(pipe, matcher, options)
+    if choices:
+        search.schedule = choices
+    frontier = search.run()
+    report["search"] = search.stats
+    if search.failure:
+        search.stats["movie_frame"] = report["start_frame"] + search.stats["stopped_at_step"]
+        search.stats["reason"] = search.failure
+        report["status"] = search.failure
+    if not frontier:
+        return None
+    winner = Solution.extract(frontier, search.exhaustive)
+    if options.backtrack is not None or options.track is not None:
+        winner.scope = "first_match"
+    if search.failure:
+        matcher.groups = matcher.groups[:len(winner.pads)]
+        checked = sum(len(group) for group in matcher.groups)
+        if not checked:
+            return None
+        report["requested_pictures"] = report["picture_count"]
+        report["picture_count"] = checked
+    return winner
+
+
 def solve_rom(capture, options):
     command = [options.ratnes] if options.ratnes else default_ratnes_cmd(str(ROOT))
     with tempfile.TemporaryDirectory(prefix="sentar-") as folder:
@@ -197,7 +229,13 @@ def solve_rom(capture, options):
             if pipe.movie_total != start:
                 raise ValueError("ratnes did not record the requested prefix")
             advance(pipe, start)
-            groups = capture.timeline(pipe.region)
+            choices = None
+            if options.display:
+                from .display import schedule
+                groups, choices, sources, display = schedule(capture, pipe.region, options)
+                options.pads = sorted({pad for row in choices for pad in row})
+            else:
+                groups = [[] for _ in range(options.lead)] + capture.timeline(pipe.region)
             matcher = Matcher(capture, groups, Renderer(pipe.lut), options)
             offset = dict(idle=0, window=0, ties=1)
             if options.find_start:
@@ -205,25 +243,24 @@ def solve_rom(capture, options):
             initial = pipe.save()
             report = describe(options, command, capture, pipe.region, matcher, start, offset)
             if candidate is None:
-                engine = Backtrack if options.backtrack is not None else Search
-                search = engine(pipe, matcher, options)
-                frontier = search.run()
-                report["search"] = search.stats
-                if not frontier:
-                    search.stats["movie_frame"] = report["start_frame"] + search.stats["stopped_at_step"]
-                    report["status"] = search.failure
+                winner = infer(pipe, matcher, options, report, choices)
+                if winner is None:
                     return report, None, None
-                winner = Solution.extract(frontier, search.exhaustive)
-                if options.backtrack is not None:
-                    winner.scope = "first_match"
             else:
                 winner = check_candidate(pipe, matcher, candidate)
                 report["search"] = dict(trials=0, candidate_steps=len(candidate))
             if options.refine or options.audit:
                 sweep = Sweep(pipe, initial, matcher, winner, options)
                 report["refinement"] = sweep.run(report["start_frame"])
-        gallery = Gallery(len(capture.index)) if options.review else None
+        gallery = Gallery(report["picture_count"]) if options.review else None
         text = finish(report, command, options, movie, capture, matcher, winner, gallery)
+        if choices:
+            report["display"] = display
+            report["history_scope"] = "display"
+            for row, source, allowed in zip(report["inputs"], sources, choices):
+                row["source"] = source
+                if source != "display":
+                    row["tried"] = [format_input(p, 1) for p in allowed]
         if hashlib.sha256(text.encode()).hexdigest() != report["movie_sha256"]:
             raise ValueError("movie changed during verification")
         return report, text, gallery.encode(matcher, capture) if gallery else None

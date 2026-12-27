@@ -99,7 +99,7 @@ class Capture:
         return groups
 
 
-def timestamps(path, skip, limit):
+def timestamps(path, skip, limit, relative=True):
     cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0",
            "-show_entries", "frame=best_effort_timestamp_time", "-of", "json"]
     if limit:
@@ -113,7 +113,7 @@ def timestamps(path, skip, limit):
         pts = [float(row["best_effort_timestamp_time"]) for row in rows]
     except (ValueError, KeyError) as exc:
         raise ValueError("video lacks usable timestamps, specify --fps or --fps native") from exc
-    return [t - pts[0] for t in pts]
+    return [t - pts[0] for t in pts] if relative else pts
 
 
 def centered_crop(active, width, height, overscan):
@@ -198,7 +198,7 @@ def read_frames(capture, stream, options, pts):
         else:
             seconds = number / options.fps if options.fps else -1.0
         capture.append(seconds, data)
-    if options.frames is not None and len(capture.index) != options.frames:
+    if options.frames is not None and len(capture.index) != options.frames and not getattr(options, "up_to", False):
         raise ValueError(f"requested {options.frames} pictures, decoded {len(capture.index)}")
     if not capture.index:
         raise ValueError("no video frames in the selected range")

@@ -61,21 +61,25 @@ def rate(text):
     raise argparse.ArgumentTypeError("use native, a positive number or a ratio like 60000/1001")
 
 
-def arguments():
-    parser = argparse.ArgumentParser(prog="sentar", description=(
-        "Infer controller inputs from video using ratnes. A replay cannot establish cheating."),
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+def boot_sequence(text):
+    opening = []
+    for token in text.split(","):
+        pad, colon, count = token.partition(":")
+        if (pad.lower() in ("all", "common", "no-opposites") or
+                (colon and (not count.isdecimal() or int(count) < 1))):
+            raise argparse.ArgumentTypeError("use a sequence like .:40,T,.:154")
+        opening.append((pads(pad)[0], int(count) if colon else 1))
+    return opening
+
+
+def recording_options(parser, review=True):
     parser.add_argument("rom", help="ROM path or single-ROM ZIP (use --send-rom for a local file with --builder)")
     parser.add_argument("video", help="local recording")
-    parser.add_argument("-o", "--output", required=True, type=Path, help="new .rnm file")
-    parser.add_argument("--report", type=Path, help="new JSON report (default beside movie)")
-    parser.add_argument("--review", type=Path, metavar="FILE.html", help="write a visual comparison offline")
+    if review:
+        parser.add_argument("--review", type=Path, metavar="FILE.html", help="write a visual comparison offline")
     parser.add_argument("--ratnes", help="path to the ratnes executable")
     parser.add_argument("--builder", action="store_true", help="decode here and solve via tools/builder.sh")
     parser.add_argument("--send-rom", action="store_true", help="transfer a local ROM to the builder sandbox")
-    parser.add_argument("--send-prefix", action="store_true", help="transfer the local --prefix to the builder sandbox")
-    parser.add_argument("--send-candidate", action="store_true",
-                        help="transfer the local --candidate to the builder sandbox")
     parser.add_argument("--progress", type=int, default=100, metavar="N",
                         help="report every N steps (trials in backtracking), 0 to mute")
     source = parser.add_argument_group("recording")
@@ -92,11 +96,27 @@ def arguments():
     source.add_argument("--ignore", type=coordinates, action="append", default=[], metavar="X,Y,W,H",
                         help="exclude a rectangle in NES coordinates, repeatable")
     source.add_argument("--shift", type=int, default=0, help="allow this many pixels of translation (0-4)")
+
+
+def arguments():
+    parser = argparse.ArgumentParser(prog="sentar", description=(
+        "Infer controller inputs from video using ratnes. A replay cannot establish cheating."),
+        epilog="To look for sections of a known TAS, run sentar scan --help.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    recording_options(parser)
+    parser.add_argument("-o", "--output", required=True, type=Path, help="new .rnm file")
+    parser.add_argument("--report", type=Path, help="new JSON report (default beside movie)")
+    parser.add_argument("--send-candidate", action="store_true", help="transfer the local --candidate to the builder")
     search = parser.add_argument_group("input search")
-    movie = search.add_mutually_exclusive_group()
-    movie.add_argument("--prefix", help="known .rnm or .fm2 opening, on the builder unless sent explicitly")
+    movie = opening_options(search)
     movie.add_argument("--candidate", help="check a supplied movie from --start instead of running the beam")
-    search.add_argument("--start", type=int, help="known movie rows or idle frames before picture 0")
+    timing = search.add_mutually_exclusive_group()
+    timing.add_argument("--sync", type=int, metavar="N",
+                        help="find the end of the opening in up to N pictures, then take --frames")
+    timing.add_argument("--lead", type=int, default=0, help="unobserved input rows before the first picture")
+    search.add_argument("--display", metavar="PROFILE.json",
+                        help="take button readings from a visible input display and search gaps")
+    search.add_argument("--gap-pads", type=pads, help="additional values to try in --display gaps")
     search.add_argument("--find-start", type=int, default=0, metavar="N", help="try 0..N additional idle frames")
     search.add_argument("--pads", type=pads, default="common",
                         help="player one combinations like .,R,RA,T or common, no-opposites, all")
@@ -112,12 +132,43 @@ def arguments():
     mode = search.add_mutually_exclusive_group()
     mode.add_argument("--exhaustive", type=int, metavar="T", help="keep all paths within T per RGB channel")
     mode.add_argument("--backtrack", type=int, metavar="T", help="find one path with every 8x8 tile MAE at most T")
-    search.add_argument("--max-trials", type=int, default=20000, help="limit controller trials in --backtrack")
+    mode.add_argument("--track", type=int, metavar="T", help="follow holds and repair recent rows within tile MAE T")
+    search.add_argument("--rewind", type=int, default=16, metavar="N", help="recent inputs to try changing in --track")
+    search.add_argument("--keep-prefix", action="store_true",
+                        help="save the verified part of an incomplete --track run (still exits 3)")
+    search.add_argument("--max-trials", type=int, default=20000, help="trial limit in --backtrack and --track")
     search.add_argument("--outliers", type=int, default=0, metavar="N",
                         help="allow N pixels per picture to exceed --exhaustive T")
+    search.add_argument("--fold-final", action="store_true",
+                        help="count exhaustive final trials without retaining all final savestates")
     search.add_argument("--max-states", type=int, default=4096,
                         help="frontier, backtracking state limit or beam batch size")
     return parser
+
+
+def opening_options(group):
+    movie = group.add_mutually_exclusive_group()
+    movie.add_argument("--prefix", help="known .rnm or .fm2 opening, on the builder unless sent explicitly")
+    movie.add_argument("--boot", type=boot_sequence, metavar="SEQUENCE",
+                       help="generate an NTSC opening like .:40,T,.:154 (pad:frames)")
+    group.add_argument("--send-prefix", action="store_true", help="transfer the local --prefix to the builder")
+    group.add_argument("--start", type=int, help="known movie rows or idle frames before input search")
+    group.add_argument("--anchor", type=int, help="movie row with a visible transition inside the opening")
+    return movie
+
+
+def check_opening(parser, opts):
+    if opts.anchor is not None and not opts.sync:
+        parser.error("--anchor requires synchronization")
+    if opts.send_prefix and not (opts.builder and opts.prefix):
+        parser.error("--send-prefix requires --builder and a prefix file")
+    if opts.sync is not None:
+        if opts.sync < 2 or (opts.start is not None and opts.start < 2):
+            parser.error("synchronization needs at least two pictures and two opening rows")
+        if not (opts.prefix or opts.boot or (opts.candidate and opts.start)):
+            parser.error("synchronization needs --prefix, --boot or --candidate with --start")
+        if opts.find_start:
+            parser.error("choose either --sync or --find-start")
 
 
 def check_corners(parser, coordinates):
@@ -132,20 +183,11 @@ def check_corners(parser, coordinates):
             parser.error("--corners must form a convex screen in TL TR BL BR order")
 
 
-def validate(parser, opts):
-    for name in ("rom", "prefix", "candidate"):
-        if getattr(opts, "send_" + name) and not (opts.builder and getattr(opts, name)):
-            parser.error(f"--send-{name} requires --builder and a {name} file")
-    if opts.candidate and (opts.exhaustive is not None or opts.backtrack is not None or
-                           opts.jitter or opts.find_start):
-        parser.error("--candidate checks one movie at a fixed start and timing, optionally with --refine or --audit")
-    for name in ("skip", "start", "progress", "find_start", "lookahead", "jitter", "refine"):
-        if (getattr(opts, name) or 0) < 0:
-            parser.error(f"--{name.replace('_', '-')} must be nonnegative")
-    for name in ("frames", "beam", "max_states", "max_trials"):
-        value = getattr(opts, name)
-        if value is not None and value <= 0:
-            parser.error(f"--{name.replace('_', '-')} must be positive")
+def check_recording(parser, opts):
+    if opts.send_rom and not opts.builder:
+        parser.error("--send-rom requires --builder")
+    if opts.skip < 0 or opts.progress < 0 or (opts.frames is not None and opts.frames < 1):
+        parser.error("use nonnegative --skip and --progress and positive --frames")
     if not 0 <= opts.shift <= 4 or not 0 <= opts.overscan < HEIGHT // 2 - opts.shift:
         parser.error("invalid --shift or --overscan")
     opts.auto_crop = opts.crop == "auto"
@@ -158,8 +200,41 @@ def validate(parser, opts):
         check_corners(parser, opts.corners)
     if opts.raw and (opts.crop or opts.corners or opts.overscan):
         parser.error("--raw already has NES dimensions, use --ignore to mask borders")
+
+
+def validate(parser, opts):
+    check_recording(parser, opts)
+    check_opening(parser, opts)
+    if opts.send_candidate and not (opts.builder and opts.candidate):
+        parser.error("--send-candidate requires --builder and a candidate file")
+    if opts.candidate and (opts.exhaustive is not None or opts.backtrack is not None or opts.track is not None or
+                           opts.jitter or opts.find_start):
+        parser.error("--candidate checks one movie at a fixed start and timing, optionally with --refine or --audit")
+    for name in ("start", "find_start", "lead", "lookahead", "jitter", "refine"):
+        if (getattr(opts, name) or 0) < 0:
+            parser.error(f"--{name.replace('_', '-')} must be nonnegative")
+    if opts.find_start and opts.lead:
+        parser.error("--lead cannot be used with --find-start")
+    for name in ("beam", "max_states", "max_trials", "rewind"):
+        if getattr(opts, name) <= 0:
+            parser.error(f"--{name.replace('_', '-')} must be positive")
     if opts.outliers < 0 or (opts.outliers and opts.exhaustive is None):
         parser.error("--outliers must be nonnegative and requires --exhaustive")
+    if opts.fold_final and opts.exhaustive is None:
+        parser.error("--fold-final requires --exhaustive")
+    if opts.keep_prefix and opts.track is None:
+        parser.error("--keep-prefix requires --track")
+    if opts.gap_pads and not opts.display:
+        parser.error("--gap-pads requires --display")
+    if opts.display and (opts.candidate or opts.track is not None or opts.exhaustive is not None
+                         or opts.backtrack is not None or opts.jitter or opts.find_start or opts.audit
+                         or opts.refine or opts.pads2 != [0] or opts.pads != pads("common")):
+        parser.error("--display reads one controller, use --gap-pads for missing inputs and fixed timing")
+    if opts.track is not None:
+        if not 0 <= opts.track <= 255:
+            parser.error("--track tolerance must be in 0..255")
+        if opts.jitter or opts.find_start or opts.refine:
+            parser.error("--track requires fixed timing and start and cannot use --refine")
     if opts.backtrack is not None:
         if not 0 <= opts.backtrack <= 255:
             parser.error("--backtrack tolerance must be in 0..255")
@@ -175,7 +250,10 @@ def validate(parser, opts):
     if opts.output.suffix != ".rnm":
         parser.error("--output must end in .rnm")
     opts.report = opts.report or opts.output.with_suffix(".json")
-    paths = [opts.output, opts.report]
+    check_paths(parser, opts, [opts.output, opts.report])
+
+
+def check_paths(parser, opts, paths):
     if opts.review:
         paths.append(opts.review)
     if len({p.resolve() for p in paths}) != len(paths):
@@ -213,9 +291,9 @@ def publish(options, report, text, gallery):
         file.write("\n")
     if text is None:
         at = report["search"]["movie_frame"]
-        if report["status"] in ("trial_limit", "state_limit"):
+        if report["status"] in ("trial_limit", "state_limit", "tracking_lost"):
             limit = report["status"].replace("_", " ")
-            print(f"Inconclusive at movie frame {at}, {limit} reached. See {options.report}")
+            print(f"Inconclusive at movie frame {at} ({limit}). See {options.report}")
             return 3
         print(f"No match under the specified constraints at movie frame {at}. See {options.report}")
         return 1
@@ -228,6 +306,15 @@ def publish(options, report, text, gallery):
     print(f"{info['exact_pictures']}/{report['picture_count']} exact pictures, "
           f"mean RGB error {info['mean_mae']}, worst 8x8 error {info['worst_tile_mae']} "
           f"at video frame {info['worst_video_frame']}")
+    if report["status"] == "partial":
+        print(f"Verified prefix only. Tracking stopped at movie frame {report['search']['movie_frame']} "
+              f"({report['search']['reason']}). No cheating verdict.")
+        return 3
+    if report["mode"] == "display":
+        source = report["display"]
+        print(f"{source['observed']} rows from the display, {source['gaps']} gaps, "
+              f"{source['conflicts']} conflicts. Display readings are unverified. No cheating verdict.")
+        return 0
     if report["history_scope"] in ("first_match", "candidate"):
         action = "Checked the supplied movie" if report["history_scope"] == "candidate" else (
             "Stopped at the first matching movie")
@@ -252,21 +339,69 @@ def publish(options, report, text, gallery):
     return 0
 
 
-def main(argv=None):
+def sync_main(argv):
+    from .sync import describe_sync, opening, synchronize
+    parser = argparse.ArgumentParser(prog="sentar sync", description="Locate an opening in a recording.")
+    recording_options(parser, review=False)
+    opening_options(parser)
+    parser.add_argument("-o", "--output", required=True, type=Path, help="new timing report (.json)")
+    parser.set_defaults(candidate=None, review=None, send_candidate=False, find_start=0,
+                        exhaustive=None, backtrack=None, outliers=0, frames=1800)
+    options = parser.parse_args(argv)
+    options.sync = options.frames
+    check_recording(parser, options)
+    check_opening(parser, options)
+    check_paths(parser, options, [options.output])
+    options.video_sha256 = digest(options.video)
+    with opening(options):
+        result = synchronize(options)
+    with options.output.open("x", encoding="utf-8") as file:
+        json.dump(result, file, indent=2, allow_nan=False)
+        file.write("\n")
+    print(describe_sync(result))
+    return 0 if result["status"] == "aligned" else 1
+
+
+def extract_main(argv):
+    from .sync import align_start, opening
     parser = arguments()
     options = parser.parse_args(argv)
     validate(parser, options)
+    if options.display:
+        from .display import profile
+        options.display, excluded = profile(options.display)
+        options.ignore.extend(excluded)
+    options.video_sha256 = digest(options.video)
+    with opening(options), tempfile.TemporaryFile() as scratch:
+        sync = align_start(options)
+        attachments = stage_inputs(options, scratch)
+        capture = Capture(scratch)
+        decode(capture, options)
+        if options.builder:
+            result = remote(capture, options, attachments)
+        else:
+            result = solve(capture, options)
+    report = result[0]
+    if sync:
+        for field in ("rom_sha256", "region", "ratnes_sha256", "known_frames", "prefix_sha256"):
+            key = "candidate_sha256" if field == "prefix_sha256" and options.candidate else field
+            if report[key] != sync[field]:
+                raise ValueError("opening changed between synchronization and extraction")
+        report["synchronization"] = sync
+    if options.boot:
+        report["boot"] = options.boot
+    return publish(options, *result)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
     try:
-        options.video_sha256 = digest(options.video)
-        with tempfile.TemporaryFile() as scratch:
-            attachments = stage_inputs(options, scratch)
-            capture = Capture(scratch)
-            decode(capture, options)
-            if options.builder:
-                result = remote(capture, options, attachments)
-            else:
-                result = solve(capture, options)
-        return publish(options, *result)
+        if argv and argv[0] == "scan":
+            from .scan import scan_main
+            return scan_main(argv[1:])
+        if argv and argv[0] == "sync":
+            return sync_main(argv[1:])
+        return extract_main(argv)
     except subprocess.CalledProcessError as exc:
         print(f"sentar: {exc.cmd[0]} exited with status {exc.returncode}", file=sys.stderr)
         return 2

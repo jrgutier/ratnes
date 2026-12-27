@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>sentar · Reference comparison</title>
+<style>
+:root{--accent:#00695e;--ink:#192629;--muted:#556360;--paper:#f6f5ef;--rule:#c8ceca}
+*{box-sizing:border-box}
+body{color:var(--ink);background:var(--paper);font:15px/1.45 system-ui,sans-serif;margin:0}
+main{width:min(1100px,94%);margin:24px auto}
+header,nav,.row{display:flex;align-items:center;flex-wrap:wrap;gap:10px;justify-content:space-between}
+header{border-bottom:2px solid;padding-bottom:12px}
+h1,h2,figure{margin:0}
+h1{letter-spacing:-.045em}
+h1 span{font:500 18px system-ui;color:var(--muted);letter-spacing:0}
+h2{font-size:18px}
+#timeline{position:relative;background:#dfe4df;height:18px;margin:6px 0}
+#timeline span{position:absolute;height:100%;background:var(--accent);box-shadow:inset 1px 0 var(--paper)}
+#cursor{position:absolute;background:#d75b20;width:3px;height:28px;top:-5px;z-index:2}
+small,figcaption,th{color:var(--muted);font:bold 12px/1.4 system-ui;text-transform:uppercase;letter-spacing:.055em}
+table{border-collapse:collapse;width:100%;white-space:nowrap;margin:10px 0}
+td,th{text-align:right;padding:7px 12px;border-bottom:1px solid var(--rule)}
+td{font-family:ui-monospace,monospace}
+td:first-child,th:first-child{padding-left:0;text-align:left}
+.scroller{overflow:auto;max-height:260px}
+button,select{background:none;color:inherit;font:inherit;border:1px solid #91a5a0;border-radius:4px;padding:5px 10px}
+button{cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid var(--accent)}
+nav{margin:20px 0 12px}
+#panels{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+img{width:100%;display:block;image-rendering:pixelated;margin:6px 0}
+p,footer{color:var(--muted)}
+footer{padding-top:15px;border-top:1px solid var(--rule);font-size:13px;overflow-wrap:anywhere}
+@media(max-width:660px){#panels{grid-template-columns:1fr}figure{max-width:384px}}
+</style>
+<main>
+<header><h1>sentar <span>Reference comparison</span></h1><b id="count"></b></header>
+<p>Green spans meet the selected image and motion thresholds. Shared scenery and similar play can align.
+All buttons shown come from the supplied movie. These results cannot establish how anyone played.</p>
+<div class="row"><small id="first"></small><small>Recording · pictures</small><small id="last"></small></div>
+<div id="timeline"><i id="cursor" hidden></i></div>
+<div class="scroller">
+<table><thead><tr><th>Recording</th><th>Reference</th><th>Pictures</th><th>Distinct changes</th><th>Motion overlap</th><th>RGB error</th></tr></thead><tbody></tbody></table>
+</div>
+<p id="criteria"></p>
+<section hidden>
+<nav><h2>Selected comparisons</h2><div class="row"><button id="prev">Previous</button>
+<select id="choose" aria-label="Sample picture"></select><button id="next">Next</button></div></nav>
+<div id="panels">
+<figure><figcaption>Recording</figcaption><img alt="Observed picture"></figure>
+<figure><figcaption>Reference replay</figcaption><img alt="Aligned reference"></figure>
+<figure><figcaption>Difference ×4</figcaption><img alt="Maximum channel difference"></figure>
+</div>
+<p aria-live="polite" id="detail"></p>
+</section>
+<footer id="hash"></footer>
+</main>
+<script id="model" type="application/json">__MODEL__</script>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const {first,count,segments,samples,settings,reference} = JSON.parse($("#model").textContent);
+const percent = n => (n * 100).toFixed(1) + "%";
+const position = n => percent((n-first)/count);
+$("#first").textContent = first;
+$("#last").textContent = first+count-1;
+$("#hash").textContent = "Reference SHA-256  " + reference;
+$("#count").textContent = segments.length + (segments.length===1 ? " span" : " spans") + " for review";
+$("#criteria").textContent = "At least " + settings.min_run + " consecutive pictures and " + settings.min_motion +
+  " distinct changing pictures. Minimum motion overlap " + percent(settings.min_motion_score) +
+  ". Maximum mean RGB error per picture " + settings.max_mae + ".";
+for(const s of segments){
+  const band = document.createElement("span");
+  band.style.left = position(s.video_start);
+  band.style.width = percent(s.pictures/count);
+  $("#timeline").append(band);
+  const tr = $("tbody").insertRow();
+  for(const v of [s.video_start+"–"+s.video_end,s.movie_start+"–"+s.movie_end,s.pictures,
+                  s.distinct_motion,percent(s.motion_score),s.mean_mae.toFixed(3)]){
+    tr.insertCell().textContent = v;
+  }
+}
+const choice = $("#choose");
+function show(i){
+  const {row,images} = samples[i];
+  $("#prev").disabled = i===0;
+  $("#next").disabled = i+1===samples.length;
+  choice.selectedIndex = i;
+  $("#cursor").hidden = false;
+  $("#cursor").style.left = position(row.video_frame);
+  document.querySelectorAll("img").forEach((image,j)=>image.src=images[j]);
+  const score = row.motion_score===null ? "insufficient change" : percent(row.motion_score) + " motion overlap";
+  $("#detail").textContent = "Picture " + row.video_frame + " ↔ movie row " + row.movie_frame +
+    "  ·  reference pad " + row.reference_pad + "  ·  " + score + "  ·  RGB error " + row.mae.toFixed(3);
+}
+if(samples.length){
+  $("section").hidden=false;
+  for(const s of samples) choice.add(new Option("Picture " + s.row.video_frame));
+  choice.onchange = ()=>show(choice.selectedIndex);
+  $("#prev").onclick = ()=>show(choice.selectedIndex-1);
+  $("#next").onclick = ()=>show(choice.selectedIndex+1);
+  show(0);
+}
+</script>
+</html>

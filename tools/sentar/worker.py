@@ -74,7 +74,8 @@ def remote(capture, options, attachments):
     capture.file.seek(0)
     reply = subprocess.run(command, cwd=ROOT, stdin=capture.file, stdout=subprocess.PIPE, check=True)
     report, text, gallery = json.loads(reply.stdout)
-    if report["picture_count"] != len(capture.index) or report["capture_sha256"] != capture.signature.hexdigest():
+    count = report.get("requested_pictures", report["picture_count"])
+    if count != len(capture.index) or report["capture_sha256"] != capture.signature.hexdigest():
         raise ValueError("builder received different pictures or timestamps")
     for name, info in attachments.items():
         key = "rom_archive" if name == "rom" and "rom_archive_sha256" in report else name

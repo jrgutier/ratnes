@@ -147,13 +147,34 @@ class Search:
         self.exhaustive = options.exhaustive is not None
         self.stats = dict(trials=0, forecast_steps=0, peak_states=1, pruned=0, batch_prunes=0)
         self.failure = None
+        self.terminal = False
+        self.schedule = None
+
+    def finish_leaf(self, table, node):
+        """Count a complete history. No successor will ever read its savestate."""
+        prior = table.get(None)
+        if prior is None or node.rank() < prior.rank():
+            node.state = self.machine.save()
+            table[None] = node
+            if prior is None:
+                return
+            # Preserve the first incoming edge of the preferred witness.
+            edges = prior.trace.parents
+            edges.append(node.trace.parents[0])
+            edges[0], edges[-1] = edges[-1], edges[0]
+            node.trace.parents = edges
+            node, prior = prior, node
+        else:
+            prior.trace.parents.extend(node.trace.parents)
+        prior.ways += node.ways
+        prior.directions = prior.directions.union(node.directions)
 
     def insert(self, table, parent, i, pad, count, video, chain):
         value = self.matcher.compare(i, video)
         self.stats["trials"] += 1
         if value is None:
             return
-        state = self.machine.save() if count else parent.state
+        state = self.machine.save() if count and not self.terminal else parent.state
         trace = Trace(parent.trace.end + count, [(parent.trace, pad)])
         # In exhaustive mode rank representatives by the smallest sufficient
         # per-picture budget. Every continuation takes max(prefix, suffix).
@@ -165,17 +186,22 @@ class Search:
                     opposed=parent.opposed + count * opposing(pad))
         if self.exhaustive:
             node.directions = parent.directions.append(pad, value)
-        merge(table, node)
+        if self.terminal:
+            self.finish_leaf(table, node)
+        else:
+            merge(table, node)
 
     def expand(self, frontier, i):
         table = {}
+        self.terminal = (self.exhaustive and self.options.fold_final and
+                         i == len(self.matcher.groups) - 1)
         batch = max(self.options.max_states, 2 * self.options.beam)
         for parent in frontier:
             drift = parent.trace.end - i
-            slack = self.options.jitter if i and self.matcher.groups[i] else 0
+            slack = self.options.jitter if i > getattr(self.options, "lead", 0) and self.matcher.groups[i] else 0
             if slack and drift > -slack:
                 self.insert(table, parent, i, parent.pad, 0, parent.video, parent.chain)
-            for pad in self.options.pads:
+            for pad in self.schedule[i] if self.schedule else self.options.pads:
                 video = self.machine.branch(parent.state, pad)
                 chain = extend(parent.chain, video)
                 self.insert(table, parent, i, pad, 1, video, chain)
@@ -214,7 +240,8 @@ class Search:
                 break
             self.machine.restore(node.state)
             for step in range(i + 1, end):
-                video = self.machine.play(node.pad)
+                forced = self.schedule and len(self.schedule[step]) == 1
+                video = self.machine.play(self.schedule[step][0] if forced else node.pad)
                 self.stats["forecast_steps"] += 1
                 node.forecast += self.matcher.compare(step, video) / (2 ** (step - i))
                 if len(finalists) == width and (node.rank(), ordinal) >= finalists[-1][:2]:

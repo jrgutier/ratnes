@@ -12,6 +12,35 @@ A mismatch can come from timing, an unmodelled button combination, a different R
 power-on state, palette, camera or a search that discarded the right branch.
 **Never use a match or a mismatch alone to accuse a player.**
 
+## Choose the evidence
+
+| What you have | What to try | Output |
+|---|---|---|
+| A recording and matching ROM | `python3 tools/sentar game.nes capture.mp4 --frames 120 -o guess.rnm` | A beam-search hypothesis checked by fresh replay |
+| A clean, long emulator capture | Add `--track 0 --keep-prefix --fps native` | A movie matching the measured pixels up to the first unresolved mismatch |
+| A known opening somewhere in a stream | `python3 tools/sentar sync game.nes video.mp4 --prefix opening.rnm -o times.json` | Candidate video and movie rows and presentation times |
+| A readable controller display | Add `--display profile.json` | A movie based on the display with gaps identified |
+| A possible source TAS | `python3 tools/sentar scan game.nes clip.mp4 --tas reference.fm2 -o scan.json --review scan.html` | Intervals to review against a supplied movie |
+
+### A complete public recording
+
+With [Kryisu’s recorded 4:57.976](https://archive.org/details/4-57_20261130),
+the visible controller and frame counter let sentar reconstruct a full game.
+The first 11 movie rows were assumed idle. The profile read 19,180 distinct
+controller rows, with 264 repeated pictures and 296 gaps. A fresh replay
+reached the ending with 107,850 points. The [display profile](examples/kryisu.json)
+describes this particular video layout and counter font.
+
+```sh
+python3 tools/sentar 'Super Mario Bros. + Duck Hunt (USA).nes' '4 57.mp4' \
+  --skip 74 --start 11 --display tools/sentar/examples/kryisu.json \
+  --beam 2 --lookahead 8 -o recovered.rnm --review recovered.html
+```
+
+The standalone Super Mario Bros. ROM with a different title wait reached 8-2
+before diverging. The cartridge, menu inputs and start time matter even when the
+opening level looks identical.
+
 [Experiments and reproduction commands](experiments.md) include 270-frame
 recoveries from ratnes and Mesen, a simulated off-axis recording, a two-player
 clip and an exhaustive test of whether two pictures require opposing directions.

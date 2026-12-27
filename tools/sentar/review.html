@@ -148,10 +148,11 @@ const el = id => document.getElementById(id);
 const write = (id, value) => { el(id).textContent = value; };
 const fmt = x => x.toFixed(2);
 const peak = samples.findIndex(s => s.picture.video_frame === summary.worst_video_frame);
-const unchecked = ["candidate", "first_match"].includes(data.history_scope);
+const unchecked = ["candidate", "first_match", "display"].includes(data.history_scope);
 write("mode", data.region.toUpperCase() + "  /  " +
   (data.mode === "candidate" ? "Candidate replay" : data.mode + " search") +
-  (data.mode === "backtrack" ? "  /  tile MAE ≤ " + data.tile_limit : ""));
+  (data.tile_limit !== undefined ? "  /  tile MAE ≤ " + data.tile_limit : "") +
+  (data.requested ? "  /  prefix only, " + data.requested + " pictures requested" : ""));
 write("mean", fmt(summary.mean_mae));
 write("worst", fmt(summary.worst_tile_mae));
 write("exact", summary.exact_pictures + " / " + data.picture_count);
@@ -196,6 +197,7 @@ write("scope", {
   all_matches:"Alternatives come from all matching histories within the specified bounds.",
   first_match:"Search stopped at the first matching movie. Other inputs may also fit.",
   candidate:"Only the supplied movie was checked. Inspect the differences against the recording.",
+  display:"Buttons come from an unverified on-screen display. Gaps and conflicts are resolved by replay.",
   retained_ties:"Alternatives come from tied branches retained by the beam. Other inputs may also fit.",
   sampled_edits:"Individual alternatives preserve every sampled replay picture. An asterisk marks those changing an unsampled picture.",
   single_edits:"Each alternative preserves every replay picture when changed alone. Combined edits can differ."

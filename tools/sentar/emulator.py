@@ -28,7 +28,7 @@ def record_prefix(command, options, path, capture):
         start = options.start
         if options.candidate:
             start = start or 0
-            count = len(capture.timeline(pipe.region))
+            count = len(capture.timeline(pipe.region)) + options.lead
             if start + count > pipe.movie_total:
                 raise ValueError("candidate ends before the last selected picture")
             advance(pipe, start + count)

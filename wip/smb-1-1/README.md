@@ -1,8 +1,8 @@
 # Super Mario Bros. 1-1: the unfinished part of the lower-bound proof
 
 State: 25 December 2026. **This is work in progress. Nothing in this folder is a result yet.**
-The proved public bound is still [`372` frames](../../docs/optimality.md). The fastest run we know
-needs [`3,416`](../../runs/README.md).
+The separate [428-frame check](../../docs/optimality.md#the-428-frame-check) on 27 December
+extended the opening bound. The published [3,416-frame run](../../runs/README.md) gives an upper bound.
 
 It is here so that others can go on with it. If you close one of the open pieces, or find a
 mistake in a closed one, please say so in
@@ -13,7 +13,7 @@ mistake in a closed one, please say so in
 The question: how many frames after the first Start press does *Super Mario Bros.* (World, NTSC)
 need at least until it shows its ending, whatever both players press in every CPU cycle?
 
-`372` covers the first screens of 1-1. The pieces here cover the whole of 1-1 up to the first step
+The earlier `372`-frame proof covers the first screens of 1-1. The pieces here cover the whole of 1-1 up to the first step
 of control in 1-2. Joined, they should give
 
 | Chain | Reaches | Counts | Bound |
@@ -56,7 +56,7 @@ writer found no way out of its table; that proves nothing.
 
 | Piece | From → to | State | Where |
 | --- | --- | --- | --- |
-| `p152` | first Start press → control in 1-1 | accepted, 152 steps (part of the public 372) | release |
+| `p152` | first Start press → control in 1-1 | accepted, 152 steps (also used in the 372-frame proof) | release |
 | `S0` | first step of control, on page 0 and on page 5, with the interrupt pending or not | accepted, four books | release |
 | **`O1`** | play outdoors until the loader has drawn column 66 | **open** | [outdoors-1](outdoors-1/) |
 | **`O2`** | play outdoors from there to the pipe, the pole or a lost life; also the restart on page 5 and the way back from the bonus room on page 10 | **open.** One page of flat ground (loader page `0A`) is accepted, from one planted start | [outdoors-2](outdoors-2/) |

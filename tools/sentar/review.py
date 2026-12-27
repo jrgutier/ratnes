@@ -74,6 +74,10 @@ def page(report, gallery):
     if "constraints" in report:
         model.update(constraints=report["constraints"], tolerance=report["settings"]["exhaustive"],
                      outliers=report["settings"]["outliers"], pad_count=len(report["pads"]))
-    model.update(samples=samples, first=report["pictures"][0]["video_frame"], input_count=len(report["inputs"]))
+    observations = [[] for _ in report["inputs"]]
+    for picture in report["pictures"]:
+        observations[picture["movie_frame"] - report["start_frame"]].append(picture["video_frame"])
+    model.update(samples=samples, first=report["pictures"][0]["video_frame"],
+                 input_count=len(report["inputs"]), inputs=report["inputs"], observations=observations)
     template = Path(__file__).with_name("review.html").read_text(encoding="utf-8")
     return template.replace("__MODEL__", json.dumps(model, allow_nan=False).replace("<", "\\u003c"))

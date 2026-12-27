@@ -27,16 +27,39 @@ python3 tools/sentar game.nes capture.mp4 --frames 120 --refine 1 -o guess.rnm -
 python3 tools/video export game.nes -m guess.rnm -o replay.mp4
 ```
 
-On a Mac with the project's [builder](../builder.sh), use a trusted ROM already on the
-builder. Build once, then decode locally and send the selected screen pictures in one
-builder session. The ROM and optional prefix paths refer to the builder, and the
-recording and output paths are local. The builder receives no audio. Use `TMPDIR`
-on a volume with room for the compressed frame cache.
+On a Mac with the project's [builder](../builder.sh), build once and then run
+sentar with `--builder`. It decodes locally and sends just the selected screen
+pictures, timestamps, video hash and search parameters to one builder session.
+Keep recordings and outputs outside the checkout if you want the original
+files to stay local. Use trusted inputs with the development
+build and set `TMPDIR` on a volume with room for the compressed frame cache.
 
 ```sh
 tools/builder.sh dev
 python3 tools/sentar --builder /games/game.nes capture.mp4 --frames 120 --refine 1 -o guess.rnm
 ```
+
+By default the ROM and optional prefix paths refer to files already on the
+builder. Use `--send-rom` or `--send-prefix` to opt into transferring the
+corresponding local file to that builder. Each flag sends the **entire** file,
+even if you select just a few rows of a prefix. The worker checks its SHA-256 and
+stores it in the sandbox's temporary directory. Keep ROMs outside the checkout.
+As usual, the builder also copies the working tree with its normal exclusions.
+
+```sh
+export TMPDIR="$(mktemp -d "$HOME/nas/mini/scratch/sentar.XXXXXXXX")"
+python3 tools/sentar --builder --send-rom ~/games/game.nes ~/Movies/capture.mp4 \
+    --frames 120 --crop auto --refine 1 -o "$TMPDIR/opening.rnm" --review "$TMPDIR/opening.html"
+python3 tools/sentar --builder --send-rom ~/games/game.nes ~/Movies/capture.mp4 \
+    --prefix "$TMPDIR/opening.rnm" --send-prefix --skip 120 --frames 120 --crop auto \
+    --refine 1 -o "$TMPDIR/extended.rnm" --review "$TMPDIR/extended.html"
+```
+
+This continuation assumes adjacent clips at one picture per console frame.
+Check the timestamp map and crop for each clip. A different opening that looks
+equally good can change later play. Rerun a longer overlapping interval if the
+second clip diverges. The shared builder normally times out after 900 seconds.
+Start with short clips, especially with a large alphabet or `--refine`.
 
 All output files must be new. `--report PATH` moves the JSON. All indices are zero-based.
 The movie includes the known opening. Inferred rows start at `start_frame` in the report.
@@ -188,9 +211,14 @@ Use the arrow keys or click the error bars. Each bar represents the highest
 8×8 tile error in one interval, up to 16 intervals over the clip. The display
 opens at the largest error and shows the registered recording, verified replay
 and amplified channel differences. Excluded pixels are gray. The illustrated
-pad is the input on that movie row, which may affect a later picture. The HTML
-contains screen images. The JSON contains measurements for **every** picture
-and no images.
+pad starts on that movie row, which may affect a later picture.
+
+The controller history below the pictures includes **every** inferred row.
+Click a column, use the slider or type a movie row to inspect it. Stripes mean
+the reported alternatives disagree on a button. Orange marks a missing picture.
+Browsing inputs keeps the picture panels fixed. Choose “Back to shown picture”
+to return to the associated input. The HTML embeds screen images and inputs.
+The JSON contains measurements for **every** picture and no images.
 
 - Exit 0 and `status: replayed` mean a new ratnes process replayed the movie and
   matched the search's chain of raw frame hashes, final saved bytes and picture

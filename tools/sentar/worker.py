@@ -1,17 +1,88 @@
-"""Linux half of --builder. No FFmpeg or shared writable directory needed."""
+"""Send normalized pictures to the project's builder and run a single local solver there."""
 from argparse import Namespace
+import hashlib
 import json
+from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
 from tools.video.pipe_client import PipeClientError
 from .capture import Capture
-from .replay import solve
+from .replay import ROOT, solve
+
+
+def stage_inputs(options, stream):
+    """Only include files the caller explicitly selected for transfer."""
+    attachments = {}
+    for name in ("rom", "prefix"):
+        if not getattr(options, "send_" + name):
+            continue
+        path = Path(getattr(options, name))
+        if not path.is_file():
+            raise ValueError(f"expected a regular file for {name}")
+        start = stream.tell()
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1 << 20), b""):
+                stream.write(chunk)
+                digest.update(chunk)
+        size = stream.tell() - start
+        if not size:
+            raise ValueError(f"empty {name}")
+        attachments[name] = dict(size=size, sha256=digest.hexdigest())
+    return attachments
+
+
+def receive_inputs(options, stream, folder):
+    """Store transferred inputs in the sandbox's private, temporary /tmp."""
+    for name in ("rom", "prefix"):
+        if name not in options.attachments:
+            continue
+        info = options.attachments[name]
+        suffix = ".nes" if name == "rom" else (".fm2" if options.prefix.endswith(".fm2") else ".rnm")
+        path = Path(folder, name + suffix)
+        digest = hashlib.sha256()
+        left = info["size"]
+        with path.open("xb") as dest:
+            while left > 0:
+                chunk = stream.read(min(1 << 20, left))
+                if not chunk:
+                    raise ValueError(f"truncated {name} in builder input")
+                dest.write(chunk)
+                digest.update(chunk)
+                left -= len(chunk)
+        if digest.hexdigest() != info["sha256"]:
+            raise ValueError(f"{name} changed during transfer")
+        setattr(options, name, str(path))
+
+
+def remote(capture, options, attachments):
+    args = vars(options).copy()
+    for key in ("output", "report", "video"):
+        del args[key]
+    args["attachments"] = attachments
+    for name in attachments:
+        args[name] = name + Path(args[name]).suffix.lower()
+    args["review"] = bool(options.review)
+    args["ratnes"] = args["ratnes"] or "/work/build/ratnes-dev"
+    command = ["tools/builder.sh", "run", "env", "TMPDIR=/work", "python3", "-B",
+               "-m", "tools.sentar.worker", json.dumps(args)]
+    capture.file.seek(0)
+    reply = subprocess.run(command, cwd=ROOT, stdin=capture.file, stdout=subprocess.PIPE, check=True)
+    report, text, gallery = json.loads(reply.stdout)
+    if report["picture_count"] != len(capture.index):
+        raise ValueError("builder received a different number of pictures")
+    for name, info in attachments.items():
+        if report[name + "_sha256"] != info["sha256"]:
+            raise ValueError(f"builder used a different {name}")
+    return report, text, gallery
 
 
 def main():
     options = Namespace(**json.loads(sys.argv[1]))
-    with tempfile.TemporaryFile() as scratch:
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder, tempfile.TemporaryFile() as scratch:
+        receive_inputs(options, sys.stdin.buffer, folder)
         capture = Capture(scratch)
         capture.receive(sys.stdin.buffer)
         result = solve(capture, options)

@@ -13,9 +13,10 @@ import tempfile
 from tools.video.movie_util import PAD_ORDER
 from tools.video.pipe_client import PipeClientError
 from .capture import Capture, HEIGHT, WIDTH, decode, digest
-from .replay import ROOT, solve
+from .replay import solve
 from .review import page
 from .search import opposing
+from .worker import remote, stage_inputs
 
 
 def pads(text):
@@ -64,13 +65,15 @@ def arguments():
     parser = argparse.ArgumentParser(prog="sentar", description=(
         "Infer player-one inputs from video using ratnes. A replay is not a cheating verdict."),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    parser.add_argument("rom", help="ROM path, on the Linux builder if using --builder")
+    parser.add_argument("rom", help="ROM path (use --send-rom for a local file with --builder)")
     parser.add_argument("video", help="local recording")
     parser.add_argument("-o", "--output", required=True, type=Path, help="new .rnm file")
     parser.add_argument("--report", type=Path, help="new JSON report (default beside movie)")
     parser.add_argument("--review", type=Path, metavar="FILE.html", help="write a visual comparison offline")
     parser.add_argument("--ratnes", help="path to the ratnes executable")
     parser.add_argument("--builder", action="store_true", help="decode here and solve via tools/builder.sh")
+    parser.add_argument("--send-rom", action="store_true", help="transfer a local ROM to the builder sandbox")
+    parser.add_argument("--send-prefix", action="store_true", help="transfer the local --prefix to the builder sandbox")
     parser.add_argument("--progress", type=int, default=100, metavar="N", help="report every N steps, 0 to mute")
     source = parser.add_argument_group("recording")
     source.add_argument("--skip", type=int, default=0, help="discard this many video pictures first")
@@ -87,7 +90,7 @@ def arguments():
                         help="exclude a rectangle in NES coordinates, repeatable")
     source.add_argument("--shift", type=int, default=0, help="allow this many pixels of translation (0-4)")
     search = parser.add_argument_group("input search")
-    search.add_argument("--prefix", help="known .rnm or .fm2 opening, on the same host as the ROM")
+    search.add_argument("--prefix", help="known .rnm or .fm2 opening, on the builder unless sent explicitly")
     search.add_argument("--start", type=int, help="known movie rows or idle frames before picture 0")
     search.add_argument("--find-start", type=int, default=0, metavar="N", help="try 0..N additional idle frames")
     search.add_argument("--pads", type=pads, default="common",
@@ -118,6 +121,10 @@ def check_corners(parser, coordinates):
 
 
 def validate(parser, opts):
+    if (opts.send_prefix or opts.send_rom) and not opts.builder:
+        parser.error("--send-rom and --send-prefix require --builder")
+    if opts.send_prefix and not opts.prefix:
+        parser.error("--send-prefix requires --prefix")
     for name in ("skip", "start", "progress", "find_start", "lookahead", "jitter", "refine"):
         if (getattr(opts, name) or 0) < 0:
             parser.error(f"--{name.replace('_', '-')} must be nonnegative")
@@ -157,23 +164,6 @@ def validate(parser, opts):
     for path in paths:
         if path.exists() or path.is_symlink() or not path.parent.is_dir():
             parser.error(f"choose a new file in an existing directory for {path}")
-
-
-def remote(capture, options):
-    # Transfer only the normalized screen pictures and solver parameters.
-    args = vars(options).copy()
-    for key in ("output", "report", "video"):
-        del args[key]
-    args["review"] = bool(options.review)
-    args["ratnes"] = args["ratnes"] or "/work/build/ratnes-dev"
-    command = ["tools/builder.sh", "run", "env", "TMPDIR=/work", "python3", "-B",
-               "-m", "tools.sentar.worker", json.dumps(args)]
-    capture.file.seek(0)
-    reply = subprocess.run(command, cwd=ROOT, stdin=capture.file, stdout=subprocess.PIPE, check=True)
-    report, text, gallery = json.loads(reply.stdout)
-    if report["picture_count"] != len(capture.index):
-        raise ValueError("builder received a different number of pictures")
-    return report, text, gallery
 
 
 def publish(options, report, text, gallery):
@@ -228,9 +218,13 @@ def main(argv=None):
     try:
         options.video_sha256 = digest(options.video)
         with tempfile.TemporaryFile() as scratch:
+            attachments = stage_inputs(options, scratch)
             capture = Capture(scratch)
             decode(capture, options)
-            result = (remote if options.builder else solve)(capture, options)
+            if options.builder:
+                result = remote(capture, options, attachments)
+            else:
+                result = solve(capture, options)
         return publish(options, *result)
     except subprocess.CalledProcessError as exc:
         print(f"sentar: {exc.cmd[0]} exited with status {exc.returncode}", file=sys.stderr)

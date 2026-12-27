@@ -304,3 +304,63 @@ of 72, increasing the outlier budget can only add matches.
 
 The gap is only **39 pixels** on a 61,440-pixel screen. The setup, initial state,
 timing and image model matter. These counts are properties of the fixed experiment.
+
+### A calibration failure
+
+We kept the channel tolerance at 72 and tried learning the pixel budget from
+the 35 previous pictures in the Mesen recording. We replayed the known idle
+inputs on rows 160–194 and took the largest observed outlier count, **166**.
+The detected crop was the same throughout. Only the last two calibration
+pictures had any outliers, with counts of 163 and 166.
+
+```sh
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/mesen-encode.mp4" --crop auto --prefix "$movie" \
+    --start 160 --skip 160 --frames 35 --exhaustive 72 --outliers 61439 --pads . \
+    -o "$TMPDIR/calibration.rnm"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/mesen-encode.mp4" --crop auto --prefix "$movie" \
+    --start 195 --skip 195 --frames 2 --exhaustive 72 --outliers 166 --progress 1 \
+    --pads all --max-states 32768 -o "$TMPDIR/heldout.rnm"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/mesen-encode.mp4" --crop auto --prefix "$movie" \
+    --start 195 --skip 195 --frames 2 --exhaustive 72 --outliers 512 --progress 1 \
+    --pads all --max-states 32768 --review "$TMPDIR/mesen-margin.html" -o "$TMPDIR/mesen-margin.rnm"
+```
+
+The second command exits 1 with `No match under the specified constraints at
+movie frame 196`. **Every pair, including the source pair, was rejected.**
+Sixteen calibration frames (177–192) were solid colors before encoding. Earlier
+footage can be unrepresentative even in the same recording a few frames away.
+
+The last command measures the gap after this failure. The smallest budget was
+**179** with unrestricted inputs and **217** without opposing directions.
+The calibration missed by 13 pixels. Adjusting the bound after seeing these
+numbers would fit the example, but would give no estimate of the false positive
+rate. Use representative known controls, including ordinary legal runs, to
+measure that rate before making any decisions about a run.
+
+### A control with no opposing directions
+
+Repeat the Mesen capture with exactly one change to the source. After decoding
+the FM2, set `pad_rows[195] = (0x82, 0)` instead of `(0xc2, 0)`, releasing
+Left while holding Right+B. None of the 270 input rows now have opposing
+directions. The two uncompressed Mesen recordings first differ at picture 196.
+Use the same noise and encoder settings as before.
+
+```sh
+ffmpeg -nostdin -v error -i "$TMPDIR/control-local.mkv" \
+    -vf 'scale=640:480:flags=neighbor,pad=854:480:106:0,noise=alls=6:allf=t+u' \
+    -pix_fmt yuv420p -c:v libx264 -crf 24 "$TMPDIR/control-encode.mp4"
+python3 -B tools/sentar --builder "$rom" "$TMPDIR/control-encode.mp4" --crop auto --prefix "$movie" \
+    --start 195 --skip 195 --frames 2 --exhaustive 72 --outliers 512 --progress 1 \
+    --pads all --max-states 32768 --review "$TMPDIR/control-margin.html" -o "$TMPDIR/control-margin.rnm"
+```
+
+| Recording | Minimum budget, all pairs | Minimum budget, no opposites |
+| --- | ---: | ---: |
+| Noisy ratnes, original | 183 | 222 |
+| Noisy Mesen, original | 179 | 217 |
+| Noisy Mesen, control | 174 | 174 |
+
+At the 200-pixel budget selected on ratnes, both versions of the Mesen
+recording admit a replay. Only the control admits a replay with no opposing
+directions. This is one controlled pair of examples, with a known opening and
+a single changed button. It cannot establish how a recording was produced.

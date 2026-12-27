@@ -25,6 +25,7 @@ from tools.sentar.refine import Sweep
 from tools.sentar.review import Gallery
 from tools.sentar.search import Node, Search, Solution, Trace
 from tools.sentar.vision import View, Observation, Renderer, packed, _HIGH
+from tools.sentar.worker import receive_inputs, stage_inputs
 from tools.video.movie_util import format_pad_str
 from tools.video.pipe_client import PipeSession, pixels_to_rgb24
 
@@ -114,6 +115,8 @@ class SentarReplay(unittest.TestCase):
         payload = html.split('<script id="model" type="application/json">')[1].split("</script>")[0]
         model = json.loads(payload)
         self.assertEqual(model["movie_sha256"], report["movie_sha256"])
+        self.assertEqual(model["inputs"], report["inputs"])
+        self.assertEqual(model["observations"], [[0], [1]])
         self.assertEqual(len(model["samples"]), 2)
         for i, sample in enumerate(model["samples"]):
             self.assertEqual(sample["row"], report["inputs"][i])
@@ -293,7 +296,8 @@ class SentarReplay(unittest.TestCase):
 
     def test_low_rate_audit_distinguishes_unrecorded_effects(self):
         pictures = frames(self.rom, [1, 0, 1])[::2]
-        report = self.run_clip(pictures, "--fps", 30, "--pads", ".,A", "--audit")
+        output = self.folder / "audit.html"
+        report = self.run_clip(pictures, "--fps", 30, "--pads", ".,A", "--audit", "--review", output)
         self.assertEqual(report["history_scope"], "sampled_edits")
         self.assertEqual(report["histories"], "2")
         self.assertEqual(report["refinement"]["raw_histories"], 1)
@@ -301,6 +305,8 @@ class SentarReplay(unittest.TestCase):
         self.assertEqual(missing["possible"], ["........", ".......A"])
         self.assertEqual(missing["raw_possible"], [missing["pad"]])
         self.assertEqual(missing["common"], ".......?")
+        payload = output.read_text().split('<script id="model" type="application/json">')[1].split("</script>")[0]
+        self.assertEqual(json.loads(payload)["observations"], [[0], [], [1]])
 
 
 class SentarVideo(unittest.TestCase):
@@ -312,6 +318,7 @@ class SentarVideo(unittest.TestCase):
             movie = Path(folder, "out.rnm")
             for extra in (["--corners", "0,0,30,0,30,30,0,30"], ["--pads", "X"],
                           ["--exhaustive", "0", "--jitter", "1"], ["--outliers", "1"],
+                          ["--send-rom"], ["--builder", "--send-prefix"],
                           ["--report", str(movie)], ["--review", str(movie)]):
                 cmd = [sys.executable, "-B", str(SENTAR), "x", "y", "-o", str(movie), *extra]
                 done = subprocess.run(cmd, capture_output=True, text=True)
@@ -323,6 +330,30 @@ class SentarVideo(unittest.TestCase):
             self.assertEqual(done.returncode, 2)
             self.assertIn("choose a new file", done.stderr)
             self.assertEqual(movie.read_text(), "prior work")
+
+    def test_builder_transfers_only_selected_inputs_and_checks_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "opening.fm2"
+            source.write_bytes(b"example")
+            options = self.options("--builder", "--prefix", str(source))
+            payload = io.BytesIO()
+            self.assertEqual(stage_inputs(options, payload), {})
+            self.assertEqual(payload.getvalue(), b"")
+            options.send_prefix = True
+            options.attachments = stage_inputs(options, payload)
+            self.assertEqual(set(options.attachments), {"prefix"})
+            self.assertEqual(payload.getvalue(), source.read_bytes())
+            for bad in (b"wrong!!", b"exa"):
+                with tempfile.TemporaryDirectory(dir=folder) as dst, self.assertRaises(ValueError):
+                    receive_inputs(options, io.BytesIO(bad), dst)
+            payload.write(b"next")
+            payload.seek(0)
+            receive_inputs(options, payload, folder)
+            self.assertEqual(payload.read(), b"next")
+            self.assertEqual(Path(options.prefix).read_bytes(), b"example")
+            self.assertEqual(Path(options.prefix).suffix, ".fm2")
+            self.assertEqual(options.rom, "game.nes")
 
     def test_channel_loss_and_emphasis(self):
         lut = [bytes([i >> 8, i & 255, i % 79]) for i in range(512)]

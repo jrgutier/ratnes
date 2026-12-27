@@ -40,7 +40,26 @@ img{display:block;width:100%;image-rendering:pixelated;aspect-ratio:256 / 240}
 kbd{display:block;font-size:13px;line-height:24px;border:1px solid var(--line);padding:0 7px;color:var(--muted);border-radius:4px}
 kbd.on{border-color:var(--accent);background:var(--accent);color:white;font-weight:700}
 kbd.mixed{border-style:dashed}
-#alternatives{overflow-wrap:anywhere;line-height:1.8}
+#alternatives{overflow-wrap:anywhere;line-height:1.8;max-height:8em;overflow:auto}
+#browse{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#browse input{width:7em;color:var(--ink);font:14px ui-monospace,monospace;border:1px solid var(--line);
+  padding:6px;border-radius:4px;background:transparent}
+#legend,#alignment{color:var(--muted);font-size:13px;margin:10px 0}
+#legend{display:flex;gap:14px;flex-wrap:wrap}
+#legend i{display:inline-block;width:11px;height:11px;margin-right:5px;vertical-align:-1px}
+#history{display:grid;grid-template-columns:52px 1fr;gap:8px}
+#labels,.strip{display:grid;grid-template-rows:repeat(9,15px);gap:2px}
+#labels{color:var(--muted);font:600 11px/15px system-ui,sans-serif;text-align:right}
+#roll{display:flex;gap:1px}
+.strip{border:none;flex:1;min-width:0;max-width:44px;padding:0}
+.strip[aria-pressed=true]{outline:2px solid var(--ink);z-index:1}
+.strip:hover{outline:2px solid var(--gold);z-index:2}
+i.up{background:#e1e5de}
+i.down{background:var(--accent)}
+i.uncertain{background-image:repeating-linear-gradient(-45deg,transparent 0 3px,#819b9b 3px 5px)}
+i.missing{background:var(--gold)}
+i.present{background:#a9b9b8}
+#seek{accent-color:var(--accent);flex:1;min-width:56px;margin:12px 0}
 #bounds{margin-top:16px;border-left:3px solid var(--accent);padding:4px 14px}
 footer{border-top:1px solid var(--line);margin-top:20px;padding:16px 0;color:var(--muted);font-size:13px}
 footer code{overflow-wrap:anywhere}
@@ -78,7 +97,21 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
     <figure><figcaption>Difference</figcaption><div class="screen"><img alt="Absolute difference heat map"><i class="tile"></i></div></figure>
   </div>
   <p id="stats"></p>
-  <h2>Candidate input</h2>
+  <div class="row">
+    <h2>Controller history</h2>
+    <div id="browse">
+      <label>Movie row <input id="jump" type="number" step="1"></label>
+      <button id="follow">Back to shown picture</button>
+    </div>
+  </div>
+  <div id="legend">
+    <span><i class="down"></i>Pressed</span><span><i class="up"></i>Released</span>
+    <span><i class="up uncertain"></i>Alternatives differ</span><span><i class="missing"></i>No picture</span>
+  </div>
+  <div id="history"><div id="labels"></div><div id="roll" role="group" aria-label="Input rows"></div></div>
+  <div class="row"><small id="first-row"></small><input id="seek" type="range" aria-label="Browse movie rows">
+    <small id="last-row"></small></div>
+  <p id="alignment" aria-live="polite"></p>
   <div id="selected"></div>
   <p id="alternatives"></p>
   <p id="bounds" hidden></p>
@@ -126,11 +159,64 @@ write("scope", {
   sampled_edits:"Individual alternatives preserve every sampled replay picture. An asterisk marks those changing an unsampled picture.",
   single_edits:"Each alternative preserves every replay picture when changed alone. Combined edits can differ."
 }[data.history_scope]);
-let current = peak;
+const buttons = ["Right","Left","Down","Up","Start","Select","B","A"];
+const first = data.inputs[0].frame;
+const last = first + data.input_count - 1;
+const narrow = matchMedia("(max-width:740px)");
+let current = peak, selected = first, left = -1, right = -1;
+for (const id of ["seek","jump"]) {
+  el(id).min = first;
+  el(id).max = last;
+}
+write("first-row", first);
+write("last-row", last);
+for (const label of [...buttons,"Video"]) {
+  const span = document.createElement("span");
+  span.textContent = label;
+  el("labels").append(span);
+}
+function column(row) {
+  const b = document.createElement("button");
+  b.className = "strip";
+  b.tabIndex = -1;
+  b.title = "Movie row " + row.frame + " · " + (row.pad.replaceAll(".","") || "Idle");
+  b.setAttribute("aria-label", b.title);
+  b.onclick = () => browse(row.frame);
+  for (let k = 0; k < 8; k++) {
+    const cell = document.createElement("i");
+    cell.className = row.pad[k] === "." ? "up" : "down";
+    if (row.common[k] === "?") cell.classList.add("uncertain");
+    b.append(cell);
+  }
+  const video = document.createElement("i");
+  video.className = data.observations[row.frame - first].length ? "present" : "missing";
+  b.append(video);
+  return b;
+}
+function browse(frame) {
+  selected = Math.min(last, Math.max(first, Number.isInteger(frame) ? frame : selected));
+  el("jump").value = el("seek").value = selected;
+  const size = narrow.matches ? 28 : 64;
+  if (selected < left || selected > right) {
+    left = first + Math.floor((selected - first) / size) * size;
+    right = Math.min(last, left + size - 1);
+    el("roll").replaceChildren(...data.inputs.slice(left - first, right + 1 - first).map(column));
+  }
+  [...el("roll").children].forEach((b,k) => b.setAttribute("aria-pressed", String(k + left === selected)));
+  const frames = data.observations[selected - first];
+  const at = frames.length ? "Video " + frames.join(", ") : "No picture recorded";
+  el("follow").disabled = selected === samples[current].picture.movie_frame;
+  write("alignment", "Showing rows " + left + "–" + right + "   ·   Selected row " + selected + "   ·   " + at);
+  showPad(data.inputs[selected - first]);
+}
+el("seek").oninput = e => browse(e.target.valueAsNumber);
+el("jump").onchange = e => browse(e.target.valueAsNumber);
+el("follow").onclick = () => browse(samples[current].picture.movie_frame);
+narrow.addEventListener("change", () => { left = right = -1; browse(selected); });
 function choose(i) {
   if (i < 0 || i >= samples.length) return;
   current = i;
-  const {picture:p, row, images} = samples[i];
+  const {picture:p, images} = samples[i];
   write("position", "Video frame " + p.video_frame + "   /   Movie row " + p.movie_frame);
   write("index", (i + 1) + " / " + samples.length);
   el("prev").disabled = i === 0;
@@ -146,8 +232,11 @@ function choose(i) {
   });
   write("stats", "Mean error " + fmt(p.mae) + "   ·   Worst tile " + fmt(p.worst_tile_mae) +
     "   ·   Pixels differing " + p.different_pixels.toLocaleString() + "   ·   Shift (" + p.shift.join(", ") + ")");
+  browse(p.movie_frame);
+}
+function showPad(row) {
   el("selected").replaceChildren();
-  ["Right","Left","Down","Up","Start","Select","B","A"].forEach((label,k) => {
+  buttons.forEach((label,k) => {
     const key = document.createElement("kbd");
     key.textContent = label;
     if (row.pad[k] !== ".") key.classList.add("on");
@@ -163,6 +252,7 @@ function choose(i) {
   });
   write("alternatives", others.length ? "? marks differing buttons. Other choices · " + others.join(", ") :
     "No alternative found for this row.");
+  el("alternatives").scrollTop = 0;
 }
 samples.forEach(({picture:p},i) => {
   const button = document.createElement("button");
@@ -178,6 +268,7 @@ el("prev").onclick = () => choose(current - 1);
 el("next").onclick = () => choose(current + 1);
 el("peak").onclick = () => choose(peak);
 document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
   if (e.key === "ArrowLeft") choose(current - 1);
   if (e.key === "ArrowRight") choose(current + 1);
 });

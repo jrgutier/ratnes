@@ -98,17 +98,30 @@ def assignments(choices):
     return table
 
 
-def records(raw, columns, exact=False):
-    table = csv.DictReader(io.StringIO(raw.decode("utf-8")), delimiter="\t", strict=True)
-    names = table.fieldnames
+def _fields(reader, width):
+    for fields in reader:
+        if not fields:
+            continue
+        if len(fields) != width:
+            raise ValueError("wrong number of fields on line %d" % reader.line_num)
+        yield fields
+
+
+def table(raw, columns, exact=False):
+    """Read the header once and check every row before exposing its fields."""
+    reader = csv.reader(io.StringIO(raw.decode("utf-8")), delimiter="\t", strict=True)
+    names = next(reader, None)
     if not names or len(set(names)) != len(names) or not set(columns) <= set(names):
         raise ValueError("expected unique TSV columns including " + ", ".join(columns))
     if exact and set(columns) != set(names):
         raise ValueError("unexpected columns in a direct transfer table")
-    for row in table:
-        if None in row or None in row.values():
-            raise ValueError("wrong number of fields on line %d" % table.line_num)
-        yield row
+    return names, _fields(reader, len(names))
+
+
+def records(raw, columns, exact=False):
+    names, rows = table(raw, columns, exact)
+    for fields in rows:
+        yield dict(zip(names, fields))
 
 
 def arrivals(raw, menu=False):

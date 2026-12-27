@@ -224,19 +224,33 @@ def bitmap(positions):
     return int.from_bytes(bits, "little")
 
 
-def prices(data, labels, exclude, cutoffs):
-    """Build one bitmap per distinct requested threshold, in receiver order."""
+def _offers(data):
+    names, rows = frontier.table(data, ("label", "fee"))
+    label, price = names.index("label"), names.index("fee")
+    group = names.index("group") if "group" in names else None
     offers = {}
     groups = set()
-    for row in frontier.records(data, ("label", "fee")):
-        key = frontier.number(row["label"])
+    previous = offer = None
+    for row in rows:
+        key = frontier.number(row[label])
         if key in offers:
             raise ValueError("duplicate price label")
-        group = row.get("group", "")
-        if group:
-            groups.add(group)
-        offers[key] = (frontier.number(row["fee"]), group)
-    if set(offers) != set(labels):
+        name = row[group] if group is not None else ""
+        # Consecutive slots often share the same fee and group. Only reuse
+        # the tuple if the fee text itself has already passed validation.
+        if offer is None or row[price] != previous or name != offer[1]:
+            previous = row[price]
+            offer = (frontier.number(previous), name)
+            if name:
+                groups.add(name)
+        offers[key] = offer
+    return offers, groups
+
+
+def prices(data, labels, exclude, cutoffs):
+    """Build one bitmap per distinct requested threshold, in receiver order."""
+    offers, groups = _offers(data)
+    if offers.keys() != set(labels):
         raise ValueError("expected exactly one price for every receiver")
     if set(exclude) - groups:
         raise ValueError("unknown excluded group")

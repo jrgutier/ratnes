@@ -1,4 +1,5 @@
 """Reference checks for repeated continuation searches."""
+import csv
 import hashlib
 from pathlib import Path
 import random
@@ -138,6 +139,43 @@ class MaskPlan(unittest.TestCase):
         for extra in (b"", b"1\t2\n", b"2\t-1\n", b"2\t7\n3\t2\n"):
             with self.assertRaises(ValueError):
                 plans.prices(b"label\tfee\n1\t3\n" + extra, [1, 2], set(), [0])
+
+    def test_price_runs_preserve_group_changes_and_quoted_fields(self):
+        data = (b'fee\tunused\tgroup\tlabel\r\n'
+                b'7\tx\t"red\tblue"\t4\r\n\r\n'
+                b'7\t"two\nlines"\t"red\tblue"\t3\r\n'
+                b'7\tx\tgreen\t1\r\n'
+                b'9\tx\tgreen\t2\r\n'
+                b'09\tx\t\t5\r\n')
+        costs, masks = plans.prices(data, [1, 2, 3, 4, 5], {"red\tblue"}, [7, 9])
+        self.assertEqual(costs, {4: (7, "red\tblue"), 3: (7, "red\tblue"),
+                                 1: (7, "green"), 2: (9, "green"), 5: (9, "")})
+        self.assertEqual(masks, {7: 0b10011, 9: 0b10010})
+
+    def test_price_runs_still_check_every_row(self):
+        prefix = b"label\tfee\n1\t4\n2\t4\n"
+        with self.assertRaisesRegex(ValueError, "duplicate price label"):
+            plans.prices(prefix + b"02\t4\n", [1, 2], set(), [4])
+        for bad in (b"3\t4\tx\n", b"3\n", b"3\t4 \n", b"3\t\n"):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                plans.prices(prefix + bad, [1, 2, 3], set(), [4])
+        with self.assertRaises(ValueError):
+            plans.prices(b"fee\tlabel\tlabel\n4\t1\t1\n", [1], set(), [4])
+        prices, limits = plans.prices(prefix, [2, 1], set(), [4, 5])
+        self.assertEqual(prices, {1: (4, ""), 2: (4, "")})
+        self.assertEqual(limits, {4: 3, 5: 0})
+
+    def test_strict_table_consumers_handle_quoted_and_missing_fields(self):
+        raw = b'a\tb\n\n"red\nblue"\t1\n'
+        cols = ("b", "a")
+        self.assertEqual(list(plans.frontier.records(raw, cols, exact=True)),
+                         [{"a": "red\nblue", "b": "1"}])
+        with self.assertRaises(ValueError):
+            list(plans.frontier.records(raw, ("b",), exact=True))
+        with self.assertRaisesRegex(ValueError, "wrong number of fields on line 6"):
+            list(plans.frontier.records(raw + b"\nshort\n", cols))
+        with self.assertRaises(csv.Error):
+            list(plans.frontier.records(raw + b'1\t"unfinished\n', cols))
 
     def test_invalid_indices_and_record_lengths(self):
         data = build([(0, 7, [(2, 4)])])

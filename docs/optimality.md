@@ -830,7 +830,17 @@ Run related scenarios together. The tool combines equal receiver sets and
 sums the conflicts shared by a batch of queries once. On CPU, when an
 edit only removes receivers, any surviving winner keeps the same distance.
 If every winner survives, the tool also reuses the first choice and tie count.
-The eligible count always reflects the edit. On little-endian Linux,
+The eligible count always reflects the edit.
+
+For a CPU summary of separate group removals, give each group its own
+scenario. A query needs a second search only if all its nearest receivers
+belong to the same group. For example, if two receivers in `north` and one
+in `south` tie, removing either group leaves the distance unchanged. If
+all three are in `north`, the tool finds the best alternative outside
+`north` once. A scenario that removes both groups together still gets
+a full search.
+
+On little-endian Linux,
 `--gpu "RTX 5090"` selects a single OpenCL GPU by a case-insensitive
 substring of its name. This optional path requires an installed OpenCL
 loader and a driver supporting OpenCL 1.2. Each work item compares 32
@@ -866,9 +876,17 @@ releases its resources. A GPU session keeps multiple batches of up to 1,024
 queries each, with a 512 MiB budget for saved masks, program counters and
 distances. Each device buffer is limited to 64 MiB. Summary reports add
 the counts on the device and transfer only the totals per batch. Request
-details when you need individual winners. The CPU session budgets 96 MiB
-for saved distances and up to 64 MiB for reusing the base winners.
-For plans that exceed the session budget, use the streaming command above.
+details when you need individual winners.
+
+The CPU session budgets 96 MiB for saved distances by default. To raise
+that limit on a larger machine, pass `cpu_mib=512` to `prepare`. Allow
+additional memory for the plan, Python objects, and up to 64 MiB for the
+base winners and group summaries. For a batch of independent single-group
+changes, the session can cache the effect of each removal. A fee increase
+that makes a whole group eligible needs only one search of that group per
+query across the affected cutoffs. If the summary index would exceed the
+cache budget the session uses the ordinary scoring path.
+For plans that exceed the distance budget, use the streaming command above.
 Changes to source or receiver states require a new plan and a fresh check
 of proposed links.
 

@@ -52,11 +52,59 @@ class Repricing(unittest.TestCase):
         for cutoffs in ([], [-1]):
             with self.assertRaises(ValueError), reprice.prepare(plan, FEES, cutoffs):
                 self.fail("invalid cutoffs")
+        for budget in (0, -1, 1.5, True):
+            with self.assertRaisesRegex(ValueError, "CPU distance"), \
+                    reprice.prepare(plan, FEES, [0], cpu_mib=budget):
+                self.fail("invalid budget")
         plan.count = 100000
         with self.assertRaisesRegex(ValueError, "resident CPU"), reprice.prepare(plan, FEES, [0]):
             self.fail("excessive CPU plan")
         with self.assertRaisesRegex(ValueError, "resident GPU"), maskgpu.resident(plan, "unused"):
             self.fail("excessive GPU plan")
+
+    def test_only_a_sole_winning_group_needs_a_replacement(self):
+        # Dropping A loses the two tied winners for query 7. Query 8 keeps
+        # a winner from B and query 9 loses its only eligible receiver.
+        data = maskplan.encode(bytes(128), [53, 19, 32, 17], [
+            (7, 15, [(0, 12), (1, 8)]), (8, 15, []), (9, 1, []), (10, 0, [])])
+        plan = maskplan.Plan(data)
+        sweep = HEADER + b"left\tA\t-\nright\tB\t-\n"
+        with reprice.prepare(plan, FEES, [0]) as evaluate:
+            with mock.patch.object(reprice, "score", side_effect=AssertionError):
+                self.assertEqual(list(evaluate(sweep))[1:], [
+                    ("base", 0, 3, 0, 0, 1, 0),
+                    ("left", 0, 1, 1, 0, 2, 1),
+                    ("right", 0, 3, 0, 0, 1, 0)])
+                with mock.patch.object(reprice.compatibility, "minimum", side_effect=AssertionError):
+                    self.assertEqual(list(evaluate(HEADER + b"again\tA\t-"))[-1],
+                                     ("again", 0, 1, 1, 0, 2, 1))
+
+    def test_group_summaries_match_complete_search(self):
+        rng = random.Random(482)
+        width = 69
+        rows = [(i, rng.getrandbits(width), [(c, rng.getrandbits(width))
+                 for c in range(i % 17)]) for i in range(41)]
+        rows.append((41, 1 << 68, [(c, 1 << 68) for c in range(2051)]))
+        plan = maskplan.Plan(maskplan.encode(bytes(128), range(width), rows))
+        fees = "label\tfee\tgroup\n" + "".join(
+            "%d\t%d\t%s\n" % (i, 2 * (i % 6), ("A", "B", "", "C")[i % 4])
+            for i in range(width))
+        cuts = [13, 0, 9, 1, 9, 2, 3, 11, 15]
+        offers, original = maskplan.prices(fees.encode(), plan.receivers, set(), cuts)
+        sweep = HEADER + b"drop\tA\t-\nraise\tC\t15\ncut\tB\t3\nagain\tC\t15\n"
+        for mode in ("cached", "uncached", "fallback"):
+            patches = {"return_value": None} if mode == "uncached" else {"wraps": reprice.base_cache}
+            budget = (1 << 30) if mode == "fallback" else 50000
+            with mock.patch.object(reprice, "base_cache", **patches), \
+                    mock.patch.object(reprice, "group_budget", return_value=budget), \
+                    reprice.prepare(plan, fees.encode(), cuts) as evaluate:
+                for data in (sweep, HEADER, CHANGES, HEADER + b"raise\tA\t99", sweep):
+                    changes = reprice.scenarios(data, offers)
+                    masks, indices = reprice.filters(plan.receivers, offers, changes, original)
+                    scores = list(reprice.cpu(plan, masks))
+                    self.assertEqual(list(evaluate(data)), list(reprice.summarize(scores, indices)))
+                    details = reprice.details(scores, indices, plan.receivers, offers, changes)
+                    self.assertEqual(list(evaluate(data, detail=True)), list(details))
 
     def test_cached_base_survives_edits(self):
         plan = maskplan.Plan(tiny())
@@ -150,6 +198,10 @@ class Repricing(unittest.TestCase):
             self.assertIn("base\t5\t100\t2\t53\t8\t2\t2", details)
             self.assertIn("combo\t5\t100\t2\t17\t6\t0\t1", details)
             self.assertIn("boost\t9\t100\t0\t\t\t\t0", details)
+            files[2].write_bytes(HEADER + b"a\tA\t-\nb\tB\t-")
+            removed = subprocess.check_output(args, text=True).splitlines()
+            self.assertEqual(removed[3:5], ["a\t5\t0\t0\t0\t3\t0", "a\t9\t0\t0\t0\t3\t0"])
+            self.assertEqual(removed[5], "b\t5\t1\t0\t1\t1\t2")
             files[0].write_bytes(tiny() + b"x")
             bad = subprocess.run(args, text=True, capture_output=True)
             self.assertEqual(bad.returncode, 2)

@@ -5,6 +5,7 @@ The scores describe positions and byte masks only. Validate every proposed
 transfer with the ordinary checker before relying on it.
 """
 import argparse
+from array import array
 from contextlib import ExitStack, contextmanager
 import csv
 from itertools import islice
@@ -149,11 +150,11 @@ def rank_rows(rows, masks, original, cache):
         yield key, winners, scores
 
 
-def base_cache(saved, width, original):
+def base_cache(saved, width, original, budget=64 << 20):
     """Keep the full winning sets so subsets with ties stay exact."""
     base = list(dict.fromkeys(original))
     per_row = 256 + len(base) * (256 + 4 * ((width + 29) // 30))
-    if per_row * len(saved) > 64 << 20:
+    if per_row * len(saved) > budget:
         return None
     ranked = rank_rows(saved, base, (), None)
     return base, [(winners, scores) for _, winners, scores in ranked]
@@ -187,10 +188,105 @@ def summarize(rows, indices):
     yield from report(totals, indices)
 
 
+SUMMARY = ("scenario", "cutoff", "exact", "one_cell", "multiple", "unavailable", "missing_cells")
+UNAVAILABLE = 65535  # A valid distance is at most 2,051.
+
+
 def report(totals, indices):
-    yield ("scenario", "cutoff", "exact", "one_cell", "multiple", "unavailable", "missing_cells")
+    yield SUMMARY
     for (name, cutoff), i in indices.items():
         yield (name, cutoff, *totals[i])
+
+
+def adjust(counts, distance, step):
+    if distance == UNAVAILABLE:
+        counts[3] += step
+    else:
+        counts[min(distance, 2)] += step
+        counts[4] += step * distance
+
+
+def group_budget(count, groups, original):
+    # Per distinct cutoff, each query can affect at most one removal.
+    return len(set(original.values())) * (1024 + 4 * count + 512 * min(count, len(groups)))
+
+
+class GroupSummary:
+    """How the nearest distances change when one receiver group leaves or joins."""
+
+    def __init__(self, rows, labels, offers, groups, original, cache=None, retain=False):
+        self.base = list(dict.fromkeys(original.values()))
+        self.groups = groups
+        self.totals = [[0] * 5 for _ in self.base]
+        self.loss = [{} for _ in self.base]
+        self.distances = [array("H") for _ in self.base]
+        # Higher cutoffs are subsets. A surviving winner is still optimal.
+        order = sorted(range(len(self.base)), key=self.base.__getitem__, reverse=True)
+        for j, (_, pc, planes) in enumerate(rows):
+            hits = 0
+            for i in order:
+                eligible = pc & self.base[i]
+                if cache is None:
+                    hits &= eligible
+                    if not hits:
+                        distance, hits = compatibility.minimum(planes, eligible)
+                    first = (hits & -hits).bit_length() - 1
+                else:
+                    winners, scores = cache[1][j]
+                    hits = winners[i]
+                    distance, first = scores[i][:2]
+                if distance is None:
+                    distance = UNAVAILABLE
+                if retain:
+                    self.distances[i].append(distance)
+                adjust(self.totals[i], distance, 1)
+                if hits:
+                    group = offers[labels[first]][1]
+                    self.remove(i, planes, eligible, group, hits, distance)
+
+    def remove(self, i, planes, eligible, group, hits, distance):
+        # Only a group containing every tied winner can change the distance.
+        if not group or hits & self.groups[group] != hits:
+            return
+        other, _ = compatibility.minimum(planes, eligible & ~self.groups[group])
+        delta = self.loss[i].setdefault(group, [0] * 5)
+        adjust(delta, distance, -1)
+        adjust(delta, UNAVAILABLE if other is None else other, 1)
+
+    def evaluate(self, rows, original, changes):
+        # Setting a group's fee either admits the entire group or excludes it.
+        # Price increases can use the same group minimum at several cutoffs.
+        positions = {mask: i for i, mask in enumerate(self.base)}
+        gains = {}
+        requests = {}
+        for name, edits in changes.items():
+            for cutoff, mask in original.items():
+                i = positions[mask]
+                delta = None
+                if edits:
+                    (group, fee), = edits.items()
+                    if fee is None or fee < cutoff:
+                        delta = self.loss[i].get(group)
+                    elif self.groups[group] & ~mask:
+                        delta = gains.setdefault(group, {}).setdefault(i, [0] * 5)
+                requests[name, cutoff] = i, delta
+        if gains:
+            for j, (_, pc, planes) in enumerate(rows):
+                for group, targets in gains.items():
+                    best, _ = compatibility.minimum(planes, pc & self.groups[group])
+                    if best is None:
+                        continue
+                    for i, delta in targets.items():
+                        prior = self.distances[i][j]
+                        if best < prior:
+                            adjust(delta, prior, -1)
+                            adjust(delta, best, 1)
+        yield SUMMARY
+        for (name, cutoff), (i, delta) in requests.items():
+            counts = self.totals[i]
+            if delta:
+                counts = [a + b for a, b in zip(counts, delta)]
+            yield name, cutoff, *counts
 
 
 def details(rows, indices, labels, offers, changes):
@@ -207,11 +303,12 @@ def details(rows, indices, labels, offers, changes):
 
 
 @contextmanager
-def prepare(plan, fees, cutoffs, gpu=None):
+def prepare(plan, fees, cutoffs, gpu=None, *, cpu_mib=96):
     """Cache one plan for independent rounds of pricing in a single process.
 
     The returned function takes a TSV in bytes and returns report rows.
     Use one caller at a time, and keep the plan unchanged during the session.
+    cpu_mib sets the CPU distance budget independently of the 64 MiB cache.
     """
     offers, original = maskplan.prices(fees, plan.receivers, set(), cutoffs)
     if not original or any(type(c) is not int or c < 0 for c in original):
@@ -219,20 +316,35 @@ def prepare(plan, fees, cutoffs, gpu=None):
     groups = group_masks(plan.receivers, offers)
     with ExitStack() as stack:
         cache = None
+        summary = None
+        can_index = False
         if gpu is None:
+            if type(cpu_mib) is not int or cpu_mib < 1:
+                raise ValueError("expected a positive CPU distance budget in MiB")
             # Budget twelve bit planes per query, plus Python integer overhead.
             size = (len(plan.receivers) + 7) // 8
-            if plan.count * (1024 + 14 * size) > 96 << 20:
+            if plan.count * (1024 + 14 * size) > cpu_mib << 20:
                 raise ValueError("plan exceeds the resident CPU limit, use streaming reprice.py")
             saved = list(costs(plan))
-            cache = base_cache(saved, len(plan.receivers), original.values())
+            reserve = group_budget(len(saved), groups, original)
+            can_index = reserve <= 64 << 20
+            budget = (64 << 20) - (reserve if can_index else 0)
+            cache = base_cache(saved, len(plan.receivers), original.values(), budget)
         else:
             saved = stack.enter_context(backend().resident(plan, gpu))
 
         def evaluate(data, *, detail=False):
+            nonlocal summary
             if saved is None:
                 raise RuntimeError("pricing session is closed")
             changes = scenarios(data, offers, groups)
+            if (gpu is None and not detail and can_index and
+                    (summary is not None or len(changes) > 2) and
+                    all(len(edit) <= 1 for edit in changes.values())):
+                if summary is None:
+                    summary = GroupSummary(saved, plan.receivers, offers, groups, original,
+                                           cache, retain=True)
+                return summary.evaluate(saved, original, changes)
             masks, indices = edited(groups, changes, original)
             if gpu is None:
                 rows = score(saved, masks, original.values(), cache)
@@ -249,12 +361,19 @@ def prepare(plan, fees, cutoffs, gpu=None):
         finally:
             saved = None
             cache = None
+            summary = None
 
 
 def run(args):
     plan = maskplan.load(args.plan, args.expect)
     offers, original = maskplan.prices(args.fees.read_bytes(), plan.receivers, set(), args.cutoff)
     changes = scenarios(args.changes.read_bytes(), offers)
+    if (args.gpu is None and not args.details and len(changes) > 2 and
+            all(not edit or list(edit.values()) == [None] for edit in changes.values())):
+        groups = group_masks(plan.receivers, offers)
+        if group_budget(plan.count, groups, original) <= 64 << 20:
+            summary = GroupSummary(costs(plan), plan.receivers, offers, groups, original)
+            return summary.evaluate((), original, changes)
     masks, indices = filters(plan.receivers, offers, changes, original)
     if args.gpu is not None and not args.details:
         return report(backend().totals(plan, masks, args.gpu), indices)

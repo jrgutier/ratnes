@@ -9,7 +9,8 @@ It writes a JSON report beside the movie, including where the pictures disagree
 and which other inputs the search found.
 
 For a standalone SMB cartridge, [search a route from power-on](../docs/sentar/route.md).
-The `route` command measures a short opening directly. For longer runs it
+The `route` command can [find a TV in a stream](../docs/sentar/route.md#find-the-tv-in-a-stream)
+and measure a short opening directly. For longer runs it
 can [read a video with a guide](../docs/sentar/route.md#measure-a-guided-tv-recording)
 or use a plan of measured poses and scroll. It can save every RAM snapshot,
 test individual button flips and verify alternate movies against the entire

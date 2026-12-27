@@ -5,6 +5,7 @@ None of their controls or saved states are passed to the route search.
 """
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 import sys
@@ -43,7 +44,7 @@ def sites(mask):
     return [16 * y + x for y in range(16) for x in range(16) if (mask >> (24 * y + x)) & 1]
 
 
-def poses(pipe, path):
+def poses(pipe, path, reference=None):
     renderer = Renderer(pipe.lut)
     first = entrance(pipe)
     pipe._send(f"save {path}")
@@ -55,8 +56,10 @@ def poses(pipe, path):
         if not pipe._readline().startswith("ok loaded"):
             raise ValueError("could not repeat calibration start")
         c = first
-        for _ in range(60):
+        for step in range(60):
             img = pipe.step(key)[0]
+            if reference is not None and key == 0 and step == 1:
+                reference["opening"] = base64.b64encode(renderer.rgb(img)).decode("ascii")
             x, y = sprite(c)
             flip = (c[0x216] >> 6) & 1
             tag = (c[0x215], c[0x219], c[0x21d], c[0x221], flip)
@@ -70,11 +73,13 @@ def poses(pipe, path):
     return list(bank.values())
 
 
-def templates(rom, command):
+def templates(rom, command, camera=False):
     check_rom(rom)
     with tempfile.TemporaryDirectory() as folder, PipeSession(command, rom) as pipe:
-        return dict(poses=poses(pipe, Path(folder, "entrance")), glyphs=glyphs(rom))
+        bank = dict(glyphs=glyphs(rom))
+        bank["poses"] = poses(pipe, Path(folder, "entrance"), bank if camera else None)
+        return bank
 
 
 if __name__ == "__main__":
-    json.dump(templates(sys.argv[1], [sys.argv[2]]), sys.stdout)
+    json.dump(templates(sys.argv[1], [sys.argv[2]], "--camera" in sys.argv[3:]), sys.stdout)

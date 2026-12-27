@@ -23,11 +23,41 @@ python3 tools/sentar route game.nes --video run.mp4 --skip 920 --frames 156 \
 ```
 
 The crop is an example. Replace it with the gameplay rectangle in your file.
+For a fixed camera, replace the crop with `--locate-screen` to find and
+straighten the TV using just the opening picture and the cartridge.
 Use `--corners` for a perspective view, or `--raw --fps 30` with already
 rectified 256×240 RGB24 pictures. With compressed video the default uses
 presentation timestamps. Raw input defaults to one picture per emulated
 frame. An emulator capture with exact frame cadence can use `--fps native`.
 Check the resulting pictures even if all RAM checks pass.
+
+### Find the TV in a stream
+
+For an already trimmed recording, try this on the first 156 pictures.
+Node.js is required on the video host. No npm packages are needed.
+
+```sh
+python3 tools/sentar route game.nes --video stream.mkv --locate-screen \
+  --frames 156 --pictures -o opening-tv
+```
+
+Use `--measure-only` to skip search and save detections for a longer clip.
+You can also pass `--locate-screen` with a guide that omits `crt`. The
+first selected picture must show the opening of 1-1 with the HUD and
+terrain visible. A crop, perspective correction or manual CRT calibration
+replaces the automatic camera fit.
+
+Sentar finds the sky, renders the opening on the supplied cartridge and
+matches the HUD, hills and cloud. It refines a smooth cubic map using
+local correlations. `camera.json` records the fitted `crt`, the initial sky
+rectangle and the number of retained matches per quadrant (top left, top
+right, bottom left, bottom right). Patches overlap. Counts describe the fit
+and do not measure independent accuracy. Inspect the rectified `opening.ppm`
+especially near the middle, where blank sky leaves little texture for
+calibration. A moving camera, overlays, a different opening or a large
+blue background outside the game can defeat the fit.
+
+### Opening search limits
 
 The opening detector looks for small Mario and ground scroll in 1-1. A
 contrast detector helps with dark TV pictures. A short sprint on the same
@@ -37,7 +67,7 @@ tick. The search assumes forward running, broadens the possible controls
 near the first pipe, and renders an extra row so the final measured sprite
 can be displayed. The automatic path is limited to the first 501 nominal
 NTSC pictures. Waiting, a different route, a different character size or a
-curved CRT can require different measurements.
+poor camera fit can require different measurements.
 
 For the repository builder, put `--builder` on the command and use a ROM path
 already inside its sandbox. The host transfers the measurement plan. To

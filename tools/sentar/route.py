@@ -24,7 +24,9 @@ def options(argv):
     source.add_argument("--video", help="1-1 opening from the first 400, or longer clip with --guide")
     source.add_argument("--plan", type=Path, help="longer route with measured poses and time windows")
     parser.add_argument("--guide", type=Path, help="visual annotations for --video (requires Node)")
-    parser.add_argument("--measure-only", action="store_true", help="save guided measurements without searching")
+    parser.add_argument("--locate-screen", action="store_true",
+                        help="fit a fixed camera on the first 400 in 1-1 (requires Node)")
+    parser.add_argument("--measure-only", action="store_true", help="save measurements without searching")
     source_options(parser.add_argument_group("recording"), "--")
     parser.add_argument("--width", type=int, default=64, help="automatic opening beam width")
     parser.add_argument("--boot", type=int, default=26, help="neutral ticks before Start in opening mode")
@@ -46,8 +48,12 @@ def options(argv):
         parser.error("each substitution window must be between 0 and 60")
     if opts.guide and (opts.plan or opts.boot != 26 or opts.width != 64):
         parser.error("use --guide with --video and set boot and width in the guide")
-    if opts.measure_only and (not opts.guide or opts.states or opts.pictures or opts.probe or opts.lift_probe):
-        parser.error("--measure-only requires --guide and no replay options")
+    if opts.locate_screen and (not opts.video or opts.raw or opts.crop or opts.corners
+                               or opts.overscan or opts.scale_filter != "area"):
+        parser.error("--locate-screen requires a video without a crop, corners, overscan or filter")
+    if opts.measure_only and (not (opts.guide or opts.locate_screen)
+                              or opts.states or opts.pictures or opts.probe or opts.lift_probe):
+        parser.error("--measure-only requires --guide or --locate-screen and no replay options")
     if opts.video:
         check_recording(parser, opts)
         if not opts.frames and not opts.guide:
@@ -61,7 +67,7 @@ def options(argv):
 
 
 def solve(opts, folder):
-    if opts.guide:
+    if opts.guide or opts.measure_only:
         from .smb_screen import measure
         plan, metadata = measure(opts, folder, opts.ratnes)
         if opts.measure_only:
@@ -77,7 +83,15 @@ def solve(opts, folder):
         return plan, execute(opts, plan)
     with tempfile.TemporaryFile() as scratch:
         capture = Capture(scratch)
-        decode(capture, opts)
+        if opts.locate_screen:
+            from .smb_screen import calibrate, first_frame, locate, preview, rectify
+            estimate = locate(calibrate(opts, opts.ratnes), *first_frame(opts))
+            dump(folder / "camera.json", estimate)
+            with tempfile.TemporaryDirectory() as temp:
+                rectify(capture, opts, estimate["crt"], temp)
+            preview(folder, capture.picture(0))
+        else:
+            decode(capture, opts)
         plan = opening(capture, opts.skip, opts.width, opts.boot)
         metadata = dict(capture_sha256=capture.signature.hexdigest(), skip=opts.skip,
                         pictures=len(capture.index), first_picture_time=capture.origin)

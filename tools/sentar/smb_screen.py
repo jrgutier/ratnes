@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from array import array
+import base64
 import gzip
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -14,7 +16,7 @@ import tempfile
 from .capture import decode, read_frames, timestamps
 from .replay import ROOT
 from .smb_export import dump
-from .smb_guide import build, review
+from .smb_guide import build, check_camera, review
 from .smb_templates import templates
 
 
@@ -30,11 +32,19 @@ class Stream:
         self.rgb = sha256()
 
     def append(self, seconds, frame):
+        if not self.index:
+            self.opening = frame
         self.index.append(seconds)
         self.signature.update(struct.pack("<d", seconds))
         self.signature.update(frame)
         self.rgb.update(frame)
         self.stream.write(frame)
+
+
+def preview(folder, rgb):
+    if len(rgb) != 256 * 240 * 3:
+        raise ValueError("incomplete rectified opening")
+    (folder / "opening.ppm").write_bytes(b"P6\n256 240\n255\n" + rgb)
 
 
 def project(x, y, model):
@@ -98,10 +108,38 @@ def rectify(sink, opts, crt, temp):
 
 def calibrate(opts, ratnes):
     if not opts.builder:
-        return templates(opts.rom, [ratnes])
+        return templates(opts.rom, [ratnes], opts.locate_screen)
     cmd = ["tools/builder.sh", "run", "python3", "-B", "-m", "tools.sentar.smb_templates",
            opts.rom, ratnes]
+    if opts.locate_screen:
+        cmd.append("--camera")
     return json.loads(subprocess.check_output(cmd, cwd=ROOT))
+
+
+def first_frame(opts):
+    path = Path(opts.video).resolve(strict=True)
+    if not path.is_file():
+        raise ValueError("video must be a regular file")
+    filters = f"trim=start_frame={opts.skip},scale=in_color_matrix=bt601:out_range=full,format=rgb24"
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(path), "-map", "0:v:0",
+           "-vf", filters, "-frames:v", "1", "-c:v", "ppm", "-f", "image2pipe", "pipe:1"]
+    data = subprocess.check_output(cmd)
+    match = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\n", data)
+    if not match:
+        raise ValueError("missing the first 1-1 picture")
+    width, height = map(int, match.groups())
+    if max(width, height) > 65535 or width * height > 4096 * 2160:
+        raise ValueError("for recordings larger than 4K use --crop or --corners")
+    return width, height, data[match.end():]
+
+
+def locate(bank, w, h, pixels):
+    reference = base64.b64decode(bank.pop("opening"), validate=True)
+    cmd = ["node", str(Path(__file__).with_name("smb_camera.js")), str(w), str(h)]
+    data = subprocess.check_output(cmd, input=reference + pixels)
+    estimate = json.loads(data)
+    check_camera(estimate["crt"])
+    return estimate
 
 
 def observe(opts, guide, bank, temp):
@@ -128,14 +166,25 @@ def observe(opts, guide, bank, temp):
 
 
 def measure(opts, folder, ratnes):
-    guide = json.loads(opts.guide.read_bytes())
+    guide = (json.loads(opts.guide.read_bytes()) if opts.guide
+             else dict(version=1, frames=opts.frames, origin=opts.skip))
     review(guide, opts.measure_only)
     if opts.frames and opts.frames != guide["frames"]:
         raise ValueError("guide and --frames disagree on source length")
     opts.frames = guide["frames"]
+    if "crt" in guide and opts.locate_screen:
+        raise ValueError("--locate-screen replaces a precomputed CRT calibration")
     bank = calibrate(opts, ratnes)
+    if opts.locate_screen:
+        estimate = locate(bank, *first_frame(opts))
+        guide["crt"] = estimate["crt"]
+        dump(folder / "camera.json", estimate)
+        if not opts.quiet:
+            print("sentar screen fit", sum(estimate["quadrants"]), "matching patches", file=sys.stderr)
     with tempfile.TemporaryDirectory() as temp:
         sink, rows = observe(opts, guide, bank, temp)
+    if opts.locate_screen:
+        preview(folder, sink.opening)
     plan = build(guide, rows)
     labels = json.dumps(bank, sort_keys=True).encode("ascii")
     meta = dict(mode="guided", skip=opts.skip, pictures=len(rows), first_picture_time=sink.origin,

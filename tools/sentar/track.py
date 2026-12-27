@@ -36,6 +36,9 @@ class Track(Backtrack):
             self.failure = "trial_limit"
             return None
         self.stats["trials"] += 1
+        if self.options.progress and self.stats["trials"] % 20000 == 0:
+            print(f"sentar {self.stats['trials']} trials, testing repairs at step {len(self.pads)}",
+                  file=sys.stderr, flush=True)
         video = self.machine.play(pad)
         if self.matcher.compare(i, video) is None:
             return None
@@ -138,24 +141,70 @@ class Track(Backtrack):
                     yield i + 1, [0] * (end - i)
                 yield i, [0] * (end - i + 1)
 
-    def rolls(self, end):
-        """Split a recent chord change into two taps separated by a neutral row."""
+    def rolls(self, end, distant=False):
+        """Split a change into two taps. An older pair may be followed by a new change."""
         if 0 not in self.allowed:
             return
         first = next(iter(self.checkpoints))
-        for i in range(end - 1, max(first, end - 8), -1):
+        for i in range(end - 1, first, -1):
+            if (end - i >= 8) != distant:
+                continue
             a, b = self.pads[i - 1:i + 1]
             if a == b or not a or not b:
                 continue
-            for new in self.choices(b):
-                if not new or new & b != new:
-                    continue
-                for old in self.choices(a):
-                    if not old or old & a != old:
-                        continue
+            if distant and self.pads[i - 1] != self.pads[max(0, i - 2)]:
+                # A long pause after a reversal is plausible at the end of
+                # a hold. Trying it at every switch in a rapid alternation
+                # would crowd out the other proposals.
+                continue
+            for new in self.subsets(b):
+                for old in self.subsets(a):
                     for start in (i - 1, i):
-                        if start + 2 <= end:
-                            yield start, [new, 0, old] + [0] * (end - start - 2)
+                        if start + 2 > end:
+                            continue
+                        base = [new, 0, old] + [0] * (end - start - 2)
+                        yield start, base
+                        if distant:
+                            for duration in (1, 2, 3):
+                                for press in self.choices(0):
+                                    if press:
+                                        yield start, base[:-duration] + [press] * duration
+
+    def subsets(self, pad):
+        """Visit small subchords first."""
+        choices = [v for v in self.allowed if v and v & pad == v]
+        return sorted(choices, key=lambda v: (bin(v).count("1"), v))
+
+    def echoes(self, end):
+        """Reuse a previously observed pair of taps where the first press recurs."""
+        if 0 not in self.allowed:
+            return
+        first = next(iter(self.checkpoints))
+        path = [*self.pads, self.held()]
+        # Learn from earlier inputs on this path only. A chord may gain
+        # another button the next time a short movement repeats.
+        for i in range(end - 2, first + 2, -1):
+            if not path[i] or path[i - 1]:
+                continue
+            for k in range(i - 3, max(-1, first - 33), -1):
+                a, pause, b = path[k:k + 3]
+                if not a or pause or not b or a & path[i] != a:
+                    continue
+                base = [path[i], 0, b] + [0] * (end - i - 2)
+                yield i, base
+                for j in range(i + 3, min(i + 10, end - 1)):
+                    if (path[j] == path[j - 1] or path[j] & a != a):
+                        continue
+                    revised = base.copy()
+                    revised[j-i:j-i+3] = [path[j], 0, b]
+                    yield i, revised
+                    # A single press may have been prolonged in the model
+                    # while the game was ignoring the controller.
+                    if k + 3 >= first and k + 3 < i and path[k + 3] == b:
+                        p = k + 3
+                        while p < i and path[p] == b:
+                            p += 1
+                        yield k + 3, [0] * (p - k - 3) + path[p:i] + revised
 
     def pauses(self, end):
         """Try a missed release before a short reversal, with a tap on either side."""
@@ -293,8 +342,8 @@ class Track(Backtrack):
             else:
                 choice = None
                 for proposals in (self.proposals(i), self.rolls(i), self.pulses(i), self.slides(i), self.releases(i),
-                                  self.pivots(i), self.taps(i),
-                                  self.pairs(i), self.proposals(i, True), self.pauses(i)):
+                                  self.echoes(i), self.pivots(i), self.taps(i), self.pairs(i),
+                                  self.pauses(i), self.rolls(i, True), self.proposals(i, True)):
                     if choice is None and not self.failure:
                         choice = self.repair(i, proposals)
                 if choice is None:

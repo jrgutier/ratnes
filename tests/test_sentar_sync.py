@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ from tools.sentar.scan import scan, summarize
 from tools.sentar.scan_review import page
 from tools.sentar.sync import locate
 from tools.sentar.track import Track
+from tools.sentar.viewport import Transition, bounds, changes, discover, transform
 from tools.sentar.vision import Edges, View, absolute, count_outliers, population
 from tools.video.presets import region_fps
 
@@ -61,6 +63,40 @@ def defaults():
 
 
 class SentarVideoSync(unittest.TestCase):
+    def test_screen_detection_requires_a_large_transition_and_handles_borders(self):
+        a, b = bytes(RGB_SIZE), bytearray(RGB_SIZE)
+        for y in range(8, 232):
+            start = (y * 256 + 4) * 3
+            b[start:start+248*3] = b"\x00\x00\x80" * 248
+        model = bounds(changes(a, b), 256, 240)
+        self.assertEqual(model, (4, 8, 252, 232))
+        self.assertEqual(transform((108, 16, 604, 464), model, 640, 480, 0), (100, 0, 512, 480))
+        self.assertEqual(transform((2, 8, 250, 232), model, 256, 240, 0), (0, 0, 254, 240))
+        self.assertIsNone(transform((0, 0, 256, 240), (20, 0, 236, 240), 256, 240, 0))
+        view = View(defaults())
+        with self.assertRaisesRegex(ValueError, "large opening transition"):
+            Transition(screen(1), screen(2), view, 0)
+        transition = Transition(a, b, view, 0)
+        self.assertIsNone(transition.candidate(b, a))
+        self.assertIsNone(transition.candidate(a, a))
+        self.assertEqual(transition.candidate(a, b), (0, (0, 0, 256, 240)))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires FFmpeg")
+    def test_detect_off_center_gameplay_amid_colored_stream_graphics(self):
+        opts = defaults()
+        opts.up_to, opts.skip, opts.frames, opts.fps = True, 1, 10, 0
+        ref = sequence([bytes(RGB_SIZE), bytes([128, 160, 224]) * (256 * 240)])
+        with tempfile.TemporaryDirectory() as folder:
+            opts.video = str(Path(folder, "stream.mkv"))
+            command = ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                       "-s", "256x240", "-r", "60", "-i", "pipe:0", "-vf",
+                       "scale=512:480:flags=neighbor,pad=960:540:370:38:color=green",
+                       "-c:v", "ffv1", "-pix_fmt", "bgr0", opts.video]
+            subprocess.run(command, input=ref.picture(0) * 4 + ref.picture(1) * 2, check=True)
+            measurement = discover(opts, ref, 1, View(opts))
+            self.assertEqual(measurement["crop"], (370, 38, 512, 480))
+            self.assertEqual(measurement["transition_video_frame"], 4)
+
     def test_directional_alternatives_keep_other_buttons_on_both_players(self):
         axes, repairs = replacements([0xc1, 0x3002])
         self.assertEqual(axes, [(0, 0xc0), (1, 0x3000)])
@@ -164,11 +200,23 @@ class SentarVideoSync(unittest.TestCase):
         self.assertIn((2, [2, 1, 1, 1, 1]), list(track.taps(6)))
         self.assertIn((3, [0, 2, 0, 1]), list(track.pairs(6)))
         for method in (track.proposals, track.taps, track.pivots, track.pairs, track.pauses,
-                       track.pulses, track.slides):
+                       track.pulses, track.slides, track.rolls, track.echoes):
             for i, pads in method(6):
                 self.assertIn(i, track.checkpoints)
                 self.assertEqual(len(pads) + i, 7)
                 self.assertTrue(set(pads) <= set(opts.pads))
+
+    def test_repair_can_reuse_a_tap_pair_before_a_long_quiet_interval(self):
+        opts = defaults()
+        opts.pads = [0, 1, 2, 3, 4]
+        track = Track(None, type("Screen", (), {"groups": [[]] * 24}), opts)
+        track.pads = [1, 0, 4, 4, 4, 0, 0, 1, 1, 1, 3, 2, 2, 2, 2]
+        track.checkpoints.update(dict.fromkeys(range(16)))
+        self.assertIn((3, [0] * 4 + [1, 0, 4, 3, 0, 4] + [0] * 3), list(track.echoes(15)))
+        track.pads = [1, 1, 4, 4] + [0] * 11
+        old = list(track.rolls(15, True))
+        self.assertIn((1, [4, 0, 1] + [0] * 10 + [3, 3]), old)
+        self.assertTrue(all(i + len(pads) == 16 for i, pads in old))
 
     def test_counter_dropouts_and_gaps(self):
         self.assertEqual(by_counter([7, 8, 8, 10, None, 12]), [[0], [1, 2], [], [3], [4], [5]])

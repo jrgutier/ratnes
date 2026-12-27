@@ -60,6 +60,17 @@ def strongest_anchor(reference, distance, count, requested):
     return row, strength
 
 
+def template(reference, view, requested):
+    ref, size, channels = features(reference, view)
+    bias = int.from_bytes(b"\x80" * size, "little")
+
+    def measure(a, b):
+        return loss(bias + a, b, size)
+
+    row, strength = strongest_anchor(ref, measure, len(reference.index), requested)
+    return ref, measure, channels, row, strength
+
+
 def rank_transitions(video, ref, steps, row, count, measure, strength, channels):
     """Prefer observations on the correct side of a change, even under a palette shift."""
     before, after = ref(row - 1), ref(row)
@@ -104,16 +115,10 @@ def rank_transitions(video, ref, steps, row, count, measure, strength, channels)
     return sorted(choices, key=lambda r: (-r["score"], r["video_frame"]))
 
 
-def locate(capture, reference, region, view, requested=None):
-    video, size, channels = features(capture, view)
-    ref, _, _ = features(reference, view)
-    bias = int.from_bytes(b"\x80" * size, "little")
-
-    def measure(a, b):
-        return loss(bias + a, b, size)
-
+def locate(capture, reference, region, view, requested=None, pattern=None):
+    video, _, _ = features(capture, view)
+    ref, measure, channels, row, strength = pattern or template(reference, view, requested)
     count = len(reference.index)
-    row, strength = strongest_anchor(ref, measure, count, requested)
     steps = capture.timing(region)
     if any(b < a for a, b in zip(steps, steps[1:])):
         raise ValueError("backwards timestamps, specify --fps")
@@ -150,11 +155,20 @@ def synchronize(options):
     source.send_prefix = False
     with tempfile.TemporaryFile() as file:
         capture = Capture(file)
-        decode(capture, source)
-        options.crop = source.crop
+        screen = None
         with playback(source) as (info, ref):
             view = View(source)
-            result = locate(capture, ref, info["region"], view, options.anchor)
+            pattern = template(ref, view, options.anchor)
+            if source.crop == "sync":
+                from .viewport import discover
+                _, _, _, row, _ = pattern
+                screen = discover(source, ref, row, view)
+                source.crop = screen["crop"]
+            decode(capture, source)
+            options.crop = source.crop
+            result = locate(capture, ref, info["region"], view, pattern=pattern)
+            if screen:
+                result["screen"] = screen
             result["region"] = info["region"]
             if result["status"] == "aligned" and options.calibrate:
                 calibrate(result, capture, ref, view, options)
@@ -197,6 +211,8 @@ def describe_sync(result):
     stamp = "" if choice["seconds"] is None else f" ({choice['seconds']:.6f} s)"
     report = (f"Opening transition at video {choice['anchor_video_frame']} ↔ movie {result['anchor_movie_frame']}. "
               f"Start at video {choice['video_frame']}{stamp} ↔ movie {choice['movie_frame']}.")
+    if "screen" in result:
+        report += " Detected crop " + ",".join(map(str, result["crop"])) + "."
     if "calibration" in result:
         report += f" Fitted edge offsets {result['calibration']['offsets']}."
     return report

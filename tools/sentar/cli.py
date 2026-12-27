@@ -46,7 +46,7 @@ def coordinates(text):
 
 
 def viewport(text):
-    return "auto" if text == "auto" else coordinates(text)
+    return text if text in ("auto", "sync") else coordinates(text)
 
 
 def rate(text):
@@ -101,8 +101,8 @@ def source_options(source, prefix):
     source.add_argument(prefix + "fps", type=rate, help="override timestamps with a rate or native (one per step)")
     source.add_argument(prefix + "raw", action="store_true", help="packed 256x240 RGB24 file, default native rate")
     box = source.add_mutually_exclusive_group()
-    box.add_argument(prefix + "crop", type=viewport, metavar="X,Y,W,H|auto",
-                     help="source viewport or auto to detect black bars")
+    box.add_argument(prefix + "crop", type=viewport, metavar="X,Y,W,H|auto|sync",
+                     help="explicit viewport, auto for black bars, or sync for a large opening transition")
     box.add_argument(prefix + "corners", type=coordinates, metavar="X0,Y0,...,X3,Y3",
                      help="screen corners in source pixels, TL TR BL BR")
     source.add_argument(prefix + "overscan", type=int, default=0, help="NES rows absent at both top and bottom")
@@ -210,7 +210,9 @@ def check_recording(parser, opts):
     if not 0 <= opts.shift <= 4 or not 0 <= opts.overscan < HEIGHT // 2 - opts.shift:
         parser.error("invalid --shift or --overscan")
     opts.auto_crop = opts.crop == "auto"
-    for box in opts.ignore + ([opts.crop] if opts.crop and not opts.auto_crop else []):
+    if opts.crop == "sync" and not getattr(opts, "sync", None):
+        parser.error("--crop sync requires opening synchronization")
+    for box in opts.ignore + ([opts.crop] if opts.crop and not isinstance(opts.crop, str) else []):
         if len(box) != 4 or min(box[:2]) < 0 or min(box[2:]) <= 0:
             parser.error("rectangles need X,Y,W,H with nonnegative origin and positive size")
     if any(x + w > WIDTH or y + h > HEIGHT for x, y, w, h in opts.ignore):

@@ -71,6 +71,29 @@ class Repricing(unittest.TestCase):
             group: sum(1 << i for i, name in enumerate(groups) if name == group)
             for group in ("left", "top", "right")})
 
+    def test_wide_removal_ties_keep_the_first_receiver_in_detail(self):
+        labels = list(range(4097, 0, -1))
+        offers = {k: (9, "") for k in labels}
+        offers[4097] = offers[2] = (9, "A")
+        offers[1] = (9, "B")
+        groups = reprice.group_masks(labels, offers)
+        original = {0: (1 << len(labels)) - 1}
+        changes = {"base": {}, "no_a": {"A": None}, "no_b": {"B": None}}
+        high = 1 << 4096
+        # Only the middle query loses all winners when A leaves. The others
+        # retain a tie in B or a receiver with no group.
+        rows = [(1, high | 1, []), (2, high | (high >> 1) | 1, [high]),
+                (3, (high >> 2) | 1, [])]
+        masks, indices = reprice.edited(groups, changes, original)
+        for cache in (None, reprice.base_cache(rows, len(labels), original.values())):
+            summary = reprice.GroupSummary(rows, labels, offers, groups, original, cache)
+            self.assertEqual(list(summary.evaluate(rows, original, changes))[1:], [
+                ("base", 0, 3, 0, 0, 0, 0), ("no_a", 0, 2, 1, 0, 0, 1),
+                ("no_b", 0, 3, 0, 0, 0, 0)])
+            scores = reprice.score(rows, masks, original.values(), cache)
+            details = reprice.details(scores, indices, labels, offers, changes)
+            self.assertEqual([r[4] for r in details if r[0] == "base"], [4097] * 3)
+
     def test_removal_keeps_all_tied_alternatives_until_they_expire(self):
         # A wins at every cutoff. Of the tied runners-up at distance one,
         # only the second survives cutoff 2. Both are gone by cutoff 4.

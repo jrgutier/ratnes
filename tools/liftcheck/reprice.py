@@ -295,18 +295,19 @@ class GroupSummary:
                     hits &= eligible
                     if not hits:
                         distance, hits = search.find(eligible)
-                    first = (hits & -hits).bit_length() - 1
                 else:
                     winners, scores = cache[1][j]
                     hits = winners[i]
-                    distance, first = scores[i][:2]
+                    distance = scores[i][0]
                 if distance is None:
                     distance = UNAVAILABLE
                 if retain:
                     self.distances[i].append(distance)
                 adjust(self.totals[i], distance, 1)
                 if hits:
-                    group = offers[labels[first]][1]
+                    # Removal changes the minimum only if all hits belong to
+                    # one group. Any hit identifies that candidate group.
+                    group = offers[labels[hits.bit_length() - 1]][1]
                     backup = self.remove(i, search, eligible, group, hits, distance, backup)
 
     def remove(self, i, search, eligible, group, hits, distance, backup=None):

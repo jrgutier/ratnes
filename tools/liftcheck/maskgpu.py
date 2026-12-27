@@ -52,7 +52,13 @@ def packed(rows, masks, words):
     offsets = [0]
     terms = []
     for _, _, weights in rows:
-        for i, n in maskplan.residual(weights, common):
+        for i, n in weights.items():
+            n -= common.get(i, 0)
+            # A single remaining conflict starts at bit zero. Its packed
+            # term is just the mask index, with no shift to encode.
+            if n == 1:
+                terms.append(i)
+                continue
             while n:
                 bit = (n & -n).bit_length() - 1
                 terms.append((bit << 28) | i)

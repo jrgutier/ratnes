@@ -271,6 +271,29 @@ def vectors(width):
 
 
 class PackedScores(unittest.TestCase):
+    def test_final_row_reduces_common_weights(self):
+        masks = [15, 5, 6, 8]
+        rows = [(k, 0, {2: 6, 1: 3, 3: 1}) for k in range(63)]
+        rows.append((63, 0, {1: 2, 2: 1}))
+        original = [weights.copy() for _, _, weights in rows]
+        common, planes = maskplan.shared(rows, masks)
+        self.assertEqual(common, {1: 2, 2: 1})
+        self.assertEqual(planes, [6, 5])
+        offsets, terms, initial = maskgpu.packed(rows, masks, 128)
+        # Subtracting the common sum leaves five copies of mask 2,
+        # one each of masks 1 and 3, and an empty final row.
+        self.assertEqual(terms, struct.pack("<4I", 2, (2 << 28) | 2, 1, 3) * 63)
+        self.assertEqual(offsets, struct.pack("<65I", *range(0, 253, 4), 252))
+        self.assertEqual(initial, maskgpu.bitsets(planes + [0] * (maskgpu.BITS - 2), 128))
+        self.assertEqual(original, [weights for _, _, weights in rows])
+
+    def test_no_common_mask_after_last_intersection(self):
+        rows = [(0, 0, {1: 3, 2: 4}), (1, 0, {2: 5}), (2, 0, {1: 1})]
+        masks = [7, 5, 6]
+        self.assertEqual(maskplan.shared(rows[:2], masks), ({2: 4}, [0, 0, 6]))
+        self.assertEqual(maskplan.shared(rows, masks), ({}, []))
+        self.assertEqual(maskplan.shared(rows + [(3, 0, {})], masks), ({}, []))
+
     def test_resident_summary_reuse_and_eviction(self):
         plan = maskplan.Plan(tiny())
         calls = []

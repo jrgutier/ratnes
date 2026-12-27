@@ -9,6 +9,7 @@ from collections import defaultdict
 import csv
 from functools import lru_cache
 import hashlib
+from operator import itemgetter
 from pathlib import Path
 import struct
 import sys
@@ -178,13 +179,28 @@ def common_weights(left, right):
     return {i: min(n, right[i]) for i, n in left.items() if i in right}
 
 
+def _batch_weights(rows):
+    """Only masks present in every row can contribute to the shared sum."""
+    first = rows[0][2]
+    if len(rows) == 1:
+        return first.copy()
+    if len(rows) == 2:
+        return common_weights(first, rows[1][2])
+    # A GPU batch can contain hundreds of rows. Intersect the indices first
+    # to avoid building a new dictionary of partial minima at each step.
+    indices = set(first)
+    groups = [first]
+    for _, _, weights in rows[1:]:
+        indices.intersection_update(weights)
+        if not indices:
+            return {}
+        groups.append(weights)
+    return {i: min(map(itemgetter(i), groups)) for i in first if i in indices}
+
+
 def shared(rows, masks):
     """Sum the minimum multiplicity of each conflict mask across a batch."""
-    common = rows[0][2].copy()
-    for _, _, weights in rows[1:]:
-        common = common_weights(common, weights)
-        if not common:
-            break
+    common = _batch_weights(rows)
     return common, compatibility.distances((masks[i], n) for i, n in common.items())
 
 

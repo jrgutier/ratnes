@@ -3047,6 +3047,42 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(result["summary"]["exact_pictures"], 10)
         self.assertEqual(result["summary"]["missing_pictures"], 1)
 
+    def test_check_entire_button_holds_in_a_real_replay_and_hide_images_from_json(self):
+        pads = [0, 1, 1, 0, 0, 2, 0, 0, 0]
+        pictures = frames(self.game, pads)
+        html = self.root / "holds.html"
+        checked = self.invoke("holds", pictures, "--start", 7, "--pads", ".,A,B", "--track", 0,
+                              "--audit-presses", "AB", "--review", html)
+        self.assertEqual(checked["press_audit"]["counts"], dict(conflict=2))
+        self.assertEqual(checked["press_audit"]["events"][0]["length"], 2)
+        self.assertNotIn("press_patches", checked)
+        model = html.read_text().split('<script id="model" type="application/json">')[1].split("</script>")[0]
+        images = json.loads(model)["press_patches"]
+        self.assertEqual(len(images), 2)
+        for sample in images:
+            self.assertEqual(sample["replay"], sample["observed"])
+            self.assertNotEqual(sample["without"], sample["observed"])
+        args = ["--candidate", self.root / "holds.rnm", "--start", 7, "--track", 0, "--audit-presses", "A"]
+        # One wrong button can conflict on the very first simulated row.
+        # Testing two holds guarantees the second hits a one-step budget.
+        limited = self.invoke("limited", pictures, *args[:-1], "AB", "--max-trials", 1, code=3)
+        self.assertEqual(limited["status"], "replayed")
+        self.assertEqual(limited["press_audit"]["status"], "trial_limit")
+        self.assertEqual(limited["movie_sha256"], checked["movie_sha256"])
+        masked = self.invoke("masked", pictures, *args, "--ignore", "16,60,16,52", "--save-fewer")
+        self.assertEqual(masked["press_audit"]["counts"], dict(fits=1))
+        alternate = masked["press_audit"]["alternate"]
+        self.assertFalse(alternate["same_raw"])
+        self.assertEqual((alternate["removed"], alternate["changed_rows"]), (1, 2))
+        self.assertEqual(masked["movie_sha256"], checked["movie_sha256"])
+        second = self.root / "masked.fewer.rnm"
+        record = self.root / "masked.fewer.json"
+        self.assertEqual(json.loads(record.read_text()), alternate["record"])
+        cmd = [sys.executable, "-B", str(SENTAR), "verify", str(self.game), str(self.raw),
+               str(second), "--ratnes", RATNES]
+        done = subprocess.run(cmd, timeout=90, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def test_timed_review_includes_both_markers_and_their_predecessors(self):
         take = [bytes(RGB_SIZE)] * 2 + frames(self.game, [0, 1, 0, 2] * 12)
         html = self.root / "interval.html"

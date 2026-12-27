@@ -48,9 +48,14 @@ kbd.on{border-color:var(--accent);background:var(--accent);color:white;font-weig
 kbd.mixed{border-style:dashed}
 #alternatives{overflow-wrap:anywhere;line-height:1.8;max-height:8em;overflow:auto}
 #effects{margin-top:16px;overflow:auto}
-#edges{margin-top:16px;border-top:1px solid var(--line);padding-top:16px}
-#edges p{font-size:14px;margin-top:6px;color:var(--muted)}
-#edges select{font:14px ui-monospace,monospace;color:var(--ink);background:var(--paper);padding:5px}
+#edges,#presses{margin-top:16px;border-top:1px solid var(--line);padding-top:16px}
+#edges p,#presses p{font-size:14px;margin-top:6px;color:var(--muted)}
+#edges select,#presses select{font:14px ui-monospace,monospace;color:var(--ink);background:var(--paper);padding:5px;max-width:100%}
+#press-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+#press-images{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;max-width:540px;margin:12px 0}
+#press-images img{display:block;width:100%;aspect-ratio:1;image-rendering:pixelated;margin-top:4px}
+#presses #press-detail{font-size:16px;color:var(--ink)}
+#press-jump{white-space:nowrap}
 #edge-detail{overflow-wrap:anywhere}
 #validation{border-top:1px solid var(--line);margin-top:20px;padding-top:16px;overflow:auto}
 #clock,#validation p{margin:6px 0 14px;color:var(--muted);font-size:14px}
@@ -216,6 +221,19 @@ figcaption{font-size:10px}#timeline{height:45px}main{margin-top:14px}h1 span{fon
     <p>The test deletes directions only from existing opposing pairs, leaving other buttons and timing fixed.
     A different starting state, change to another input or recording error can change the answer.</p>
   </section>
+  <section id="presses" hidden>
+    <div class="row">
+      <h2>Would the recording fit without this press?</h2>
+      <div id="press-controls">
+        <select id="hold" aria-label="Select a hold to remove"></select>
+        <button id="press-jump">Show input row</button>
+      </div>
+    </div>
+    <p id="press-count"></p>
+    <p id="press-detail" aria-live="polite"></p>
+    <div id="press-images" hidden></div>
+    <p id="press-location"></p><p id="press-note"></p>
+  </section>
   <section id="edges" hidden>
     <div class="row">
       <h2>Press and release timing</h2>
@@ -276,7 +294,7 @@ write("mode", data.region.toUpperCase() + "  /  " +
   (data.requested ? "  /  prefix only, " + data.requested + " pictures requested" : ""));
 write("mean", fmt(summary.mean_mae));
 write("exact", summary.exact_pictures + " / " + data.picture_count);
-write("ambiguous", unchecked ? (data.directions || data.edges ? "Targeted checks" : "Unchecked") :
+write("ambiguous", unchecked ? (data.directions || data.edges || data.press_audit ? "Targeted checks" : "Unchecked") :
   summary.ambiguous_inputs + " / " + data.input_count);
 write("sampling", samples.length === data.picture_count ? "One bar per picture" :
   data.timing || data.extra_samples ? "Local error peaks and marked pictures, in time order" :
@@ -742,6 +760,61 @@ function ranges(rows) {
     out.push(rows[i] === start ? String(start) : start + "–" + rows[i]);
   }
   return out.join(", ");
+}
+if (data.press_audit) {
+  const a = data.press_audit;
+  const menu = el("hold");
+  const grid = el("press-images");
+  const name = {unchanged:"Raw unchanged", unsampled:"Gaps only", fits:"Still fits",
+                conflict:"Conflict", trial_limit:"Incomplete"};
+  const why = {unchanged:"All raw pictures stayed identical.", unsampled:"Only unsampled pictures changed.",
+               fits:"The changed pictures still fit.", conflict:"At least one picture no longer fits.",
+               trial_limit:"Trial limit reached. No conclusion."};
+  const removed = a.tested - (a.counts.conflict || 0);
+  el("presses").hidden = false;
+  write("press-count", a.tested + " of " + a.total + " holds tested · " + removed +
+    " could be removed individually · " + (a.counts.conflict || 0) + " conflicted with the recording.");
+  const extra = a.alternate ? " A second replay omitted " + a.alternate.removed + " holds together. " +
+    (a.alternate.same_raw ? "All raw pictures stayed identical." : "Its raw pictures changed.") : "";
+  write("press-note", a.scope + extra);
+  el("press-controls").hidden = !a.events.length;
+  for (const item of a.events) {
+    menu.add(new Option("P" + item.player + " " + item.button + " · " + item.movie_frame + " · " + name[item.status]));
+  }
+  const showPress = jump => {
+    const i = menu.selectedIndex;
+    const item = a.events[i];
+    const label = "P" + item.player + " " + item.button;
+    const stop = item.movie_frame + item.length - 1;
+    const span = item.length === 1 ? "row " + stop : "rows " + item.movie_frame + "–" + stop;
+    let note = "Remove " + label + " on " + span + ". " + why[item.status];
+    if (item.at_start || item.at_end) note += " This hold touches the search boundary.";
+    write("press-detail", note);
+    grid.replaceChildren();
+    const p = data.press_patches?.find(x => x.event === i);
+    grid.hidden = !p;
+    if (p) {
+      for (const [title, src] of [["Recording", p.observed], ["Replay", p.replay], ["Without " + label, p.without]]) {
+        const figure = addText(grid, "figure", "");
+        addText(figure, "figcaption", title);
+        const image = addText(figure, "img", "");
+        image.alt = title;
+        image.src = src;
+      }
+    }
+    const m = item.comparison;
+    const kind = item.status === "conflict" ? "First conflict" : "First changed sample";
+    const patch = p ? " · 48×48 at " + p.xy.join(", ") + ", unshifted" : "";
+    write("press-location", m ? kind + " at picture " + m.video_frame + " · replay row " +
+      m.movie_frame + patch : "");
+    if (jump) {
+      el("player").value = String(item.player - 1);
+      left = right = -1;
+      inspectRow(item.movie_frame);
+    }
+  };
+  el("press-jump").onclick = menu.onchange = () => showPress(true);
+  if (a.events.length) showPress(false);
 }
 if (data.edges && data.edges.events.length) {
   const e = data.edges;

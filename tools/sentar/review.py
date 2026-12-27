@@ -148,7 +148,8 @@ def page(report, gallery):
     samples, rejected = illustrations(report, gallery)
     fields = ("summary", "picture_count", "mode", "region", "history_scope", "movie_sha256")
     model = {key: report[key] for key in fields}
-    optional = ("timing", "cue_audit", "cue_patches", "location", "through", "holdout", "holdout_examples",
+    optional = ("timing", "cue_audit", "cue_patches", "press_audit", "press_patches", "location",
+                "through", "holdout", "holdout_examples",
                 "counter_start", "mapping", "menu_fit", "holds")
     model.update({key: report[key] for key in optional if key in report})
     if "clock_audit" in report:

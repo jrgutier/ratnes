@@ -37,6 +37,7 @@ power-on state, palette, camera or a search that discarded the right branch.
 | Uncertain frame alignment near a timing cue | [`--audit-clock 2`](#test-alternative-alignments) | Other possible movie rows for each picture and bounds for the two marks |
 | A readable controller display | Add `--display profile.json` | A movie based on the display with gaps identified |
 | A test of blind recovery | Add `--check-display profile.json` | Agreement and button timing against a display hidden during search |
+| A jump that might be unnecessary | [Remove each press in turn](#remove-one-press-at-a-time) with `--audit-presses A` | The first conflicting picture or a replay that still fits |
 | Long stretches where a button seems stuck down | [`--trim-holds 96 --rest-pads .,RB`](#test-long-button-holds) | A second input history that produces exactly the same raw pictures |
 | Left+Right or Up+Down in a replay | Add [`--audit-opposites`](#test-opposing-directions-together) | Which opposing pairs can be removed together, with a second RNM if successful |
 | A possible source TAS | `python3 tools/sentar scan game.nes clip.mp4 --tas reference.fm2 -o scan.json --review scan.html` | Intervals to review against a supplied movie |
@@ -60,8 +61,8 @@ can take many minutes. Use a scratch volume for the temporary frames.
 combo='Super Mario Bros. + Duck Hunt (USA).nes'
 video=gWerwfLe-MU.webm
 ex=tools/sentar/examples
-python3 tools/sentar "$combo" "$video" --preset smb-combo-stream --frames 17660 \
-    -o inferred.rnm --review inferred.html
+python3 tools/sentar "$combo" "$video" --preset smb-combo-stream \
+    --through "$ex/kryisu-hidden.json" --cue-shift 1 -o inferred.rnm --review inferred.html
 python3 tools/sentar verify "$combo" "$video" inferred.rnm --audit-clock 2 \
     --cues-from "$ex/kryisu-hidden.json" --cue-shift 1 \
     --holdout 204,22,30,12 --holdout 24,24,48,8 --holdout 152,24,24,8 \
@@ -69,13 +70,13 @@ python3 tools/sentar verify "$combo" "$video" inferred.rnm --audit-clock 2 \
 python3 tools/sentar time timed.json --chart clock.svg
 ```
 
-The first command finds the game screen and fits a menu script. It
-uses the playfield alone to infer gameplay. The second replays the
-movie from power-on and looks for the start and finish using visual
-cues from a **different run**. Neither command needs the posted time or
-the picture numbers of the two events. The picture budget here was
-chosen to cover this run through its finish. A different recording
-may need a [longer search](#resume-a-partial-search).
+The first command [finds the game screen](#mario-recording-presets),
+fits the menu, infers inputs and [stops at the axe](#stop-at-a-finish-cue).
+The finish cue comes from a **different run**. The second command
+checks the RNM afresh, finds the two events again and tests the clock
+against pixels hidden from the search. Neither command needs the posted
+time, a gameplay input file or the picture numbers of the two events.
+A different recording may need a [longer search](#resume-a-partial-search).
 
 ![Timeline of gaps and repeats in the 4:54.299 reconstruction](examples/niftski-clock.svg)
 
@@ -1445,6 +1446,44 @@ source. A minimum here only covers deletion of these directions. An
 earlier timing change or a different button can still yield another
 explanation. Use a short exhaustive test when you need to include every
 other combination as well.
+
+### Remove one press at a time
+
+Would the footage still match if the player skipped a jump? Delete
+each whole A press separately, keep the other buttons and the video
+clock fixed and run until a mismatch, an exact state rejoin or the end
+of the selected footage. To repeat this on a previously tracked run,
+use the same video settings and matching thresholds as the original.
+
+```sh
+python3 tools/sentar game.nes clip.mp4 --candidate run.rnm --map run.json \
+    --track 0 --audit-presses A --save-fewer --max-trials 250000 \
+    -o checked.rnm --review holds.html
+```
+
+Use `BA` to try B and A separately or `A/BA` to test both pads.
+Holds are clipped to the measured suffix. A press at a boundary may
+have started earlier or continued later. Check `press_audit.events`
+and select a hold in the HTML review. For up to 256 changed comparisons
+you can inspect the same 48×48 crop of the recording, the replay and
+the replay with the button released.
+
+| Status | What the experiment found |
+| --- | --- |
+| `conflict` | The edit first fails at the reported picture, possibly long after the press |
+| `fits` | A sampled raw picture changes, but the selected regions and error limits still pass |
+| `unsampled` | Only raw pictures missing from the recording change |
+| `unchanged` | Every raw picture through the rejoin or end stays identical |
+| `trial_limit` | The separate frame budget ran out. The audit stops and the command returns 3 |
+
+With `--save-fewer`, sentar chooses the largest set of successful edits
+whose tested intervals do not overlap, counting each interval up to its
+state rejoin or the end. It tests the combination and replays it again
+from power-on. A completed audit with at least one such edit also saves
+`checked.fewer.rnm` and a compact `checked.fewer.json` for
+[`verify`](#independently-check-a-reconstruction). The original movie
+is preserved. This gives a concrete alternative, with no claim to the
+fewest possible presses. A failed deletion rules out that one edit only.
 
 ### Test individual press and release times
 

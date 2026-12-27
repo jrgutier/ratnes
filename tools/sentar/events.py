@@ -26,8 +26,8 @@ def events(pads, radius):
             yield bit, at, lo, hi
 
 
-class EdgeAudit:
-    """Vary one edge at a time. An edit cannot be combined with another without a new test."""
+class ReplayIndex:
+    """Bound memory with sparse checkpoints and a digest of every raw picture."""
 
     def __init__(self, machine, initial, solution, matcher, options):
         self.machine = machine
@@ -47,7 +47,11 @@ class EdgeAudit:
             self.images.append(sha256(image).digest())
             chain = extend(chain, image)
         if chain != solution.chain or self.machine.save() != solution.state:
-            raise ValueError("replay changed before the timing audit")
+            raise ValueError("replay changed before the input audit")
+
+
+class EdgeAudit(ReplayIndex):
+    """Vary one edge at a time. An edit cannot be combined with another without a new test."""
 
     def trial(self, bit, start, stop):
         """Stop after a sampled change or exact state reconvergence beyond the edit."""

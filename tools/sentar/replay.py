@@ -60,6 +60,9 @@ def replay(command, options, movie, capture, matcher, winner, start, gallery, cl
                 loss = loss + score if options.exhaustive is None else max(loss, score)
                 if gallery:
                     gallery.consider(index, video, metrics)
+                    if getattr(matcher, "press_samples", None):
+                        from .presses import collect
+                        collect(matcher, index, video)
                 seconds = capture.index[index][0]
                 pictures.append(dict(video_frame=index + options.skip, movie_frame=position + start,
                                      seconds=None if seconds < 0 else seconds, **metrics))
@@ -135,6 +138,8 @@ def recheck(report, command, options, movie, capture, matcher, winner, gallery):
         report["location"] = cues.aligned(stop)
         if gallery and report["location"]["aligned"] and report["location"]["confirmed"] == [1, 1]:
             report["cue_patches"] = cues.preview()
+    if gallery and getattr(matcher, "press_samples", None):
+        report["press_patches"] = [sample for group in matcher.press_samples.values() for sample in group]
     return pictures
 
 
@@ -320,6 +325,7 @@ def infer(pipe, matcher, options, report, choices):
 
 def audit_inputs(pipe, initial, matcher, winner, options, report):
     start = report["start_frame"]
+    alternative = shorter = None
     if options.trim_holds:
         from .holds import Holds
         report["holds"] = Holds(pipe, winner, options).run(initial, winner, start)
@@ -330,11 +336,16 @@ def audit_inputs(pipe, initial, matcher, winner, options, report):
     if options.audit_edges:
         from .events import EdgeAudit
         report["edge_audit"] = EdgeAudit(pipe, initial, winner, matcher, options).run(options, start)
+    if options.audit_presses:
+        from .presses import PressAudit
+        report["press_audit"] = PressAudit(pipe, initial, winner, matcher, options).run(start)
+        if options.save_fewer:
+            from .fewer import test
+            shorter = test(pipe, initial, winner, matcher, report["press_audit"])
     if options.audit_opposites:
         from .opposition import Removal
         report["direction_audit"], alternative = Removal(pipe, initial, winner, matcher, options).run(start)
-        return alternative
-    return None
+    return alternative, shorter
 
 
 def verify_alternative(command, options, other, capture, matcher, alternative, report, text):
@@ -382,17 +393,21 @@ def attach_display(report, choices, sources, display):
             row["tried"] = [format_input(p, 1) for p in allowed]
 
 
+def check_opening(pipe, start, options):
+    if pipe.movie_total != start:
+        raise ValueError("ratnes did not record the requested prefix")
+    if options.extend:
+        from .continuation import check_replay
+        check_replay(options, pipe.region, start)
+
+
 def solve_rom(capture, options):
     command = [options.ratnes] if options.ratnes else default_ratnes_cmd(str(ROOT))
     with tempfile.TemporaryDirectory(prefix="sentar-") as folder:
         movie = Path(folder, "candidate.rnm")
         start, candidate = prepare_movie(command, options, movie, capture)
         with Machine(command, options.rom, movie, folder) as pipe:
-            if pipe.movie_total != start:
-                raise ValueError("ratnes did not record the requested prefix")
-            if options.extend:
-                from .continuation import check_replay
-                check_replay(options, pipe.region, start)
+            check_opening(pipe, start, options)
             choices = menu = None
             if options.display:
                 from .display import schedule
@@ -423,7 +438,7 @@ def solve_rom(capture, options):
             else:
                 winner = check_candidate(pipe, matcher, candidate, options)
                 report["search"] = dict(trials=0, candidate_steps=len(candidate))
-            alternative = audit_inputs(pipe, initial, matcher, winner, options, report)
+            alternative, shorter = audit_inputs(pipe, initial, matcher, winner, options, report)
             if options.audit_menu:
                 from .menu import audit
                 report["menu_audit"] = audit(pipe, matcher, options, movie, winner, report)
@@ -435,6 +450,9 @@ def solve_rom(capture, options):
         if alternative is not None:
             verify_alternative(command, options, Path(folder, "reduced.rnm"), capture,
                                matcher, alternative, report, text)
+        if shorter is not None:
+            from .fewer import verify
+            verify(command, options, Path(folder, "fewer.rnm"), capture, matcher, shorter, report, text)
         if choices:
             attach_display(report, choices, sources, display)
         if hashlib.sha256(text.encode()).hexdigest() != report["movie_sha256"]:

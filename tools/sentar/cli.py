@@ -185,12 +185,17 @@ def search_options(search):
 
 
 def audit_options(search):
+    from .presses import buttons
     search.add_argument("--refine", type=int, default=0, metavar="N",
                         help="try up to N single-input corrections with full suffix replay, then audit")
     search.add_argument("--audit", action="store_true",
                         help="check which individual input changes preserve sampled replay pictures")
     search.add_argument("--audit-edges", type=int, default=0, metavar="N",
                         help="shift each press and release up to N rows and test the replay")
+    search.add_argument("--audit-presses", type=buttons, metavar="BUTTONS",
+                        help="delete each complete hold independently and test against video limits, e.g. A or BA/B")
+    search.add_argument("--save-fewer", action="store_true",
+                        help="save a separately replayed .fewer.rnm omitting disjoint holds from --audit-presses")
     search.add_argument("--audit-clock", type=int, default=0, metavar="N",
                         help="find ordered placements within N movie rows under hard image limits (1..16)")
     search.add_argument("--audit-opposites", action="store_true",
@@ -346,6 +351,11 @@ def validate(parser, opts):
     paths = [opts.output, opts.report]
     if opts.audit_opposites:
         paths.append(opts.output.with_suffix(".reduced.rnm"))
+    if opts.save_fewer:
+        from .fewer import paths as alternate_paths
+        if not opts.audit_presses:
+            parser.error("--save-fewer needs --audit-presses BUTTONS")
+        paths.extend(alternate_paths(opts.output))
     check_paths(parser, opts, paths)
 
 
@@ -370,6 +380,8 @@ def check_timing(parser, opts):
 
 def check_mode(parser, opts):
     check_timing(parser, opts)
+    if opts.audit_presses and opts.track is None and opts.backtrack is None and opts.exhaustive is None:
+        parser.error("--audit-presses needs --track, --backtrack or --exhaustive to specify the matching limits")
     if opts.trim_holds < 0 or (opts.trim_holds and opts.track is None and not opts.candidate):
         parser.error("--trim-holds needs a positive duration with --track or --candidate")
     if opts.trim_holds and opts.refine:
@@ -477,7 +489,7 @@ def publish_directions(output, text, audit):
 
 
 def publish(options, report, text, gallery):
-    patches = report.pop("cue_patches", None)
+    patches = {k: report.pop(k) for k in ("cue_patches", "press_patches") if k in report}
     if text is not None:
         with options.output.open("x", encoding="utf-8", newline="\n") as file:
             file.write(text)
@@ -493,12 +505,14 @@ def publish(options, report, text, gallery):
         print(f"No match under the specified constraints at movie frame {at}. See {options.report}")
         return 1
     if gallery:
-        if patches:
-            report["cue_patches"] = patches
+        report.update(patches)
         with options.review.open("x", encoding="utf-8") as file:
             file.write(page(report, gallery))
         print(f"Visual review in {options.review}")
     print_replay(options, report)
+    if "alternate" in report.get("press_audit", {}):
+        from .fewer import publish as publish_fewer
+        publish_fewer(options.output, text, report["press_audit"])
     if "direction_audit" in report:
         publish_directions(options.output, text, report["direction_audit"])
         if report["direction_audit"]["status"] != "complete":
@@ -506,6 +520,9 @@ def publish(options, report, text, gallery):
     if report["status"] == "partial":
         print(f"Verified prefix only. Tracking stopped at movie frame {report['search']['movie_frame']} "
               f"({report['search']['reason']}). No cheating verdict.")
+        return 3
+    if report.get("press_audit", {}).get("status") == "trial_limit":
+        print("Button audit reached its trial limit. The original movie still replayed.")
         return 3
     if "through" in report:
         event = report["through"].get("match")
@@ -558,6 +575,9 @@ def print_replay(options, report):
         stats = report["search"]
         print(f"Rechecked {stats['resumed']} prior inputs and revised {stats['revised']}.")
     print_menu(report)
+    if "press_audit" in report:
+        from .presses import describe as describe_presses
+        print(describe_presses(report["press_audit"]))
     if "holds" in report:
         holds = report["holds"]
         print(f"Changed {holds['changed']} rows while preserving all raw replay pictures. "

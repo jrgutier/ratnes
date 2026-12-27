@@ -184,7 +184,9 @@ On [Niftski’s 4:54.299](https://www.youtube.com/watch?v=gWerwfLe-MU&t=25s),
 the two-game stream preset found the game rectangle and timed the menu. We hid the
 top 64 rows of the screen. Starting with a menu script and **no gameplay
 inputs**, sentar recovered an [18,332-row RNM](tools/sentar/examples/niftski-run.rnm)
-that replays from power-on through the axe. The
+that replays from power-on through the axe. [Cues from a different
+run](tools/sentar/README.md#stop-at-a-finish-cue) found both events without
+manual timestamps. The
 [video timestamps](tools/sentar/recordings.md#from-the-stream-to-the-axe)
 give **4:54.317** and the replay gives **4:54.299**. The chart counts each
 extra or missing picture along the way.

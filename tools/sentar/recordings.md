@@ -516,14 +516,18 @@ picture schedule or selected Start row.
 
 ```sh
 python3 tools/sentar "$combo" "$src/gWerwfLe-MU.webm" --preset smb-combo-stream \
-    --frames 17660 --time 1515 19174 -o "$out/axe.rnm" --review "$out/axe.html"
+    --through tools/sentar/examples/kryisu-hidden.json --cue-shift 1 \
+    -o "$out/axe.rnm" --review "$out/axe.html"
 ```
 
 The search found the [menu cuts](#can-we-pick-the-menu-timing-from-earlier-pictures)
 and the same start at 25.250 s. It inferred 17,688 controller rows
 through the axe, then played the new **18,332-row** movie from power-on.
-The two source picture numbers in `--time` are for measurement after the
-search. Neither an elapsed time nor the posted result enters the fit.
+The two cues from Kryisu's replay found exactly one start and one
+finish in this replay. Both matched visible transitions in the stream.
+The result is byte-identical to the earlier run with a manual limit
+of `--frames 17660`. Neither an elapsed time nor the posted result
+enters the fit.
 
 | Through picture 19,174 inclusive | Result |
 | --- | --- |

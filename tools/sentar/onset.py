@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import copy
 from fractions import Fraction
+import hashlib
 import tempfile
 
 from tools.video.presets import region_fps
@@ -60,6 +61,11 @@ def candidates(view, rows, before, after):
     return matched
 
 
+def signature(view, rgb):
+    """Identify the replay patch without including the game's pixels in a record."""
+    return hashlib.sha256(view.extract(rgb)).hexdigest()
+
+
 def transition(capture, reference, opts, data, point, box, gallery):
     view = area(opts, box)
     frame, row = point["video_frame"], point["movie_frame"]
@@ -71,6 +77,8 @@ def transition(capture, reference, opts, data, point, box, gallery):
     hits = candidates(view, rows, before, after)
     result = dict(box=list(box), video_frame=frame, movie_frame=row, window=[low, high],
                   rows=sorted(hits), shifts=[list(hits[j]) for j in sorted(hits)])
+    if len(hits) == 1:
+        result["after_rgb_sha256"] = signature(view, reference.picture(min(hits)))
     if gallery is not None:
         from .review import png
         shift = hits[min(hits)] if len(hits) == 1 else (0, 0)

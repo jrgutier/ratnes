@@ -1895,5 +1895,69 @@
     18542
   ],
   "capture_sha256": "5bbed35da4378a23f9b1d2b5fb7d7558f3d475013694b41e9cff0d771d32d674",
-  "measurements_sha256": "8a03b5dc2ebb4edc686ceba704a4aee798d9902bcb987b95addf61a605141c30"
+  "measurements_sha256": "8a03b5dc2ebb4edc686ceba704a4aee798d9902bcb987b95addf61a605141c30",
+  "cue_audit": {
+    "start": {
+      "box": [
+        144,
+        16,
+        96,
+        18
+      ],
+      "video_frame": 664,
+      "movie_frame": 602,
+      "window": [
+        594,
+        610
+      ],
+      "rows": [
+        602
+      ],
+      "shifts": [
+        [
+          0,
+          0
+        ]
+      ],
+      "after_rgb_sha256": "432d8654796c662de2f35d663d62fb47520af5d963ef8d023e02289aab651a2e"
+    },
+    "end": {
+      "box": [
+        205,
+        96,
+        47,
+        64
+      ],
+      "video_frame": 18542,
+      "movie_frame": 18510,
+      "window": [
+        18502,
+        18518
+      ],
+      "rows": [
+        18510
+      ],
+      "shifts": [
+        [
+          0,
+          0
+        ]
+      ],
+      "after_rgb_sha256": "71c2aeef28393e0968e084f6d09d1fd7d1668386d59afe0cbe3e4b2483ddde74"
+    },
+    "radius": 8,
+    "interval": {
+      "status": "unique",
+      "pairs": 1,
+      "range": [
+        17908,
+        17908
+      ],
+      "start_row": 602,
+      "end_row": 18510,
+      "frames": 17908,
+      "elapsed": "4:57.976"
+    },
+    "scope": "Local comparison of the specified rectangles, including any masked pixels. Assumes adjacent movie rows show the same transition as adjacent video pictures."
+  }
 }

@@ -89,6 +89,21 @@ def gap(domains):
     return [smallest, largest]
 
 
+def minimum_edits(domains):
+    """Independent lower bounds over feasible paths, allowing both endpoints to move."""
+    costs = {row: (0, 0) for row in domains[0]}
+    for choices in domains[1:]:
+        prior, costs = costs, {}
+        for row in choices:
+            # Repeating a row costs one observation. Moving forward by d
+            # leaves d - 1 intervening rows without a video picture.
+            allowed = [r for r in prior if r <= row]
+            repeats = min(prior[r][0] + (r == row) for r in allowed)
+            skips = min(prior[r][1] + max(0, row - r - 1) for r in allowed)
+            costs[row] = repeats, skips
+    return dict(repeated=min(v[0] for v in costs.values()), unsampled=min(v[1] for v in costs.values()))
+
+
 def timing(audit, pictures, first, last):
     """Compare sampled-picture intervals and, separately, first-visible-event bounds."""
     extra = dict(audit["alternatives"])
@@ -116,7 +131,7 @@ def timing(audit, pictures, first, last):
         # on the first sampled row showing the change, inclusive.
         bracket = [gap(domains[1:-1])[0] + 1, gap(domains)[1] - 1]
     return dict(radius=audit["radius"], start_rows=domains[i], end_rows=domains[-1],
-                mapped_range=samples, frame_range=bracket)
+                mapped_range=samples, frame_range=bracket, minimum=minimum_edits(domains[i:]))
 
 
 def check_counter(audit, pictures, readings, offset):

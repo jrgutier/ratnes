@@ -24,6 +24,8 @@ power-on state, palette, camera or a search that discarded the right branch.
 | A previously aligned recording | Add [`--map prior.json`](#repeat-a-comparison-on-the-same-clock) | A new search or candidate check on the same picture schedule |
 | A movie and its sentar report | [`python3 tools/sentar verify game.nes capture.mp4 guess.rnm`](#independently-check-a-reconstruction) | A fresh replay and comparison against the original measurements |
 | A timer or finish cue outside the search area | [`verify --cues`](#independently-test-two-visible-events) with two rectangles | A second timing measurement from adjacent pictures, plus before and after crops |
+| Two replays with the same visible events | [`verify --cues-from`](#locate-both-events-in-another-replay) with a saved check | Find the start and finish again, without supplying times for the new recording |
+| A score or timer masked during extraction | [`verify --holdout`](#check-every-reading-in-a-hidden-region) | Picture counts, missed intervals and a check of whether one clock can explain the disagreements |
 | Two movies from one video | [`python3 tools/sentar inputs one.rnm two.rnm`](#compare-two-recovered-movies) | Agreement on the video clock, including missed presses and extra releases |
 | A known opening somewhere in a stream | `python3 tools/sentar sync game.nes video.mp4 --prefix opening.rnm -o times.json` | Candidate video and movie rows and presentation times |
 | A good opening with the wrong animation phase | [Fit the Start press](#fit-the-start-press) with `--candidate opening.rnm --start 195 --fit-menu 24` | A retimed movie and alternative waits, with the gameplay held fixed |
@@ -184,12 +186,13 @@ The fitted opening and every inferred input are hypotheses. Choose the matching
 `--preset smb-combo-stream` uses the two-game cartridge script with
 the stream layout and search settings in the first column. It also
 uses [earlier menu cuts](#time-the-wait-on-the-title-screen) when
-automatically synchronizing. Check which cartridge is shown in the intro.
+automatically synchronizing. Its trial budget is 750,000 steps, up
+from 390,000 for the other two presets. Check which cartridge is shown in the intro.
 Two games can look alike for minutes and differ when an enemy appears.
 
 Shared defaults are `--fps native --scale-filter neighbor --metric luma
 --track 38 --pixel-limit 48 --bad-lines 1 --jitter 40 --rewind 160
---lookback 3072 --lookahead 4 --rescue 24 --max-trials 390000 --keep-prefix --progress 250`.
+--lookback 3072 --lookahead 4 --rescue 24 --keep-prefix --progress 250`.
 For native raw RGB input there is no crop, overscan or resampling.
 The assumptions about the pads **exclude opposing directions**. Finding
 a replay this way establishes nothing about whether those combinations
@@ -418,9 +421,17 @@ afterwards with no ROM, emulator or video.
 ```sh
 python3 tools/sentar time recovered.json 664 18542
 python3 tools/sentar time recovered.json 664 18542 --json
+python3 tools/sentar time tools/sentar/examples/kryisu-hidden.json --chart clock.svg
 python3 tools/sentar time tools/sentar/examples/kryisu-reconstruction.json 664 18542 \
     --video '4 57.mp4'
 ```
+
+Omit both numbers to use the saved marks. `--chart` plots cumulative
+movie steps minus source picture intervals from the first mark. Each
+skipped step adds one, and each repeat subtracts one. A steady slope
+is normal when the rates differ, including a 60 Hz recording of an
+NTSC console. This chart uses the picture schedule, independently of
+the timestamps or the search's clock adjustments.
 
 The [full recording](recordings.md#check-the-time-independently) yields
 17,908 console frames or **4:57.976**, against 17,878 intervals in the MP4.
@@ -454,6 +465,13 @@ left unsampled by the search. It keeps only placements that can appear in a
 complete nondecreasing sequence. No source picture can be discarded. This
 audit allows repeats and gaps regardless of the original drift budget. It
 holds the movie, masks, registration and image limits fixed.
+
+For a marked interval, `time` also gives separate lower bounds for
+unsampled steps and repeats across those ordered alignments. Each
+bound comes from a dynamic program over the possible rows, allowing
+the two endpoints to move. The two minima may occur on different
+alignments. These counts depend on the recovered movie and the
+search radius. A recording can have other explanations.
 
 ```sh
 python3 tools/sentar game.nes video.mkv --track 20 --jitter 4 --audit-clock 2 \
@@ -991,6 +1009,75 @@ The cue check cannot prove that no pictures were dropped. It makes no
 change to the recorded clock or inputs. A plain `verify` discards
 previous cue results. Supply the rectangles again to recompute them.
 The compact JSON stores the measurements, never the images.
+
+### Locate both events in another replay
+
+The first command creates a timing reference. The second uses it on a
+different recording and RNM. You only need the reference **JSON** for
+this step. You can use the included [Kryisu check](examples/kryisu-hidden.json)
+as a reference for these two Mario events.
+
+```sh
+python3 tools/sentar verify game.nes first.mp4 first.rnm --time 664 18542 \
+    --cues 144,16,96,18 205,96,47,64 -o marks.json
+python3 tools/sentar verify game.nes second.webm second.rnm --cues-from marks.json \
+    -o timed.json --review events.html
+```
+
+When a cue has one matching row, the check saves a SHA-256 digest of the
+**rendered RGB** in its rectangle immediately after the change. The larger
+first box includes the level number along with the timer. This distinguishes
+the first `400` from starts of other levels. The second box includes the
+axe. Pick a rectangle that looks identical after the event across runs.
+The approach to that event can differ.
+
+`--cues-from` ignores any saved times in both records. It scans the new
+replay for entries into those two exact patches, then tests each against
+nearby adjacent video pictures using the [same checks](#independently-test-two-visible-events).
+The recording itself can differ in color or compression within the
+stored limits. The target replay must use compatible graphics and palette.
+The tool never takes a movie, command or file path from the reference.
+
+One pair in order on both clocks gives new marks. If there is no such
+pair, or more than one, the replay check still runs. The command writes
+a report with empty marks and exits 1. See `location.appearances`,
+`location.confirmed` and up to two example pairs of `[movie row, video
+picture]` in `location.examples`. Missing the picture before a cut or
+recording several attempts can prevent a unique match. Inspect both
+transitions in the HTML before using the time.
+
+### Check every reading in a hidden region
+
+An independent check is especially useful on a run without a controller
+display. Hide the HUD during tracking. After the usual verification,
+test the timer and score against every recorded picture.
+
+```sh
+python3 tools/sentar verify game.nes stream.webm run.rnm \
+    --holdout 204,22,30,12 --holdout 24,24,48,8 --audit-clock 2 \
+    --review hidden.html -o hidden.json
+```
+
+Each rectangle must lie entirely inside the original mask. The comparison
+keeps the recorded registration and applies the same tile and scanline
+limits separately in each area. It checks rendered pixels, so it also
+covers blank screens, animations and changes between digits. The review
+shows the first mismatch in each rectangle. The JSON lists inclusive
+source intervals in `holdout.regions[].intervals`.
+
+With [`--audit-clock`](#test-alternative-alignments), sentar also computes
+the fewest pictures that still fail on **one ordered alignment**. Even if
+every picture has a match in isolation, two matches can require the clock
+to go backwards. The calculation breaks ties by first moving fewer pictures
+and then minimizing the total distance moved. `holdout.moves` lists one
+solution as pairs of video picture and proposed movie row.
+`holdout.remaining` shows its unresolved intervals. Other solutions may
+place them elsewhere.
+
+The check leaves the RNM, saved alignment and timing marks intact.
+A failed region does not change the exit status of a successful replay.
+Inspect the images for overlays, mismatched palettes or capture artifacts
+before drawing conclusions. Supply the flags again to repeat the test.
 
 ### Compare two recovered movies
 

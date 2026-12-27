@@ -11,6 +11,7 @@ or audio. They are **not the runners' original input files**.
 | [Can a whole recording replay?](#a-complete-game-with-a-visible-controller) | 19,487 movie rows reached the ending with help from the controller display |
 | [What survives when we hide that display?](#blind-test-on-the-same-recording) | Another complete movie. 195 of 197 A presses lined up, as did 146 releases and 9,995 of 18,854 full pad readings |
 | [Can a recent run yield an opening?](#two-recent-mario-openings) | Two untrimmed archived streams yielded different first jumps |
+| [Can we get all the way to the axe?](#from-the-stream-to-the-axe) | A movie made from Niftski’s recording measured 17,687 NTSC frames between the two events |
 | [Can we transfer the start and finish cues?](#transfer-the-start-and-finish) | Both starts agreed with the independent boot search. The video intervals were within 18 ms of the posted times |
 | [What about a CRT camera?](#two-views-of-a-crt-run) | Three A presses agreed to one frame with the direct view under a restricted input model |
 | [What about edited footage?](#a-disputed-speedrun) | One reference matched much longer spans than another. The opposing-direction claim stayed inconclusive |
@@ -486,6 +487,52 @@ The tracker replayed all 620 pictures with one gap in the video clock.
 The final time spent waiting on the menu depends on the startup
 script. The observed intervals are more portable than the absolute RNM
 row. A menu edit or a different game revision can invalidate that script.
+
+## From the stream to the axe
+
+[Niftski’s 4:54.299](https://www.youtube.com/watch?v=gWerwfLe-MU&t=25s)
+has no controller display. There are stream alerts over the playfield.
+We gave sentar the [untrimmed WebM](https://archive.org/details/youtube-gWerwfLe-MU)
+and the two-game cartridge. The preset supplies a menu script and
+twelve possible controller states. We developed the tracker on this
+video, including repeated attempts at difficult turns and jumps.
+For this test we started over without a prefix, input file, crop,
+picture schedule or selected Start row.
+
+```sh
+python3 tools/sentar "$combo" "$src/gWerwfLe-MU.webm" --preset smb-combo-stream \
+    --frames 17660 --time 1515 19174 -o "$out/axe.rnm" --review "$out/axe.html"
+```
+
+The search found the [menu cuts](#can-we-pick-the-menu-timing-from-earlier-pictures)
+and the same start at 25.250 s. It inferred 17,688 controller rows
+through the axe, then played the new **18,332-row** movie from power-on.
+The two source picture numbers in `--time` are for measurement after the
+search. Neither an elapsed time nor the posted result enters the fit.
+
+| Through picture 19,174 inclusive | Result |
+| --- | --- |
+| First level timer appears | Video 1,515 ↔ movie 644 |
+| First inferred A press | Video 1,616 ↔ movie 745 |
+| Axe disappears | Video 19,174 ↔ movie 18,331 |
+| Video presentation timestamps | 25.250 s → 319.567 s, elapsed 4:54.317 |
+| Movie interval | 18,331 − 644 = 17,687 NTSC frames, **4:54.299** |
+| Skips and repeats | 171 unsampled steps and 143 repeated pictures, net +28 |
+| Search | 60,584 menu trials, 547,887 gameplay trials and 501 corrections |
+| Replay comparison | All 17,660 pictures passed. The worst 8×8 mean luma error was 30.44 at picture 19,077. None matched exactly in RGB |
+
+The file clock and the console clock answer different questions. The
+first divides time into video samples, some repeated or dropped. The
+second counts the steps of this particular replay. [The run listing](https://www.speedrun.com/smb1/runs/ylw8epxz)
+gives 4:54.299. Matching that time does not make the inferred inputs unique.
+
+For example, a separate development run started with the same 644 menu
+rows. We continued it in stages, revisiting the last part of each
+segment before searching further. The result also reached row 18,331
+on the same picture. **233 controller rows differed.** Five video
+pictures mapped to different replay rows. On the common video clock,
+17,428 of 17,660 complete pads agreed, including 251 shared A presses.
+That compares two estimates. Neither is a log from the player's pad.
 
 ### When an input matters 22 seconds later
 

@@ -11,6 +11,7 @@ import subprocess
 from tools.video.presets import region_fps
 from .capture import digest, timestamps
 from .record import with_clock
+from .time_chart import counts
 
 
 def endpoint(pictures, position):
@@ -60,7 +61,7 @@ def measure(report, start, end):
     duration = Fraction(gap) / rate
     result = dict(start=a, end=b, region=report["region"], fps=str(rate), movie_frames=gap,
                   seconds=float(duration), elapsed=timestamp(duration), frame_range=None,
-                  video_frames=end - start, video_seconds=None)
+                  video_frames=end - start, video_seconds=None, sampling=counts(pictures, start, end))
     if a["seconds"] is not None and b["seconds"] is not None:
         delta = b["seconds"] - a["seconds"]
         if not math.isfinite(delta) or delta < 0:
@@ -129,6 +130,10 @@ def describe(result):
              f"{result['region'].upper()} frames and {result['video_frames']} source picture intervals."]
     if result["video_seconds"] is not None:
         lines.append(f"Comparison clock difference {result['video_seconds']:.6f} s.")
+    if result.get("sampling"):
+        samples = result["sampling"]
+        lines.append(f"{samples['unsampled']} unsampled steps and {samples['repeated']} repeated pictures "
+                     f"on this alignment. Net {samples['net']:+d} steps.")
     if "presentation" in result:
         pts = result["presentation"]
         lines.append(f"Source timestamps {pts['start']:.6f} s → {pts['end']:.6f} s. "
@@ -148,6 +153,10 @@ def describe(result):
         span = str(low) if low == high else f"{low}–{high}"
         lines.append(f"All ordered placements within ±{audit['radius']} rows give {span} frames "
                      "between the sampled pictures on this movie.")
+        if "minimum" in audit:
+            minimum = audit["minimum"]
+            lines.append(f"Every such placement needs at least {minimum['unsampled']} unsampled steps "
+                         f"and at least {minimum['repeated']} repeated pictures.")
         if audit["frame_range"]:
             lower, upper = audit["frame_range"]
             duration = str(lower) if lower == upper else f"{lower}–{upper}"
@@ -168,21 +177,43 @@ def describe(result):
     return "\n".join([*lines, result["scope"]])
 
 
+def saved_marks(report):
+    if report.get("format") == "check-v1":
+        marks = report.get("marks")
+    else:
+        timing = report.get("timing", {})
+        marks = [timing.get(k, {}).get("video_frame") for k in ("start", "end")]
+    if not isinstance(marks, list) or len(marks) != 2 or not all(type(t) is int for t in marks):
+        raise ValueError("no saved marks, give the first and last source picture numbers")
+    return marks
+
+
 def time_main(argv):
     parser = argparse.ArgumentParser(prog="sentar time", description="Measure two marked event onsets.")
     parser.add_argument("report", type=Path, help="sentar extraction JSON")
-    parser.add_argument("start", type=int, help="first video picture showing the start event")
-    parser.add_argument("end", type=int, help="first video picture showing the end event")
+    parser.add_argument("start", nargs="?", type=int, help="first start picture, default to saved marks")
+    parser.add_argument("end", nargs="?", type=int, help="first finish picture")
     parser.add_argument("--video", type=Path, help="check the recording hash and include its original timestamps")
+    parser.add_argument("--chart", type=Path, help="new SVG of movie steps versus video picture intervals")
     parser.add_argument("--json", action="store_true", help="print a machine-readable interval")
-    opts = parser.parse_args(argv)
+    opts = parser.parse_intermixed_args(argv)
+    if opts.start is not None and opts.end is None:
+        parser.error("give both picture numbers or use the saved marks")
+    if opts.chart and (opts.chart.exists() or opts.chart.is_symlink() or not opts.chart.parent.is_dir()):
+        parser.error("--chart needs a new file in an existing directory")
     try:
         report = json.loads(opts.report.read_text(encoding="utf-8"))
-        measurement = measure(report, opts.start, opts.end)
+        marks = saved_marks(report) if opts.start is None else [opts.start, opts.end]
+        measurement = measure(report, *marks)
         if opts.video:
             if not opts.video.is_file() or digest(opts.video) != report.get("video_sha256"):
                 raise ValueError("--video needs the exact recording in the report")
             source_times(measurement, opts.video, required=True)
+        if opts.chart:
+            from .time_chart import chart
+            svg = chart(report, measurement)
+            with opts.chart.open("x", encoding="utf-8") as out:
+                out.write(svg)
     except (KeyError, TypeError, IndexError, AttributeError, OverflowError) as exc:
         raise ValueError("invalid sentar timing report") from exc
     print(json.dumps(measurement, indent=2, allow_nan=False) if opts.json else describe(measurement))

@@ -146,32 +146,23 @@ def page(report, gallery):
     samples, rejected = illustrations(report, gallery)
     fields = ("summary", "picture_count", "mode", "region", "history_scope", "movie_sha256")
     model = {key: report[key] for key in fields}
-    if "timing" in report:
-        model["timing"] = report["timing"]
-    if "cue_audit" in report:
-        model.update(cue_audit=report["cue_audit"], cue_patches=report["cue_patches"])
+    optional = ("timing", "cue_audit", "cue_patches", "location", "holdout", "holdout_examples",
+                "counter_start", "mapping", "menu_fit", "holds")
+    model.update({key: report[key] for key in optional if key in report})
     if "clock_audit" in report:
         model["clock_audit"] = {k: v for k, v in report["clock_audit"].items() if k != "alternatives"}
     if "edge_audit" in report:
         model["edges"] = report["edge_audit"]
     if "direction_audit" in report:
         model["directions"] = report["direction_audit"]
-    if "counter_start" in report:
-        model["counter_start"] = report["counter_start"]
     if "resumed" in report["search"]:
         model["overlap"] = {key: report["search"][key] for key in ("resumed", "revised")}
     if report["search"].get("clock_edits"):
         model["clock_edits"] = report["search"]["clock_edits"]
     if report["search"].get("costliest"):
         model["costliest"] = report["search"]["costliest"]
-    if "mapping" in report:
-        model["mapping"] = report["mapping"]
-    if "menu_fit" in report:
-        model["menu_fit"] = report["menu_fit"]
     if "menu_audit" in report:
         model["menu_audit"] = {k: v for k, v in report["menu_audit"].items() if k != "attempts"}
-    if "holds" in report:
-        model["holds"] = report["holds"]
     if "synchronization" in report:
         sync = report["synchronization"]
         model.update(anchor=sync["anchor_movie_frame"], start=sync["alternatives"][0])

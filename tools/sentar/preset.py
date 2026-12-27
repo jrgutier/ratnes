@@ -21,7 +21,8 @@ def settings(options):
     if options.candidate:
         return values
     values.update(track=38, rewind=160, rescue=24, rescue_window=12 if combo else 10,
-                  keep_prefix=True, lookahead=4, lookback=3072, max_trials=390000)
+                  keep_prefix=True, lookahead=4, lookback=3072,
+                  max_trials=750000 if options.preset == "smb-combo-stream" else 390000)
     if options.mapping:
         return values
     values["jitter"] = 40

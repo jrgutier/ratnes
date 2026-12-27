@@ -106,6 +106,9 @@ def remeasure(source, reference, info, data, opts, review):
             audit.consider(row, reference.picture(row))
             progress(opts, "tested alignment of", row - data["start_frame"] + 1, len(pads))
         report["clock_audit"] = audit.report(opts.skip)
+    if getattr(opts, "holdout", None):
+        from .holdout import check as hidden
+        report["holdout"] = hidden(capture, reference, matcher, opts, report, review)
     if marks:
         report["timing"] = measure(report, *data["marks"])
         if not opts.raw:
@@ -132,7 +135,14 @@ def check(options, data, opts):
             decode(capture, opts)
             if data["capture_sha256"] and capture.signature.hexdigest() != data["capture_sha256"]:
                 raise ValueError("decoded RGB or timestamps differ, check the FFmpeg build and video settings")
-            return remeasure(capture, ref, info, data, opts, options.review)
+            if options.cues_from:
+                from .cue_transfer import locate
+                data["location"] = locate(capture, ref, opts, data)
+                data["marks"] = data["location"]["marks"]
+            report, gallery = remeasure(capture, ref, info, data, opts, options.review)
+            if options.cues_from:
+                report["location"] = data["location"]
+            return report, gallery
 
 
 def checks(parser, options, data):
@@ -140,15 +150,26 @@ def checks(parser, options, data):
     opts.progress = options.progress
     data.pop("clock_audit", None)
     data.pop("cue_audit", None)
+    data.pop("holdout", None)
+    data.pop("location", None)
+    opts.holdout = options.holdout
+    if opts.holdout:
+        from .holdout import regions
+        regions(opts)
     opts.audit_clock = options.audit_clock
     cli.check_clock(parser, opts)
     if options.time:
         data["marks"] = options.time
         validate(data)
     opts.cues = options.cues
-    if options.cues:
+    if options.cues_from:
+        from .cue_transfer import template
+        if options.cues or options.time:
+            parser.error("--cues-from replaces --time and --cues")
+        opts.cues, opts.cue_hashes, opts.cue_source = template(options.cues_from)
+    if opts.cues:
         from .onset import area
-        if not data["marks"] or not data["marks"][0]:
+        if not options.cues_from and (not data["marks"] or not data["marks"][0]):
             parser.error("--cues requires --time or saved marks, with a preceding picture for each")
         if opts.track is None and opts.backtrack is None:
             parser.error("--cues needs a recorded --track or --backtrack tile limit")
@@ -158,11 +179,11 @@ def checks(parser, options, data):
         for box in opts.cues:
             area(opts, box)
     elif options.cue_window is not None:
-        parser.error("--cue-window needs --cues")
+        parser.error("--cue-window needs --cues or --cues-from")
     return opts
 
 
-def verify_main(argv):
+def arguments():
     parser = argparse.ArgumentParser(prog="sentar verify", description=(
         "Recheck an RNM and image measurements without rerunning the input search."))
     parser.add_argument("rom")
@@ -177,14 +198,23 @@ def verify_main(argv):
                         help="replace any marks with two source picture numbers")
     parser.add_argument("--cues", type=cli.coordinates, nargs=2, metavar=("X,Y,W,H", "X,Y,W,H"),
                         help="check the two marked transitions in explicit rectangles, even inside masks")
+    parser.add_argument("--cues-from", type=Path, metavar="CHECK",
+                        help="locate both events using replay patch digests from a previous --cues check")
     parser.add_argument("--cue-window", type=int, metavar="N",
                         help="search up to N rows either side of each mapped mark, default 8 (1..120)")
+    parser.add_argument("--holdout", action="append", type=cli.coordinates, metavar="X,Y,W,H",
+                        help="check a masked region on every picture after replay, repeat for more areas")
     parser.add_argument("--builder", action="store_true", help="replay on the builder, measure video here")
     parser.add_argument("--send-rom", action="store_true", help="use a local ROM with the builder")
     parser.add_argument("--send-movie", dest="send_candidate", action="store_true", help="use a local RNM with the builder")
     parser.add_argument("--ratnes", help="path to the ratnes executable")
     parser.add_argument("--progress", type=int, default=1000)
     parser.set_defaults(send_prefix=False)
+    return parser
+
+
+def verify_main(argv):
+    parser = arguments()
     options = parser.parse_args(argv)
     if options.progress < 0 or ((options.send_candidate or options.send_rom) and not options.builder):
         parser.error("use nonnegative --progress and only send files with --builder")
@@ -192,6 +222,9 @@ def verify_main(argv):
     data = read(options.record or Path(options.candidate).with_suffix(".json"))
     opts = checks(parser, options, data)
     report, gallery = check(options, data, opts)
+    if "location" in report:
+        from .cue_transfer import describe as describe_location
+        print(describe_location(report["location"]))
     if "clock_audit" in report:
         data["clock_audit"] = report["clock_audit"]
         print(describe_clock(report["clock_audit"]))
@@ -199,6 +232,10 @@ def verify_main(argv):
         from .onset import describe as describe_cues
         data["cue_audit"] = report["cue_audit"]
         print(describe_cues(report["cue_audit"]))
+    if "holdout" in report:
+        from .holdout import describe as describe_hidden
+        data["holdout"] = report["holdout"]
+        print(describe_hidden(report["holdout"]))
     if options.review:
         with options.review.open("x", encoding="utf-8") as out:
             out.write(page(report, gallery))
@@ -211,4 +248,4 @@ def verify_main(argv):
     if "timing" in report:
         print(describe(report["timing"]))
     print("This reproduces the recorded comparison. It cannot establish who supplied the inputs.")
-    return 0
+    return 1 if options.cues_from and not data["marks"] else 0

@@ -24,7 +24,7 @@ from tools.sentar.input_chart import chart
 from tools.sentar.calibrate import Registered, estimate, excluded, mapping
 from tools.sentar.capture import Capture, RGB_SIZE
 from tools.sentar.cli import arguments, validate
-from tools.sentar import clock_audit, history, late_clock, onset
+from tools.sentar import clock_audit, cue_transfer, history, holdout, late_clock, onset
 from tools.sentar.clockfit import candidates, fit_counter, smooth
 from tools.sentar.continuation import controls, seam
 from tools.sentar.challenge import measure, replacements, windows
@@ -86,6 +86,91 @@ def defaults():
 
 
 class SentarVideoSync(unittest.TestCase):
+    def test_unique_event_pair_must_be_in_order_on_both_clocks(self):
+        rand = random.Random(80)
+        for _ in range(100):
+            a, b = [[(rand.randrange(9), rand.randrange(9)) for _ in range(rand.randrange(6))] for _ in range(2)]
+            expected = [[x, y] for x in a for y in b if x[0] < y[0] and x[1] < y[1]]
+            actual = cue_transfer.ordered(a, b)
+            self.assertEqual(len(actual), min(2, len(expected)))
+            for pair in actual:
+                self.assertIn(pair, expected)
+
+    def test_auto_marks_need_both_video_and_replay_and_ignore_the_template_times(self):
+        black, red, white = bytes(RGB_SIZE), bytes([255, 0, 0]) * (RGB_SIZE // 3), bytes([255]) * RGB_SIZE
+        opts = defaults()
+        opts.track, opts.skip, opts.cue_window = 1, 0, 3
+        opts.cues = [(40, 40, 8, 8)] * 2
+        view = onset.area(opts, opts.cues[0])
+        audit = {name: dict(box=list(opts.cues[0]), after_rgb_sha256=onset.signature(view, patch),
+                            video_frame=999999, movie_frame=42) for name, patch in (("start", red), ("end", white))}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sample.json"
+            path.write_text(json.dumps(dict(cue_audit=audit)))
+            opts.cues, opts.cue_hashes, opts.cue_source = cue_transfer.template(path)
+            path.write_text("{}")
+            with self.assertRaises(ValueError):
+                cue_transfer.template(path)
+        pictures = [black, red, red, black, black, white]
+        record = dict(offsets=None, start_frame=0, changes=[[0, 0]], movie_frames=6, picture_count=6)
+        video = SimpleNamespace(picture=pictures.__getitem__)
+        replay = SimpleNamespace(picture=pictures.copy().__getitem__)
+        self.assertEqual(cue_transfer.locate(video, replay, opts, record)["marks"], [1, 5])
+        pictures[1] = black
+        self.assertEqual(cue_transfer.locate(video, replay, opts, record)["marks"], [2, 5])
+        pictures[4] = white
+        pictures[5] = white
+        pictures[2] = black
+        self.assertEqual(cue_transfer.locate(video, replay, opts, record)["status"], "no_match")
+        pictures[1] = pictures[3] = red
+        pictures[4] = black
+        self.assertEqual(cue_transfer.locate(video, replay, opts, record)["status"], "ambiguous")
+
+    def test_hidden_areas_require_one_clock_even_when_each_fits_in_isolation(self):
+        pictures = [dict(video_frame=100 + i, movie_frame=50 + i) for i in range(4)]
+        # To explain both middle observations the clock would have to go backwards.
+        choices = [{50: 0}, {51: 1, 52: 0}, {51: 0, 52: 3}, {53: 0}]
+        result = holdout.summarize([(0, 0, 10, 1), (20, 0, 8, 2)], pictures, choices, 1)
+        self.assertEqual(result["intervals"], [[101, 102]])
+        self.assertEqual(result["regions"][1]["intervals"], [[102, 102]])
+        self.assertEqual((result["failed"], result["minimum_failed"]), (2, 1))
+        self.assertEqual(len(result["moves"]), 1)
+        choices[2][52] = 0
+        fixed = holdout.summarize([(0, 0, 10, 1)], pictures, choices, 1)
+        self.assertEqual((fixed["remaining"], fixed["moves"]), ([], [[101, 52]]))
+
+    def test_hidden_area_clock_matches_brute_force(self):
+        rand = random.Random(73)
+        rows = [2, 3, 3, 4, 5]
+        for _ in range(70):
+            choices = [{j: rand.randrange(3) for j in range(i - 1, i + 2)} for i in rows]
+            def cost(path):
+                return (sum(bool(domain[j]) for domain, j in zip(choices, path)),
+                        sum(i != j for i, j in zip(rows, path)), sum(abs(i - j) for i, j in zip(rows, path)))
+            best = min(cost(x) for x in itertools.product(*choices) if list(x) == sorted(x))
+            path = holdout.minimize(rows, choices)
+            self.assertEqual(path, sorted(path))
+            self.assertEqual(cost(path), best)
+
+    def test_hidden_region_registration_must_also_fit_the_main_image(self):
+        opts = defaults()
+        opts.track, opts.shift = 0, 1
+        opts.ignore = [(10, 10, 6, 4)]
+        opts.holdout = [(10, 10, 7, 4)]
+        with self.assertRaisesRegex(ValueError, "ignored region"):
+            holdout.regions(opts)
+        opts.holdout = [(10, 10, 6, 4)]
+        views = holdout.regions(opts)
+        observed = bytes(RGB_SIZE)
+        alternate = bytearray(observed)
+        alternate[3 * (180 * 256 + 100)] = 1
+        hidden = bytearray(observed)
+        hidden[3 * (12 * 256 + 13)] = 1
+        frames = SimpleNamespace(picture=[hidden, alternate, observed].__getitem__)
+        result = holdout.measure(views, View(opts), observed, frames,
+                                 dict(movie_frame=0, shift=(0, 0)), [0, 1, 2])
+        self.assertEqual(result, {0: 1, 2: 0})
+
     def test_cues_see_explicit_masked_areas_and_require_distinguishable_transitions(self):
         opts = defaults()
         opts.track, opts.ignore = 3, [(20, 20, 16, 16)]
@@ -139,6 +224,9 @@ class SentarVideoSync(unittest.TestCase):
                 info = clock_audit.timing(audit, pictures, i, j)
                 gaps = [p[j]-p[i] for p in paths]
                 self.assertEqual(info["mapped_range"], [min(gaps), max(gaps)])
+                repeated = [sum(p[k - 1] == p[k] for k in range(i + 1, j + 1)) for p in paths]
+                skipped = [g - (j - i) + r for g, r in zip(gaps, repeated)]
+                self.assertEqual(info["minimum"], dict(repeated=min(repeated), unsampled=min(skipped)))
                 if not i or any(p[i-1] == p[i] or p[j-1] == p[j] for p in paths):
                     self.assertIsNone(info["frame_range"])
                 else:
@@ -306,6 +394,8 @@ class SentarVideoSync(unittest.TestCase):
         live = parse("smb-combo-stream")
         self.assertEqual((live.crop, live.boot, live.ignore), ("sync", combo.boot, stream.ignore))
         self.assertEqual((live.fit_menu, live.menu_cues, live.sync), (60, True, 1800))
+        self.assertEqual((live.max_trials, combo.max_trials, stream.max_trials), (750000, 390000, 390000))
+        self.assertEqual(parse("smb-combo-stream", "--max-trials", "16000").max_trials, 16000)
         self.assertFalse(parse("smb-combo-stream", "--skip", "14").menu_cues)
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
             parse("smb", "--menu-cues", "--skip", "100")
@@ -340,6 +430,9 @@ class SentarVideoSync(unittest.TestCase):
         self.assertEqual(list(records.positions(records.validate(record))),
                          [(59, 41), (60, 42), (61, 42), (62, 43), (63, 46), (64, 47)])
         result = interval(record, 60, 63)
+        self.assertEqual(result["sampling"], dict(repeated=1, unsampled=2, net=1))
+        self.assertEqual(interval(record, 61, 62)["sampling"], dict(repeated=0, unsampled=0, net=0))
+        self.assertEqual(interval(record, 63, 64)["sampling"], dict(repeated=0, unsampled=0, net=0))
         self.assertEqual(result["frame_range"], [2, 4])
         self.assertEqual(result["movie_frames"], 4)
         self.assertIsNone(result["video_seconds"])
@@ -1779,11 +1872,34 @@ class SentarVideoSync(unittest.TestCase):
         self.assertEqual(list(track.alternatives(5)), [])
         self.assertEqual(track.failure, "trial_limit")
 
+    def test_time_uses_supplied_or_saved_marks_and_writes_an_svg(self):
+        from xml.etree import ElementTree
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "run.json"
+            svg = Path(tmp) / "time.svg"
+            pictures = [dict(video_frame=90+i, movie_frame=row, seconds=i/30)
+                        for i, row in enumerate((8, 10, 10, 11, 14, 15))]
+            report = dict(tool="sentar", region="ntsc", status="replayed", pictures=pictures)
+            report["timing"] = interval(report, 91, 94)
+            source.write_text(json.dumps(report))
+            cmd = [sys.executable, "-B", str(SENTAR), "time", str(source), "--json"]
+            found = subprocess.run(cmd + ["--chart", str(svg)], capture_output=True, text=True, timeout=20)
+            self.assertEqual(found.returncode, 0, found.stderr)
+            self.assertEqual(json.loads(found.stdout), report["timing"])
+            self.assertTrue(ElementTree.parse(svg).getroot().tag.endswith("svg"))
+            self.assertIn("2 steps without a picture", svg.read_text())
+            for extra in (["--chart", str(svg)], ["92"]):
+                self.assertEqual(subprocess.run(cmd + extra, capture_output=True, timeout=20).returncode, 2)
+            given = subprocess.run(cmd + ["90", "95"], capture_output=True, text=True, timeout=20)
+            self.assertEqual(given.returncode, 0, given.stderr)
+            self.assertEqual(json.loads(given.stdout)["sampling"], dict(unsampled=3, repeated=1, net=2))
+
     def test_timing_keeps_video_clock_separate_from_console_event_windows(self):
         pictures = [dict(video_frame=90+i, movie_frame=row, seconds=i/30)
                     for i, row in enumerate((8, 10, 10, 11, 14, 15))]
         report = dict(tool="sentar", region="ntsc", status="replayed", pictures=pictures)
         result = interval(report, 91, 94)
+        self.assertEqual(result["sampling"], dict(repeated=1, unsampled=2, net=1))
         self.assertEqual(result["movie_frames"], 4)
         self.assertEqual(result["frame_range"], [2, 5])
         self.assertEqual(result["video_seconds"], 0.1)
@@ -2268,6 +2384,51 @@ class SentarSyncReplay(unittest.TestCase):
         self.assertEqual(interval(saved, 2, 6)["cue_audit"]["interval"]["frames"], 4)
         self.assertNotIn("cue_audit", interval(saved, 3, 6))
         self.assertIn("cue_patches", review.read_text())
+        self.assertNotIn("data:image", output.read_text())
+        for mark in ("start", "end"):
+            self.assertRegex(saved["cue_audit"][mark]["after_rgb_sha256"], r"^[0-9a-f]{64}$")
+        template = json.loads(output.read_bytes())
+        template["marks"] = []
+        source = self.root / "unmarked.json"
+        source.write_text(json.dumps(template))
+        target = self.root / "found.json"
+        locate_cmd = cmd[:cmd.index("--cues")] + ["--record", str(source), "--cues-from", str(output)]
+        auto = subprocess.run(locate_cmd + ["-o", str(target)], timeout=90, capture_output=True, text=True)
+        self.assertEqual(auto.returncode, 0, auto.stdout + auto.stderr)
+        timing = json.loads(target.read_text())
+        self.assertEqual(timing["marks"], [2, 6])
+        self.assertEqual(timing["location"]["status"], "unique")
+        template["cue_audit"]["end"]["after_rgb_sha256"] = "a" * 64
+        wrong = self.root / "other.json"
+        wrong.write_text(json.dumps(template))
+        unresolved = self.root / "unknown.json"
+        args = cmd[:cmd.index("--cues")] + ["--cues-from", str(wrong), "-o", str(unresolved)]
+        missing = subprocess.run(args, timeout=90, capture_output=True, text=True)
+        self.assertEqual(missing.returncode, 1, missing.stdout + missing.stderr)
+        failed = json.loads(unresolved.read_text())
+        self.assertEqual(failed["marks"], [])
+        self.assertEqual(failed["location"]["status"], "no_match")
+        self.assertNotIn("cue_audit", failed)
+
+    def test_verify_scores_masked_region_after_a_successful_replay(self):
+        pictures = frames(self.game, [0, 0, 1, 1, 0, 2, 2, 1])
+        changed = bytearray(pictures[4])
+        at = 3 * (154 * 256 + 60)
+        changed[at] ^= 255
+        pictures[4] = bytes(changed)
+        self.invoke("hidden", pictures, "--start", 7, "--track", 0, "--pads", ".,A,B",
+                    "--ignore", "0,152,256,32")
+        cmd = [sys.executable, "-B", str(SENTAR), "verify", str(self.game), str(self.raw),
+               str(self.root / "hidden.rnm"), "--ratnes", RATNES, "--holdout", "55,152,10,8",
+               "--holdout", "0,152,5,5", "--audit-clock", "2"]
+        output, review = self.root / "held.json", self.root / "held.html"
+        check = subprocess.run(cmd + ["-o", str(output), "--review", str(review)], timeout=90,
+                               capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        saved = json.loads(output.read_text())["holdout"]
+        self.assertEqual((saved["failed"], saved["minimum_failed"]), (1, 1))
+        self.assertEqual([v["intervals"] for v in saved["regions"]], [[[4, 4]], []])
+        self.assertIn('"holdout_examples"', review.read_text())
         self.assertNotIn("data:image", output.read_text())
 
     def test_verify_recomputes_a_retimed_replay_and_checks_the_record(self):

@@ -219,11 +219,15 @@ def rank_rows(rows, masks, original, cache):
         yield key, winners, scores
 
 
+def _base_bytes(count, width, filters):
+    per_row = 256 + filters * (256 + 4 * ((width + 29) // 30))
+    return per_row * count
+
+
 def base_cache(saved, width, original, budget=64 << 20):
     """Keep the full winning sets so subsets with ties stay exact."""
     base = list(dict.fromkeys(original))
-    per_row = 256 + len(base) * (256 + 4 * ((width + 29) // 30))
-    if per_row * len(saved) > budget:
+    if _base_bytes(len(saved), width, len(base)) > budget:
         return None
     ranked = rank_rows(saved, base, (), None)
     return base, [(winners, scores) for _, winners, scores in ranked]
@@ -283,9 +287,12 @@ def group_budget(count, groups, original):
 class GroupSummary:
     """How the nearest distances change when one receiver group leaves or joins."""
 
-    def __init__(self, rows, labels, offers, groups, original, cache=None, retain=False):
+    def __init__(self, rows, labels, offers, groups, original, cache=None, retain=False,
+                 gain_budget=0):
         self.base = list(dict.fromkeys(original.values()))
         self.groups = groups
+        self.gain_budget = gain_budget
+        self.raised = {}
         self.totals = [[0] * 5 for _ in self.base]
         self.loss = [{} for _ in self.base]
         self.distances = [array("H") for _ in self.base]
@@ -349,7 +356,9 @@ class GroupSummary:
                     if fee is None or fee < cutoff:
                         delta = self.loss[i].get(group)
                     elif self.groups[group] & mask != self.groups[group]:
-                        delta = gains.setdefault(group, {}).setdefault(i, [0] * 5)
+                        delta = self.raised.get((group, i))
+                        if delta is None:
+                            delta = gains.setdefault(group, {}).setdefault(i, [0] * 5)
                 requests[name, cutoff] = i, delta
         if gains:
             for j, (_, pc, planes) in enumerate(rows):
@@ -362,6 +371,15 @@ class GroupSummary:
                         if best < prior:
                             adjust(delta, prior, -1)
                             adjust(delta, best, 1)
+            # A promoted group and the original eligible set determine the
+            # same improvement at any fee that meets the cutoff. Publish
+            # only complete totals, even if the caller stops reading early.
+            for group, targets in gains.items():
+                size = 512 + len(group)
+                for i, delta in targets.items():
+                    if size <= self.gain_budget:
+                        self.raised[group, i] = delta
+                        self.gain_budget -= size
         yield SUMMARY
         for (name, cutoff), (i, delta) in requests.items():
             counts = self.totals[i]
@@ -411,6 +429,8 @@ def prepare(plan, fees, cutoffs, gpu=None, *, cpu_mib=96):
             can_index = reserve <= 64 << 20
             budget = (64 << 20) - (reserve if can_index else 0)
             cache = base_cache(saved, len(plan.receivers), original.values(), budget)
+            if cache is not None:
+                budget -= _base_bytes(len(saved), len(plan.receivers), len(cache[0]))
         else:
             saved = stack.enter_context(backend().resident(plan, gpu))
 
@@ -424,7 +444,7 @@ def prepare(plan, fees, cutoffs, gpu=None, *, cpu_mib=96):
                     all(len(edit) <= 1 for edit in changes.values())):
                 if summary is None:
                     summary = GroupSummary(saved, plan.receivers, offers, groups, original,
-                                           cache, retain=True)
+                                           cache, retain=True, gain_budget=budget)
                 return summary.evaluate(saved, original, changes)
             masks, indices = edited(groups, changes, original)
             if gpu is None:

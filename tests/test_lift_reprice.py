@@ -27,6 +27,54 @@ CHANGES = HEADER + b"boost\tB\t5\ncheap\tA\t0\nwithout\tA\t-\ncombo\tB\t6\ncombo
 
 
 class Repricing(unittest.TestCase):
+    def test_repeat_promotions_use_the_original_receiver_set(self):
+        plan = maskplan.Plan(tiny())
+        # 9 and 10 have the same empty base. B qualifies at just one of
+        # those cutoffs in round one, then at both under a different name.
+        cuts = [10, 9, 5, 4, 2]
+        offers, original = maskplan.prices(FEES, plan.receivers, set(), cuts)
+        first = HEADER + b"up\tB\t9\ndrop\tB\t-\n"
+        later = HEADER + b"higher\tB\t10\nlower\tB\t4\nunchanged\tB\t2\n"
+
+        def reference(data):
+            edits = reprice.scenarios(data, offers)
+            masks, indices = reprice.filters(plan.receivers, offers, edits, original)
+            return list(reprice.summarize(reprice.cpu(plan, masks), indices))
+
+        expected = reference(later)
+        with reprice.prepare(plan, FEES, cuts) as evaluate:
+            self.assertEqual(list(evaluate(first)), reference(first))
+            with mock.patch.object(reprice.compatibility, "minimum",
+                                   side_effect=AssertionError("recomputed a completed gain")):
+                self.assertEqual(list(evaluate(later)), expected)
+        with reprice.prepare(plan, FEES, cuts) as evaluate:
+            self.assertEqual(list(evaluate(later)), expected)
+
+    def test_promotion_budget_and_interrupted_pass(self):
+        plan = maskplan.Plan(tiny())
+        offers, original = maskplan.prices(FEES, plan.receivers, set(), [2, 4, 5, 9])
+        rows = list(reprice.costs(plan))
+        groups = reprice.group_masks(plan.receivers, offers)
+        edits = {"base": {}, "raise": {"B": 10}}
+        masks, indices = reprice.edited(groups, edits, original)
+        expected = list(reprice.summarize(reprice.cpu(plan, masks), indices))
+
+        def interrupted():
+            yield rows[0]
+            raise RuntimeError("interrupted")
+
+        for budget, retained in [(0, 0), (600, 1)]:
+            summary = reprice.GroupSummary(rows, plan.receivers, offers, groups, original,
+                                           retain=True, gain_budget=budget)
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                list(summary.evaluate(interrupted(), original, edits))
+            self.assertEqual(summary.raised, {})
+            self.assertEqual(summary.gain_budget, budget)
+            for _ in range(2):
+                self.assertEqual(list(summary.evaluate(rows, original, edits)), expected)
+                self.assertEqual(len(summary.raised), retained)
+                self.assertGreaterEqual(summary.gain_budget, 0)
+
     def test_counting_a_high_tie_preserves_positions_for_edits(self):
         tail = (1 << 60003) | (1 << 60008)
         last = 1 << 60008

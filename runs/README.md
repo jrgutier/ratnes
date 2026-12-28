@@ -129,11 +129,14 @@ and verification results here describe `mario-3416.fm2`.
 
 [**Download `contra-4598.rnm`**](contra-4598.rnm) · USA, NTSC · Two players · Last input on frame **4,598** (`1:16.51`)
 
-**Keep the recorded power-on phase.** The movie uses `power-on.alignment 0`,
-`power-on.dot-offset 0` and the default `power-on.get-first 0`, with RAM set to `fill:00`.
-No command-line overrides are needed. With alignment held at zero, only one of the six
-tested combinations of dot offset and GET/PUT parity reached the ending. The other five
-missed the Stage 1 boss kill.
+**Keep `power-on.dot-offset 0` and `power-on.get-first 0`.** The movie sets the dot offset
+and uses the default GET/PUT parity, so no command-line overrides are needed. It records
+`power-on.alignment 0` and `power-on.ram fill:00`.
+
+We tested all 24 NTSC [clock combinations](../docs/nondeterminism.md) in `ratnes` with
+zero-filled RAM. **Four reached the ending and returned to Stage 1.** All four used dot
+offset 0 and get-first 0, one for each sub-dot alignment (0–3). The other 20 missed the
+warp. At the recorded clock settings, `fill:ff` and `stripes` also passed the replay checks.
 
 From the repository root, use your own US cartridge dump as `contra.nes`. Continue past
 the last input to see the ending and the start of the second loop.
@@ -155,8 +158,9 @@ staff credits run for 5,900 frames (4,599–10,498). Stage 1 starts again on fra
 **Verification.** `ratnes` and `tools/clocked` agreed on all 2,048 bytes of RAM at each of
 11,099 frame boundaries. The inputs never press opposite directions together. The warp uses
 unofficial CPU instructions. Mesen 2.1.1 reached the same ending and second loop with
-[`--mesen-start ratnes`](../tools/compare/mesen_trace.py) and missed the warp with its own
-startup timing. Original NES hardware remains untested. The faster 4,292-frame search
+[`--mesen-start ratnes`](../tools/compare/mesen_trace.py), even though its RAM first
+differed at `$0034` on frame 48. Mesen's own startup timing missed the warp.
+Original NES hardware remains untested. The faster 4,292-frame search
 has yet to produce a verified ending. See [issue #55](https://github.com/mikolalysenko/ratnes/issues/55).
 
 **ROM identification**

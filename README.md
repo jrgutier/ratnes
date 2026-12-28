@@ -57,10 +57,10 @@ Verified tool-assisted runs found using `ratnes` are published in **[`runs/`](ru
 | **Battletoads** | [`runs/battletoads-3349.rnm`](runs/battletoads-3349.rnm) | `0:55.708` (`3,348f`) | proof-checked `ratnes`, `tools/clocked` | Requires `dot-offset 1` (set in `.rnm`); builds on TASVideos `#3528` route |
 | **Contra** | [`runs/contra-4598.rnm`](runs/contra-4598.rnm) | `1:16.51` (`4,598f`) | `ratnes`, `tools/clocked`, Mesen 2.1.1 with matching clocks | Two players warp from Stage 1 to the full credits. **Requires a specific power-on phase.** |
 
-**[Contra replay settings](runs/README.md#4-contra)** · Use NTSC with `alignment 0`, `dot-offset 0`
-and `get-first 0`. The movie applies these settings automatically in `ratnes`. The other five
-tested clock phases missed the warp. Use `--frames 10500` to play through the credits and
-the return to Stage 1.
+**[Contra replay settings](runs/README.md#4-contra)** · The warp requires NTSC with
+`dot-offset 0` and `get-first 0`. The movie applies both automatically in `ratnes`.
+All four sub-dot alignments worked with that pair, including the recorded `alignment 0`.
+Use `--frames 10500` to play through the credits and the return to Stage 1.
 
 See **[runs/README.md](runs/README.md)** for full keyframe contact sheets, ROM hashes, caveats, and exact `ratnes run` / `./tools/clip.sh` commands.
 

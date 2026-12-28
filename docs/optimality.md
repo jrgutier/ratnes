@@ -31,7 +31,7 @@ not a fact about the game.
 | Clock start | The first frame in which Start is held on either controller, on any CPU cycle of it, whether or not the program reads the port | Waiting at the title screen is free, so the state of the game when Start is pressed (its random numbers, its timers) is chosen by the player. Frames are the movie's own: frame 0 runs from power-on to the first vertical blank. |
 | Clock end | The first frame at whose end `$0770 == 2` and `$075F == 7`, with the whole closing text after it; both ends count (`end − start + 1`). For a finish at the axe of 8-4 also `$075C == 3` | The mode the game enters when the axe in 8-4 is touched, in the eighth world. The level test (`$075C`) tells a finish at the axe from one reached anywhere else. It also excludes a moment after 7-4 when the first two hold but no finish follows (section 2). The frame can end in the middle of an instruction; the test is on RAM as it is then. |
 | Region | NTSC | PAL and Dendy tables are mostly `UNPINNED`; Dendy's `vblank_start_line` (`291`, [#27](https://github.com/mikolalysenko/ratnes/issues/27)) is fixed in `crates/ppu/src/timing.rt:86` and pinned by `tests/test_ppu_regions.py`. |
-| Other power-on parameters | Every `Choice` and `Picture` in `R1Choices.span` | The bound must hold on every console. `R1.Picture` also spans the PPU's whole-dot lead at power-on (R264): every lead below nine dots since 2026-12-22, when the console's own lead became 6 to 8 (`clock::RELEASE_LEAD`), and 0 to 2 before. The certificates below that were accepted before this change came through executables proved against the older statement, so they speak for leads of 0 to 2 until an executable of the newer one has accepted them again. The composed `182` has been accepted again (run `51187032166`), and `184` was accepted by such an executable from the start: both hold for every lead of 0 to 8. For the controllers' shift registers at power-on, `R1Seeded.lower` (R276) extends an accepted V1 certificate to all 65,536 initial shift pairs when both of the certificate's root masks are zero. The published `166` certificate has masks `00 ff 00 ff`, so it fixes both shift registers at zero, so it covers empty shift registers only; the `168` certificate below has zero root masks and covers every pair ([#33](https://github.com/mikolalysenko/ratnes/issues/33)). With no assumption about them, enumeration alone gives `168` (the composed `431` in the table below holds for every pair too): the proof-checked `liftcheck` of hosted run `50776528171` (tested tree `593b71c`, landed on `main` as `a3e7451`, SHA-256 `7c565ded0d38f26e1c3204476becd142cc5e3811eb55051384937d5dae430676`) accepted a `168`-frame certificate with `--expect-shifts any` and printed `initial_shifts=any` (`R314`; same goal, flags and image; `15,718,281` members, root masks zero; `17,484.2 s`, `2,869,572 KiB`; controls with a corrupted `AllStates` member and with a non-zero shift mask rejected). Before that it was `159`: the proof-checked `liftcheck` of hosted run `50772671796` (`main` commit `8b86b86`, SHA-256 `c47751a4c9c3eb55e48f2d57da269499c28b7e99af6462e456ab05a326133ce2`) accepted a `159`-frame certificate with `--expect-shifts any` and printed `initial_shifts=any` (same goal, flags and image; `216,127` members, root masks zero; `52.2 s`, `681,028 KiB`; a control with one corrupted `AllStates` member and one with a nonzero shift mask were both refused; run by the R1 owner as `R292`; held privately, meta SHA-256 `4ea9e97cdabbab9a073fd1919a9ebba6c4a38e7863dba12db2457ea1a70d6673`, pages SHA-256 `91356247a5b5be5620cbd09cfda2852f1aa064c3e7a93ff8f7e9577506f0a02e`). The executable console does not yet take the dot lead as a power-on parameter ([#14](https://github.com/mikolalysenko/ratnes/issues/14)). |
+| Other power-on parameters | Every `Choice` and `Picture` in `R1Choices.span` | The bound must hold on every console. `R1.Picture` also spans the PPU's whole-dot lead at power-on (R264): every lead below nine dots since 2026-12-22, when the console's own lead became 6 to 8 (`clock::RELEASE_LEAD`), and 0 to 2 before. The certificates below that were accepted before this change came through executables proved against the older statement, so they speak for leads of 0 to 2 until an executable of the newer one has accepted them again. The composed `182` has been accepted again (run `51187032166`), and `184` was accepted by such an executable from the start: both hold for every lead of 0 to 8. For the controllers' shift registers at power-on, `R1Seeded.lower` (R276) extends an accepted V1 certificate to all 65,536 initial shift pairs when both of the certificate's root masks are zero. The published `166` certificate has masks `00 ff 00 ff`, so it fixes both shift registers at zero, so it covers empty shift registers only; the `168` certificate below has zero root masks and covers every pair ([#33](https://github.com/mikolalysenko/ratnes/issues/33)). With no assumption about them, enumeration alone gives `168` (the composed `432` in the table below holds for every pair too): the proof-checked `liftcheck` of hosted run `50776528171` (tested tree `593b71c`, landed on `main` as `a3e7451`, SHA-256 `7c565ded0d38f26e1c3204476becd142cc5e3811eb55051384937d5dae430676`) accepted a `168`-frame certificate with `--expect-shifts any` and printed `initial_shifts=any` (`R314`; same goal, flags and image; `15,718,281` members, root masks zero; `17,484.2 s`, `2,869,572 KiB`; controls with a corrupted `AllStates` member and with a non-zero shift mask rejected). Before that it was `159`: the proof-checked `liftcheck` of hosted run `50772671796` (`main` commit `8b86b86`, SHA-256 `c47751a4c9c3eb55e48f2d57da269499c28b7e99af6462e456ab05a326133ce2`) accepted a `159`-frame certificate with `--expect-shifts any` and printed `initial_shifts=any` (same goal, flags and image; `216,127` members, root masks zero; `52.2 s`, `681,028 KiB`; a control with one corrupted `AllStates` member and one with a nonzero shift mask were both refused; run by the R1 owner as `R292`; held privately, meta SHA-256 `4ea9e97cdabbab9a073fd1919a9ebba6c4a38e7863dba12db2457ea1a70d6673`, pages SHA-256 `91356247a5b5be5620cbd09cfda2852f1aa064c3e7a93ff8f7e9577506f0a02e`). The executable console does not yet take the dot lead as a power-on parameter ([#14](https://github.com/mikolalysenko/ratnes/issues/14)). |
 
 **`PowerOn` in `crates/nes/src/lib.rt` holds `ram`, `alignment`, `ane_magic`, `lxa_magic`,
 `unexpected_dmc_reload`, the GET/PUT parity `get_first` (which starts the whole APU one CPU cycle
@@ -1230,9 +1230,46 @@ establish a bound.
 | Potential | **None at present.** The last one, worth 16,398 steps at the first Start press (16,167 without one optional assumption), fell by at most one per step on 1.008×10⁹ transitions of L, but inputs saved since then break it in real play by up to 1,496 in one step, mostly after a death ([lift-gap.md](lift-gap.md#what-has-broken-s5-since)). It is withdrawn, like the 16,945 before it, and is being rebuilt level by level |
 | Exact search on the console | From the state after the first 195 frames of the published run, with eight moves on controller 1 each held for one frame, controller 2 released, no Reset, and the avoid rule of [search.md](search.md) holding at the start and at every frame end including the goal, moving one pixel right needs **6 frames** (`15,902` states, `28,186` edges). With `crates/cpu/src/monitor.rt` and `nes::watch::frame`, `Direct.Answer` in `crates/exact` now drops the CPU premise completely ([semantics-search.md](semantics-search.md)); reproduced on CI proof-checked binaries (`run 50644058349`, `365 s`; earlier `3027b846` and `f5f946a`). A local result about one host-supplied root (#29) |
 | Attack on the lifted machine | `3.99 × 10⁹` steps (`3,993,115,992`) with both controllers free across R1–R3 (`3.48 × 10⁹` R1-safety checked): **0** faster runs, **0** R1 safety or control-flow violations, and **6** real console-confirmed SMB anomalies (springboard scroll leak, W4-4 loopback underflow & 5-slot object-scan overflow, display-buffer overflows up to 79 B, W4-2 vine L+R jump, W1-2 wrong warps). Observations, not proofs ([lift-attack.md](lift-attack.md)) |
-| Current proved bound | **[431 frames from Start](#the-431-frame-check)** for all 65,536 initial controller shift-register pairs. The gap to the published `3,416`-frame movie is `2,985` frames. The gap to `17,826` at the axe is `17,395`. |
+| Current proved bound | **[432 frames from Start](#the-432-frame-check)** for all 65,536 initial controller shift-register pairs. The gap to the published `3,416`-frame movie is `2,984` frames. The gap to `17,826` at the axe is `17,394`. |
 
 The [World 1-1 work in progress](../wip/smb-1-1/) describes the remaining level and its proposed bounds. The opening check below leaves the full level and the fastest possible finish open. See [issue #25](https://github.com/mikolalysenko/ratnes/issues/25).
+
+### The 432-frame check
+
+On 28 December 2026 the [proof-checked `liftcheck` binary](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736)
+accepted **152 + 280 = 432 frames from Start**. The model, checkpoint,
+simultaneous goal, horizon and controller coverage are unchanged from
+the [431-frame check](#the-431-frame-check).
+
+The previous proof fell short when asked for 432. We kept all four
+files that made that request. One change to the supporting proof was
+to keep the two halves of the fractional position range separate
+across a pause when a timer went from 240 to 239. Combining those
+cases had left the checker unable to match a successor to a row.
+
+We also removed duplicate entries from the gate dictionaries. The
+largest gate file shrank from 909,954,127 to 330,611,796 bytes. Peak
+resident memory fell from 13,748,488 to 8,789,292 KiB. Checking the
+stronger bound took 253 seconds longer. Both runs used two threads
+and one job. The times exclude time in standby.
+
+| Check on this certificate | Result | Elapsed |
+|---|---|---:|
+| `--via-delay 152 --segment … --remaining 280` | Accepted, four tables and five exits | 3,686.37 s |
+| Raise the claim to 433 with the same prices | Insufficient price at gate 0, row 0 | 1.80 s |
+| Alter the starting fact | Membership mismatch at gate 0, row 0 | 1.79 s |
+
+The 433 rejection concerns this certificate’s prices. The checker
+verified the opening and 96 numbered books. Of the 113 inputs,
+91 match files from the 431 check byte for byte. The
+[public inventory](../wip/smb-1-1/checkpoints/432.json) records the
+input hashes and replay arguments. Replaying also requires the private
+certificate and the specified game image.
+
+| Item | SHA-256 |
+|---|---|
+| Input manifest | `66976d26bbc11e334e4bafa17231edb3bafeca8e799ebd4bf08ade3f88076af7` |
+| Run and control log manifest | `1085df9b5e69ed6e50a3fbb627d92fbe3b11de076e622d91ed5da8c430bad070` |
 
 ### The 431-frame check
 
@@ -1381,7 +1418,8 @@ The gap column counts to `17,826`, the finish at the axe; to `3,416`, the fastes
 
 | Bound | Shift registers | Gap to `17,826` | CI run / commit (`liftcheck` SHA-256) | Members / size | Time / peak RSS | Notes & cert hashes (meta / pages SHA-256) |
 | ---: | --- | ---: | --- | --- | --- | --- |
-| **431** | **any (all 65,536)** | **17,395** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 107 inputs, 6,885,494,802 B | 3,433.38 s / 13,748,488 KiB | [152 + 279 frames, controls and hashes](#the-431-frame-check). The full replay used two threads and one job. |
+| **432** | **any (all 65,536)** | **17,394** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 113 inputs, 6,582,102,902 B | 3,686.37 s / 8,789,292 KiB | [152 + 280 frames, controls and hashes](#the-432-frame-check). The full replay used two threads and one job. |
+| 431 | **any (all 65,536)** | **17,395** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 107 inputs, 6,885,494,802 B | 3,433.38 s / 13,748,488 KiB | [152 + 279 frames, controls and hashes](#the-431-frame-check). The full replay used two threads and one job. |
 | 430 | **any (all 65,536)** | **17,396** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 101 inputs, 6,613,729,259 B | 2,556.42 s / 13,435,392 KiB | [152 + 278 frames, controls and hashes](#the-430-frame-check). The full replay used three threads and one job. |
 | 429 | **any (all 65,536)** | **17,397** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 95 inputs, 6,372,737,715 B | 2,406.82 s / 13,001,996 KiB | [152 + 277 frames, controls and hashes](#the-429-frame-check). The full replay used three threads and one job. |
 | 428 | **any (all 65,536)** | **17,398** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 89 inputs, 6,138,093,851 B | 2,330.04 s / 12,509,812 KiB | [152 + 276 frames, controls and hashes](#the-428-frame-check). The full replay used three threads and one job. |

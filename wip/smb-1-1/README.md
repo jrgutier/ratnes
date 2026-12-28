@@ -1,7 +1,7 @@
 # Super Mario Bros. 1-1: the unfinished part of the lower-bound proof
 
 State: 25 December 2026. **This is work in progress. Nothing in this folder is a result yet.**
-The separate [430-frame check](../../docs/optimality.md#the-430-frame-check) on 27 December
+The separate [431-frame check](../../docs/optimality.md#the-431-frame-check) on 28 December
 extended the opening bound. The published [3,416-frame run](../../runs/README.md) gives an upper bound.
 
 It is here so that others can go on with it. If you close one of the open pieces, or find a

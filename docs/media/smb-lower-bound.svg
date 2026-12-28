@@ -17,15 +17,15 @@
   <rect x="46" y="102" width="12.1" height="14" rx="3" fill="#157347"/>
   <rect x="140" y="100" width="3.5" height="18" rx="1.5" fill="#1d5a9e"/>
   <rect x="543" y="100" width="3.5" height="18" rx="1.5" fill="#1d5a9e"/>
-  <text x="46" y="132" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">430f proved</text>
+  <text x="46" y="132" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">431f proved</text>
   <text x="126" y="132" fill="#1d5a9e" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">3,416f any finish</text>
   <text x="326" y="132" text-anchor="middle" fill="#a85e00" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">16,398 old potential (refuted)</text>
   <text x="546" y="132" text-anchor="end" fill="#1d5a9e" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">17,809</text>
   <rect x="46" y="146" width="500" height="41" rx="6" fill="#faf6ee" stroke="#a3d5bc" stroke-width="1"/>
   <rect x="53" y="156" width="114" height="21" rx="4" fill="#eaf6f0"/>
   <text x="110" y="170" text-anchor="middle" fill="#157347" font-size="8.9" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">PROVED · CONSOLE</text>
-  <text x="176" y="163" fill="#181715" font-size="10.8" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">430f · gap 2,986 · axe gap 17,396 · all shift pairs</text>
-  <text x="176" y="179" fill="#756f63" font-size="9.3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">152f prefix + 278f through gates · 168f by enumeration</text>
+  <text x="176" y="163" fill="#181715" font-size="10.8" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">431f · gap 2,985 · axe gap 17,395 · all shift pairs</text>
+  <text x="176" y="179" fill="#756f63" font-size="9.3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">152f prefix + 279f through gates · 168f by enumeration</text>
   <rect x="46" y="194" width="500" height="41" rx="6" fill="#faf6ee" stroke="#a3d5bc" stroke-width="1"/>
   <rect x="53" y="204" width="114" height="21" rx="4" fill="#eaf6f0"/>
   <text x="110" y="218" text-anchor="middle" fill="#157347" font-size="8.9" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">PROVED · LOCAL</text>

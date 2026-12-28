@@ -27,20 +27,25 @@ Verified tool-assisted runs found using `ratnes` are published in **[`runs/`](ru
 
 <table>
   <tr>
-    <td align="center" width="33%">
-      <a href="runs/README.md#1-super-mario-bros--mario-3416fm2-3416-frames-056839"><img src="runs/media/mario-3416.gif" alt="Super Mario Bros. 3,416 frames" width="260"></a><br>
-      <b>Super Mario Bros.</b> — <code>3,416</code> frames (<code>0:56.839</code>)<br>
+    <td align="center" width="25%">
+      <a href="runs/README.md#1-super-mario-bros--mario-3416fm2-3416-frames-056839"><img src="runs/media/mario-3416.gif" alt="Super Mario Bros. 3,416 frames" width="210"></a><br>
+      <b>Super Mario Bros.</b> — <code>3,416</code>f (<code>0:56.839</code>)<br>
       <a href="runs/mario-3416.fm2"><code>runs/mario-3416.fm2</code></a>
     </td>
-    <td align="center" width="33%">
-      <a href="runs/README.md#2-the-legend-of-zelda--zelda-162rnm-zelda-181rnm-zelda-191rnm"><img src="runs/media/zelda-181.gif" alt="The Legend of Zelda 181 frames" width="260"></a><br>
-      <b>The Legend of Zelda</b> — <code>162</code> / <code>181</code> / <code>191</code> frames (<code>2.7–3.2 s</code>)<br>
+    <td align="center" width="25%">
+      <a href="runs/README.md#2-the-legend-of-zelda--zelda-162rnm-zelda-181rnm-zelda-191rnm"><img src="runs/media/zelda-181.gif" alt="The Legend of Zelda 181 frames" width="210"></a><br>
+      <b>The Legend of Zelda</b> — <code>162</code> / <code>181</code> / <code>191</code>f (<code>2.7–3.2 s</code>)<br>
       <a href="runs/zelda-162.rnm"><code>162</code></a> · <a href="runs/zelda-181.rnm"><code>181</code></a> · <a href="runs/zelda-191.rnm"><code>191</code></a> (<code>.rnm</code>)
     </td>
-    <td align="center" width="33%">
-      <a href="runs/README.md#3-battletoads--battletoads-3349rnm-3348-frames-055708"><img src="runs/media/battletoads-3349.gif" alt="Battletoads 3,348 frames" width="260"></a><br>
-      <b>Battletoads</b> — <code>3,348</code> frames (<code>0:55.708</code>)<br>
+    <td align="center" width="25%">
+      <a href="runs/README.md#3-battletoads--battletoads-3349rnm-3348-frames-055708"><img src="runs/media/battletoads-3349.gif" alt="Battletoads 3,348 frames" width="210"></a><br>
+      <b>Battletoads</b> — <code>3,348</code>f (<code>0:55.708</code>)<br>
       <a href="runs/battletoads-3349.rnm"><code>runs/battletoads-3349.rnm</code></a>
+    </td>
+    <td align="center" width="25%">
+      <a href="runs/README.md#4-contra"><img src="runs/media/contra-4598.gif" alt="Contra, two-player Stage 1 credits warp in 4,598 frames" width="210"></a><br>
+      <b>Contra</b> — <code>4,598</code>f (<code>1:16.51</code>)<br>
+      <a href="runs/contra-4598.rnm"><code>runs/contra-4598.rnm</code></a>
     </td>
   </tr>
 </table>
@@ -50,7 +55,12 @@ Verified tool-assisted runs found using `ratnes` are published in **[`runs/`](ru
 | **Super Mario Bros.** | [`runs/mario-3416.fm2`](runs/mario-3416.fm2) | `0:56.839` (`3,416f`) | `ratnes`, Mesen, FCEUX, `26/26` power-on states | Full closing text inside World 1-2 |
 | **The Legend of Zelda** | [`runs/zelda-162.rnm`](runs/zelda-162.rnm) · [`181`](runs/zelda-181.rnm) · [`191`](runs/zelda-191.rnm) | `2.70` / `3.01` / `3.18 s` | `ratnes`, Mesen 2.1.1 | Sub-frame `.rnm`: staff credits (`162`), whole ending (`181`), main-loop whole ending (`191`) |
 | **Battletoads** | [`runs/battletoads-3349.rnm`](runs/battletoads-3349.rnm) | `0:55.708` (`3,348f`) | proof-checked `ratnes`, `tools/clocked` | Requires `dot-offset 1` (set in `.rnm`); builds on TASVideos `#3528` route |
-| **Contra** | *(in progress — [#55](https://github.com/mikolalysenko/ratnes/issues/55))* | — | — | Level 1 credits-warp search running; no complete run yet |
+| **Contra** | [`runs/contra-4598.rnm`](runs/contra-4598.rnm) | `1:16.51` (`4,598f`) | `ratnes`, `tools/clocked`, Mesen 2.1.1 with matching clocks | Two players warp from Stage 1 to the full credits. **Requires a specific power-on phase.** |
+
+**[Contra replay settings](runs/README.md#4-contra)** · Use NTSC with `alignment 0`, `dot-offset 0`
+and `get-first 0`. The movie applies these settings automatically in `ratnes`. The other five
+tested clock phases missed the warp. Use `--frames 10500` to play through the credits and
+the return to Stage 1.
 
 See **[runs/README.md](runs/README.md)** for full keyframe contact sheets, ROM hashes, caveats, and exact `ratnes run` / `./tools/clip.sh` commands.
 

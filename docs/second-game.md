@@ -202,5 +202,25 @@ Compared are all 2,048 bytes of RAM at the start of every vertical blank, with t
 suite repeats twelve of the 162 programs, and all the others. The tool runs about 40,000 Contra frames a second on one
 core of an M-series Mac, because it does the waiting loop in one go.
 
-There is no bound for this game yet, proved or not. Open are the things that are open for Zelda, a
-machine with bank switching and nested handlers above all.
+### Contra credits warp
+
+The [two-player movie](../runs/contra-4598.rnm) takes the game from power-on to the last
+input in 4,598 frames (`1:16.51`). It reaches the credits from the Stage 1 boss door.
+The [replay instructions](../runs/README.md#4-contra) give the required power-on phase.
+Changing the clock phase changes how often the game updates its random number while
+waiting for vertical blank.
+
+On frame 4,598 the door's destruction triggers a bank switch. The game saves the current
+bank in `$07ED` at `$C152` (cycle 29,717 in the trace). An NMI at cycle 29,780 lets
+the sound driver overwrite `$07ED`. When execution reaches `$C161` at cycle 32,238,
+the game restores bank 1 in place of bank 0.
+A soldier still alive in slot 6 now uses the wrong table and jumps to `$0AE7`, a mirror
+of sprite data at `$02E7`.
+
+The CPU executes 43 instructions in RAM. The last one comes from three bullets whose
+horizontal positions at `$033A`–`$033C` are `6C 55 C2`. Those bytes encode `JMP ($C255)`.
+The pointer in the fixed bank leads to `$C2F4`, which advances the game mode at `$18`
+from 5 to 6. The ending then runs for 5,900 frames without further input.
+
+This replay gives an upper bound for the recorded settings. Proving optimality remains
+open, including how to handle bank switching and nested interrupt handlers.

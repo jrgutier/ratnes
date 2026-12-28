@@ -15,7 +15,7 @@ Tool-assisted runs discovered and verified with `ratnes` across the NES games an
 | **The Legend of Zelda** (USA, Collector's Edition, MMC1) | [`zelda-181.rnm`](zelda-181.rnm) | **181** | `0:03.012` | Whole ending (text pages + staff credits + final screen) | Sub-frame `.rnm` (`11,179` `e` events), `0/0/0` clock phase. Verified on `ratnes` and Mesen 2.1.1. |
 | **The Legend of Zelda** (USA, Collector's Edition, MMC1) | [`zelda-191.rnm`](zelda-191.rnm) | **191** | `0:03.178` | Whole ending, returns cleanly to game main loop | Sub-frame `.rnm` (`12,361` `e` events), `0/0/0` clock phase, no open-bus execution after last input. Verified on `ratnes` and Mesen 2.1.1. |
 | **Battletoads** (USA, AxROM) | [`battletoads-3349.rnm`](battletoads-3349.rnm) | **3,348** | `0:55.708` | Power-on to closing scene & text | Native `.rnm` recording required `power-on.dot-offset 1` (`get-first 0`). Verified on proof-checked `ratnes` (`run 51672481983`) and `tools/clocked`. |
-| **Contra** (USA, UNROM) | *(in progress)* | — | — | Level 1 credits-warp search ([#55](https://github.com/mikolalysenko/ratnes/issues/55)) | No complete run yet; verified partial progress through Level 1 boss (2P, 4,495f) and Level 2 boss room (1P, 7,006f). |
+| **Contra** (USA, UNROM) | [`contra-4598.rnm`](contra-4598.rnm) | **4,598** | `1:16.51` | Two-player Stage 1 warp to the full ending | [Requires a specific power-on phase](#4-contra). Verified in `ratnes`, `tools/clocked` and Mesen 2.1.1 with matching clocks. |
 
 ---
 
@@ -23,20 +23,25 @@ Tool-assisted runs discovered and verified with `ratnes` across the NES games an
 
 <table>
   <tr>
-    <td align="center" width="33%">
-      <img src="media/mario-3416.gif" alt="Super Mario Bros. 3,416 frames credits warp in World 1-2" width="280"><br>
+    <td align="center" width="25%">
+      <img src="media/mario-3416.gif" alt="Super Mario Bros. 3,416 frames credits warp in World 1-2" width="210"><br>
       <b><a href="mario-3416.fm2">mario-3416.fm2</a></b><br>
-      Super Mario Bros. — 3,416 frames (<code>0:56.839</code>)
+      Super Mario Bros. — 3,416f (<code>0:56.839</code>)
     </td>
-    <td align="center" width="33%">
-      <img src="media/zelda-181.gif" alt="The Legend of Zelda 181 frames full ending from name screen" width="280"><br>
+    <td align="center" width="25%">
+      <img src="media/zelda-181.gif" alt="The Legend of Zelda 181 frames full ending from name screen" width="210"><br>
       <b><a href="zelda-181.rnm">zelda-181.rnm</a></b><br>
-      The Legend of Zelda — 181 frames (<code>0:03.012</code>)
+      The Legend of Zelda — 181f (<code>0:03.012</code>)
     </td>
-    <td align="center" width="33%">
-      <img src="media/battletoads-3349.gif" alt="Battletoads 3,348 frames ending warp" width="280"><br>
+    <td align="center" width="25%">
+      <img src="media/battletoads-3349.gif" alt="Battletoads 3,348 frames ending warp" width="210"><br>
       <b><a href="battletoads-3349.rnm">battletoads-3349.rnm</a></b><br>
-      Battletoads — 3,348 frames (<code>0:55.708</code>)
+      Battletoads — 3,348f (<code>0:55.708</code>)
+    </td>
+    <td align="center" width="25%">
+      <img src="media/contra-4598.gif" alt="Contra 4,598 frames Stage 1 credits warp" width="210"><br>
+      <b><a href="contra-4598.rnm">contra-4598.rnm</a></b><br>
+      Contra — 4,598f (<code>1:16.51</code>)
     </td>
   </tr>
 </table>
@@ -120,6 +125,56 @@ and verification results here describe `mario-3416.fm2`.
 
 ---
 
-### 4. Contra — *(in progress)*
+### 4. Contra
 
-Tracked in [issue #55](https://github.com/mikolalysenko/ratnes/issues/55) and [docs/second-game.md](../docs/second-game.md#a-third-game-and-a-tool-that-counts-every-cycle). No complete `ratnes` run to the ending exists yet (a Level 1 credits-warp search is underway, alongside verified partial runs to the Level 1 boss and Level 2 boss room). Once a complete run is verified on `ratnes`, it will be added here as `contra-<frames>.fm2` (or `.rnm`).
+[**Download `contra-4598.rnm`**](contra-4598.rnm) · USA, NTSC · Two players · Last input on frame **4,598** (`1:16.51`)
+
+**Keep the recorded power-on phase.** The movie uses `power-on.alignment 0`,
+`power-on.dot-offset 0` and the default `power-on.get-first 0`, with RAM set to `fill:00`.
+No command-line overrides are needed. With alignment held at zero, only one of the six
+tested combinations of dot offset and GET/PUT parity reached the ending. The other five
+missed the Stage 1 boss kill.
+
+From the repository root, use your own US cartridge dump as `contra.nes`. Continue past
+the last input to see the ending and the start of the second loop.
+
+```sh
+ratnes run contra.nes --movie runs/contra-4598.rnm --frames 4605 --peek 0018,0019
+ratnes run contra.nes --movie runs/contra-4598.rnm --frames 10500 --peek 0018,0019
+```
+
+The first command should report `0018=06`, `0019=01` during the ending. The second should
+report `0018=05`, `0019=05` after the credits.
+
+**Timing and route.** Frame 0 is power-on, so the file contains 4,599 input frames. The
+players enter the Konami Code, select two-player mode and use spread shots to
+[warp from the Stage 1 boss to the ending](../docs/second-game.md#contra-credits-warp).
+Both controllers stay idle after frame 4,598. The helicopter escape, island explosion and
+staff credits run for 5,900 frames (4,599–10,498). Stage 1 starts again on frame 10,499.
+
+**Verification.** `ratnes` and `tools/clocked` agreed on all 2,048 bytes of RAM at each of
+11,099 frame boundaries. The inputs never press opposite directions together. The warp uses
+unofficial CPU instructions. Mesen 2.1.1 reached the same ending and second loop with
+[`--mesen-start ratnes`](../tools/compare/mesen_trace.py) and missed the warp with its own
+startup timing. Original NES hardware remains untested. The faster 4,292-frame search
+has yet to produce a verified ending. See [issue #55](https://github.com/mikolalysenko/ratnes/issues/55).
+
+**ROM identification**
+
+- Whole-file SHA-256 `1f4a9b3f04e2f828688512c0b83611a87c3fc1bd4f85ed91da1b19abc5816d73`
+- PRG SHA-1 `979494e7869ac7ab4815fdbd1dc99f893f713fbf`
+
+**Video export.** The clip tool stops at the end of the input file. Record a copy with
+idle frames first to include the credits and the start of the second loop.
+
+```sh
+ratnes run contra.nes --movie runs/contra-4598.rnm --frames 10650 --record contra-ending.rnm
+./tools/clip.sh export contra.nes -m contra-ending.rnm -o contra-4598.mp4 --hud pad1,pad2,frame,time,ratnes
+```
+
+<details>
+<summary>Keyframe contact sheet (<code>contra-4598-sheet.png</code>)</summary>
+
+![Contra 4,598 frames Stage 1 credits warp contact sheet](media/contra-4598-sheet.png)
+
+</details>

@@ -6,6 +6,29 @@ where ratnes currently stands. The ratcheted expectation files under
 `tests/expected/` are asserted by `tests/test_blargg.py`, `tests/test_host.py`,
 `tests/test_accuracycoin.py`, `tests/test_suites.py`, `tests/test_suites_audio.py` and `tests/test_suites_dma.py`.
 
+## Benchmark credits
+
+- **[AccuracyCoin](https://github.com/100thCoin/AccuracyCoin)** is by Chris Siebert
+  ([100thCoin](https://github.com/100thCoin)), who also wrote
+  [NES-INC2007Alignment](https://github.com/100thCoin/NES-INC2007Alignment).
+  The 147 results here are for [`df7b38b3`](https://github.com/100thCoin/AccuracyCoin/tree/df7b38b3cdd68c6af34c898960e18c58094d6a39)
+  ([license at that revision](https://github.com/100thCoin/AccuracyCoin/blob/df7b38b3cdd68c6af34c898960e18c58094d6a39/LICENSE)).
+- Thomas Harte and the [SingleStepTests contributors](https://github.com/SingleStepTests/65x02)
+  supplied the `nes6502` bus traces. Kevin Horton wrote
+  [`nestest`](https://github.com/christopherpow/nes-test-roms/blob/95d8f621ae55cee0d09b91519a8989ae0e64753b/other/nestest.txt).
+- [`nes-test-roms`](https://github.com/christopherpow/nes-test-roms) collects work by many authors.
+  Shay Green (blargg) wrote the [PPU VBL/NMI tests](https://github.com/christopherpow/nes-test-roms/blob/95d8f621ae55cee0d09b91519a8989ae0e64753b/ppu_vbl_nmi/readme.txt)
+  and the [palette demo](https://forums.nesdev.org/viewtopic.php?t=1209), among others.
+  The `blargg.txt` group identifies a reporting protocol, so authorship varies within it.
+- The [TASVideos NESAccuracyTests list](https://tasvideos.org/EmulatorResources/NESAccuracyTests)
+  defines the 156 entries in the [comparison](comparison.md). These overlap the collection above.
+- Damian Yerrick (pinobatch) wrote [Holy Mapperel](https://github.com/pinobatch/holy-mapperel).
+  Heemin’s [Famicom-Tests](https://github.com/HeeminTV/Famicom-Tests) include `saxtest`.
+  Chris Teague published the [Tengen RAMBO-1 tests](https://github.com/teaguecl/nes_tengen_rambo1_research).
+- See [test programs of many authors](#test-programs-of-many-authors) for the other suites,
+  original NESdev posts and console measurements. If a credit is missing, please
+  [send us the program name and original source](https://github.com/mikolalysenko/ratnes/issues/new).
+
 ## Overall summary
 
 | Source | Total | Pass | Fail | Unsupported / Unreadable | Unjudged (with reason) |
@@ -20,7 +43,7 @@ where ratnes currently stands. The ratcheted expectation files under
 | `tests/expected/holy_mapperel.txt` (`holy-mapperel` v0.02) | 40 | 40 | 0 | 0 | 0 |
 | `tests/expected/famicom_tests.txt` (`Famicom-Tests/saxtest`) | 1 | 1 | 0 | 0 | 0 |
 | `tests/expected/demos.txt` (`full_nes_palette`) | 1 | 1 | 0 | 0 | 0 |
-| `tests/expected/suites.txt` (programs of many authors, see [below](#test-programs-of-many-authors)) | 101 | 81 | 0 | 0 | 20 |
+| `tests/expected/suites.txt` (programs of many authors, see [below](#test-programs-of-many-authors)) | 111 | 90 | 0 | 0 | 21 |
 | `tests/expected/suites_audio.txt` (their tests of sound) | 24 | 15 | 0 | 0 | 9 |
 | `tests/expected/suites_dma.txt` (their tests of the DMC's transfers) | 7 | 6 | 0 | 0 | 1 |
 
@@ -284,14 +307,14 @@ asks for it. A program without such a rule stands there with the reason.
 
 | Folder | What it has | License |
 | --- | --- | --- |
-| `Famicom-Tests/` | Two tests of the Namco 163 beside `saxtest` | DBPL v1.1 |
-| `nes-audio-tests/` | Brad Smith's sound tests: the console's mixer, VRC6, VRC7, MMC5, Namco 163, Sunsoft 5B | "may be freely redistributed and modified for any purpose" (`readme.md`) |
-| `little-things-nes/` | Damian Yerrick's programs, release v20.10. Tests: `a53bigchrram`, `bntest`, `fme7acktest`, `fme7ramtest`, `mmc3bigchrram`, `tellinglys`, `test28`, `test78`; the rest are demos | zlib, GNU all-permissive or CC0, by each program's readme |
-| `nestests/` | Test of the MMC5's multiplier | MIT |
-| `allpads/` | Damian Yerrick's test of controllers, which tells an NES-001, an NES-101 and a Famicom apart by the open lines of `$4016` | zlib |
-| `MesenTests/` | Copies, kept in MesenCE's recordings, of tests from forums.nesdev.org: `test_apu_2`, `dma_sync_test`, `31_test`, the submapper tests, `vrctest`, `vrc6test` | `serom` is CC0; the others have none, their authors posted them for people to run |
-| `INC2007Alignment/` | 100thCoin's test of the extra writes of `INC $2007` | None; its readme is for people who run it on their consoles |
-| `2nd2006/` | fred's test of the second write to `$2006`, `2nd2006_next_level` | None; put up for people to run |
+| [`Famicom-Tests/`](https://github.com/HeeminTV/Famicom-Tests) | Two tests of the Namco 163 beside `saxtest` | DBPL v1.1 |
+| [`nes-audio-tests/`](https://github.com/bbbradsmith/nes-audio-tests) | Brad Smith's sound tests: the console's mixer, VRC6, VRC7, MMC5, Namco 163, Sunsoft 5B | "may be freely redistributed and modified for any purpose" (`readme.md`) |
+| [`little-things-nes/`](https://github.com/pinobatch/little-things-nes) | Damian Yerrick's programs, release v20.10. Tests: `a53bigchrram`, `bntest`, `fme7acktest`, `fme7ramtest`, `mmc3bigchrram`, `tellinglys`, `test28`, `test78`; the rest are demos | zlib, GNU all-permissive or CC0, by each program's readme |
+| [`nestests/`](https://github.com/calcwatch/nestests) | Richard Calvi's test of the MMC5's multiplier | MIT |
+| [`allpads/`](https://github.com/pinobatch/allpads-nes) | Damian Yerrick's test of controllers, which tells an NES-001, an NES-101 and a Famicom apart by the open lines of `$4016` | zlib |
+| [`MesenTests/`](https://github.com/nesdev-org/MesenTests) | MesenCE’s copies of NESdev tests including [x0000’s `test_apu_2`](https://forums.nesdev.org/viewtopic.php?t=11174), `dma_sync_test`, `31_test`, the submapper tests, `vrctest`, `vrc6test` | `serom` is CC0; the others have none, their authors posted them for people to run |
+| [`INC2007Alignment/`](https://github.com/100thCoin/NES-INC2007Alignment) | 100thCoin's test of the extra writes of `INC $2007` | None; its readme is for people who run it on their consoles |
+| [`2nd2006/`](https://github.com/FredYeye/2nd2006) | fred's test of the second write to `$2006`, `2nd2006_next_level` | None; put up for people to run |
 | `nesdev-forum/` | Straight from the posts: `mmc1atest` (zlib), `mmc5ramsize`, `mmc3irqtest`, `n163_soundram`, `n163wraptest`, `apu_phase_reset`, `dma_sync_test`, `oamtest3`, `bxrom_512k_test`, `ppu_2000_glitch` and its variants for `$2100`, `$2005` and `$2406`, `catcmono`, `emph2_sparkle_test`, `256inc`, `split_scroll_test`, `split_scroll_test_v2`, `apu_register_activation_test`, `dmc_irq`, and the `dmc_dma_…` tests of starting, stopping and the status bit | None, except where named; the authors posted them for people to run |
 
 If the forum does not answer, the script says so and goes on, and the tests of those files are skipped. A file
@@ -339,7 +362,7 @@ position sees the old byte. With `--slow-rise on` ratnes has that second positio
 the other four; it is off by default. `emph2_sparkle_test` is not judged, because
 its blue emphasis goes off for half a dot and a colour of ratnes lasts whole dots.
 
-All 100 that are judged pass. Three of them needed something that no other test had asked for:
+All 111 judged entries pass across the three files (90 general, 15 audio, 6 DMA). Three of them needed something that no other test had asked for:
 
 - **`mmc3irqtest`**: a write to `$C001` sets the counter's high bits at once, and the next clock reloads the
   counter only if the clock before was not such a reload itself. With `$C000 = 0` and `$C001` written in
@@ -361,8 +384,8 @@ so `clip_5b` is not judged.
 
 ## Candidate suite survey (NESdev `Emulator_tests` and GitHub)
 
-All three previously pinned repositories in `tools/fetch-test-roms.sh` remain at
-their current upstream HEADs (`christopherpow/nes-test-roms` `95d8f621ae55`,
+[`tools/fetch-test-roms.sh`](../tools/fetch-test-roms.sh) pins these revisions
+for reproducibility (`christopherpow/nes-test-roms` `95d8f621ae55`,
 `SingleStepTests/65x02` `2f6980a2d957`, `100thCoin/AccuracyCoin` `df7b38b3cdd6`).
 
 | Candidate | License | Pinned commit / release | Size | In `nes-test-roms`? | Machine-checkable verdict? | Status |

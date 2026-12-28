@@ -734,6 +734,62 @@ Both the requirements and the minimal selections can grow exponentially.
 These projections guide scheduling. Each chosen replacement still needs
 its incoming masks, prices, proof body and final assembly checked.
 
+### Reusing spare credit along a route
+
+A shortfall at an exit may be smaller at the next row. To account for
+each transfer, [horizon.py](../tools/liftcheck/horizon.py) takes the
+[ordered routing index](#finding-which-continuations-a-change-reaches)
+from `impact.py` and a table of spare credit. For a gate link this spare
+credit is the right side minus the left side of the
+[gate price inequality](semantics-lift.md#gates). The planner
+uses a common unit throughout.
+
+```sh
+python3 tools/liftcheck/horizon.py --index graph.json --expect "$INDEX_SHA256" \
+  --prices prices.tsv --alternatives extra.tsv --limit 640 \
+  --bounds caps.tsv --requests requested.tsv
+```
+
+Each table has a tab-separated header. All fields are nonnegative integers.
+
+* `--prices` has columns `source`, `exit`, `target`, `spare`. Supply one
+  line for each indexed transfer, in exit order starting at zero for
+  each source. Include waits and repeated targets.
+* Optional `--alternatives` has the same columns. Each line adds one
+  different receiver for that exit, with its own spare credit. Include
+  only routes whose incoming state constraints have been checked.
+* `--requests` has columns `label`, `credit` for the desired increase
+  at each starting row. Optional `--bounds` uses the same columns for
+  available increases. A member defaults to zero, a row to `--limit`.
+  No increase may exceed the limit.
+
+For instance, suppose one exit can reach either a member with 90 spare
+units or a row with 20 spare units that can supply another 100. The
+exit can cover 120. If another mandatory exit covers only 110, the row
+can gain at most 110. A cycle with no tighter restriction keeps the
+limit. The calculation assumes the contracts already cover the cycle.
+
+The search works backward from small bounds. An exit gives an upper
+bound when **all** its receivers have known bounds. For each receiver add its own spare credit
+to its bound, take the largest sum for the exit, then take the smallest
+of those results over the exits at a row. Since spare credit is nonnegative, an
+unsettled receiver cannot lower a bound being settled. This finds
+simultaneous ceilings without enumerating all paths or all combinations
+of redirects. `Routing.solve` reuses the reverse index when the available
+increases change.
+
+The JSON `roots` list gives the label, request and ceiling. If any
+request falls short, `limiting` lists the row, one limiting exit and
+the ceiling for a chain of reasons. A null exit marks an input bound.
+Otherwise `required` gives the positive increases and `edits` lists the
+source, exit, old target and new target. The forward pass keeps an
+existing transfer whenever it can pay and uses the largest demand at
+a shared row. It does not minimize the number of changes.
+
+The result describes only the supplied graph and margins. A proposed
+price change still needs representable row prices, checked entrances,
+all proof bodies and a complete replay.
+
 ### Looking for an existing continuation
 
 Before generating a new suffix, try the receiver entries already on disk.

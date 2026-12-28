@@ -27,6 +27,56 @@ CHANGES = HEADER + b"boost\tB\t5\ncheap\tA\t0\nwithout\tA\t-\ncombo\tB\t6\ncombo
 
 
 class Repricing(unittest.TestCase):
+    def test_rising_fee_reuses_group_distances_at_new_cutoffs(self):
+        plan = maskplan.Plan(tiny())
+        cuts = [0, 4, 5, 9]
+        offers, original = maskplan.prices(FEES, plan.receivers, set(), cuts)
+        first = HEADER + b"up\tB\t4\ndown\tA\t-\n"
+        later = HEADER + b"high\tB\t12\n"
+
+        def reference(data):
+            edits = reprice.scenarios(data, offers)
+            masks, indices = reprice.filters(plan.receivers, offers, edits, original)
+            return list(reprice.summarize(reprice.cpu(plan, masks), indices))
+
+        expected = reference(later)
+        with reprice.prepare(plan, FEES, cuts) as evaluate:
+            self.assertEqual(list(evaluate(first)), reference(first))
+            # The new cutoffs exclude different receivers. Query 101 has no
+            # match in B and query 102 has no compatible receiver at all.
+            with mock.patch.object(reprice.compatibility, "minimum",
+                                   side_effect=AssertionError("rescanned group B")):
+                self.assertEqual(list(evaluate(later)), expected)
+
+    def test_distance_column_budget_and_interruption(self):
+        plan = maskplan.Plan(tiny())
+        offers, original = maskplan.prices(FEES, plan.receivers, set(), [4, 5, 9])
+        rows = list(reprice.costs(plan))
+        groups = reprice.group_masks(plan.receivers, offers)
+        edits = {"partial": {"B": 4}}
+        later = {"all": {"B": 9}}
+        masks, indices = reprice.edited(groups, later, original)
+        expected = list(reprice.summarize(reprice.cpu(plan, masks), indices))
+
+        def interrupted():
+            yield rows[0]
+            raise RuntimeError("interrupted")
+
+        for budget, columns in [(0, 0), (600, 0), (1 << 20, 1)]:
+            summary = reprice.GroupSummary(rows, plan.receivers, offers, groups, original,
+                                           retain=True, gain_budget=budget)
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                list(summary.evaluate(interrupted(), original, edits))
+            self.assertEqual((summary.raised, summary.nearest, summary.gain_budget),
+                             ({}, {}, budget))
+            list(summary.evaluate(rows, original, edits))
+            self.assertEqual(len(summary.nearest), columns)
+            self.assertEqual(list(summary.evaluate(rows, original, later)), expected)
+            remaining = summary.gain_budget
+            self.assertGreaterEqual(remaining, 0)
+            self.assertEqual(list(summary.evaluate(rows, original, later)), expected)
+            self.assertEqual(summary.gain_budget, remaining)
+
     def test_repeat_promotions_use_the_original_receiver_set(self):
         plan = maskplan.Plan(tiny())
         # 9 and 10 have the same empty base. B qualifies at just one of

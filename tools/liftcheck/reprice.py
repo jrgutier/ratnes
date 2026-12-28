@@ -293,6 +293,7 @@ class GroupSummary:
         self.groups = groups
         self.gain_budget = gain_budget
         self.raised = {}
+        self.nearest = {}
         self.totals = [[0] * 5 for _ in self.base]
         self.loss = [{} for _ in self.base]
         self.distances = [array("H") for _ in self.base]
@@ -341,6 +342,48 @@ class GroupSummary:
         adjust(delta, UNAVAILABLE if other is None else other, 1)
         return group, other, survivors
 
+    def _measure(self, rows, gains, strictest):
+        # A group's closest distance for a query is independent of the fee.
+        # Save it if a higher fee could still qualify at a new cutoff. Give
+        # priority to the smaller aggregate results requested this round.
+        space = self.gain_budget - sum((512 + len(g)) * len(v) for g, v in gains.items())
+        pending = {}
+        searches = {}
+        for group, targets in gains.items():
+            known = self.nearest.get(group)
+            if known is not None:
+                for i, delta in targets.items():
+                    for best, prior in zip(known, self.distances[i]):
+                        if best < prior:
+                            adjust(delta, prior, -1)
+                            adjust(delta, best, 1)
+                continue
+            n = len(self.distances[0])
+            size = 512 + len(group) + n * self.distances[0].itemsize
+            column = None
+            if size <= space and strictest not in targets:
+                column = array("H", [UNAVAILABLE]) * n
+                pending[group] = column
+                space -= size
+            searches[group] = (self.groups[group], targets, column)
+        if not searches:
+            return
+        for j, (_, pc, planes) in enumerate(rows):
+            for mask, targets, column in searches.values():
+                best, _ = compatibility.minimum(planes, pc & mask)
+                if best is None:
+                    continue
+                if column is not None:
+                    column[j] = best
+                for i, delta in targets.items():
+                    prior = self.distances[i][j]
+                    if best < prior:
+                        adjust(delta, prior, -1)
+                        adjust(delta, best, 1)
+        for group, column in pending.items():
+            self.nearest[group] = column
+            self.gain_budget -= 512 + len(group) + column.itemsize * len(column)
+
     def evaluate(self, rows, original, changes):
         # Setting a group's fee either admits the entire group or excludes it.
         # Price increases can use the same group minimum at several cutoffs.
@@ -361,16 +404,7 @@ class GroupSummary:
                             delta = gains.setdefault(group, {}).setdefault(i, [0] * 5)
                 requests[name, cutoff] = i, delta
         if gains:
-            for j, (_, pc, planes) in enumerate(rows):
-                for group, targets in gains.items():
-                    best, _ = compatibility.minimum(planes, pc & self.groups[group])
-                    if best is None:
-                        continue
-                    for i, delta in targets.items():
-                        prior = self.distances[i][j]
-                        if best < prior:
-                            adjust(delta, prior, -1)
-                            adjust(delta, best, 1)
+            self._measure(rows, gains, positions[original[max(original)]])
             # A promoted group and the original eligible set determine the
             # same improvement at any fee that meets the cutoff. Publish
             # only complete totals, even if the caller stops reading early.

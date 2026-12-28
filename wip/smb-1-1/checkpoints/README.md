@@ -7,6 +7,7 @@ The 1-1 work in the parent directory is a separate effort.
 
 | Frames | Split | Inputs including controls | Bytes | Claim time |
 | ---: | ---: | ---: | ---: | ---: |
+| [432](432.json) | 152 + 280 | 113 | 6,582,102,902 | 3,686.37 s |
 | [431](431.json) | 152 + 279 | 107 | 6,885,494,802 | 3,433.38 s |
 | [430](430.json) | 152 + 278 | 101 | 6,613,729,259 | 2,556.42 s |
 | [429](429.json) | 152 + 277 | 95 | 6,372,737,715 | 2,406.82 s |
@@ -28,13 +29,13 @@ Run these commands here with Python 3.9 or newer. No third-party packages
 are needed.
 
 ```sh
-python3 -B replay.py 431 --from-lower 430
-python3 -B replay.py 431 --manifest > PACKET.sha256
-python3 -B replay.py 431 --packet "$PACKET"
+python3 -B replay.py 432 --from-lower 431
+python3 -B replay.py 432 --manifest > PACKET.sha256
+python3 -B replay.py 432 --packet "$PACKET"
 ```
 
-The first command checks the metadata and compares input digests. For 431,
-85 files were already present in 430, leaving 22 files totaling 2,248,609,354
+The first command checks the metadata and compares input digests. For 432,
+91 files were already present in 431, leaving 22 files totaling 1,779,728,040
 bytes to retrieve. The second command reconstructs the original manifest
 byte for byte. The third reads each file from the local directory named by
 `PACKET` and checks its size and digest. These operations do not run the proof.
@@ -47,7 +48,7 @@ binary and all inputs before it starts the three cases. A full run can take
 about an hour and more than 13 GiB of resident memory.
 
 ```sh
-python3 -B replay.py 431 --packet "$PACKET" --checker "$LIFTCHECK" --image "$IMAGE"
+python3 -B replay.py 432 --packet "$PACKET" --checker "$LIFTCHECK" --image "$IMAGE"
 ```
 
 1. **claim** checks every book from Start. The checker must accept the specified

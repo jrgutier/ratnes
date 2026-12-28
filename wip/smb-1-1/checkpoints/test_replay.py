@@ -27,6 +27,16 @@ class Checkpoints(unittest.TestCase):
         needed = [size for _, size, sha in current["files"] if sha not in previous]
         self.assertEqual((len(needed), sum(needed)), (22, 2248609354))
 
+    def test_432_inputs(self):
+        previous = {h for _, _, h in replay.load(431)["files"]}
+        current = replay.load(432)
+        self.assertEqual(current["manifest_sha256"],
+                         "66976d26bbc11e334e4bafa17231edb3bafeca8e799ebd4bf08ade3f88076af7")
+        self.assertEqual(len(current["files"]), 113)
+        self.assertEqual(sum(row[1] for row in current["files"]), 6582102902)
+        needed = [size for _, size, sha in current["files"] if sha not in previous]
+        self.assertEqual((len(needed), sum(needed)), (22, 1779728040))
+
     def test_controls(self):
         record = replay.load(431)
         claim = replay.arguments(record, "claim")

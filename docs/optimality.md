@@ -1074,6 +1074,52 @@ These calculations depend on the supplied graph and movement bounds.
 The certificate must still cover every machine transition, including
 the ones that establish those bounds.
 
+### Choosing which position splits to retain
+
+When fractional carry matters, rounding a displacement at every instruction
+can suggest an impossible run. [Trace partitioning](https://www.di.ens.fr/~rival/papers/esop05-partitioning.pdf)
+keeps selected cases separate. [Schindler, Speck and Helmert](https://ai.dmi.unibas.ch/papers/schindler-et-al-icaps2026.pdf)
+refine numeric intervals when an abstract plan fails. We use a related idea
+for a fixed series of moves. The writer can ask where to distinguish the low
+and high halves of a pixel to stay inside a given window.
+
+Suppose the player starts at any fraction of pixels 33 through 46. Allow
+a displacement of up to 2.5 pixels in either direction and a correction
+of up to one pixel on every step. In units of 1/256 pixel this gives a
+range of `-896..896`. Try keeping the player within pixels 0 through 79.
+
+```sh
+python3 tools/liftcheck/phase.py --start 8448 12031 --move -896 896 --window 0 20479 --steps 9
+```
+
+Rounding to whole pixels after each move would give pixels −3 through 82
+after nine moves. The least expensive schedule keeps half pixels after
+steps **4, 6 and 8**. At step 4 the low half allows pixels 18 through 62
+and the high half allows 17 through 61. The distinction saves a pixel at
+each end on the next move. After nine moves the window just holds.
+
+Use `phase.plan(start, steps, charges, width)` for varying moves and windows.
+Each step gives `(min_move, max_move, left, right)` in signed units. Positions
+and limits are inclusive. Each `(count, cost)` choice divides a pixel of
+`width` units into `count` equal bands. The command charges one unit for
+each extra band. The API permits other nonnegative costs.
+
+For each choice, add the move interval and round out to the occupied bands.
+This is exact for the supplied interval model, including negative positions.
+A backward pass excludes states that would miss a later window even with
+exact fractions. It also finds the endpoints that would stay within every
+remaining limit even with whole-pixel rounding. The search merges such
+endpoints and recomputes the final bounds from the selected schedule.
+A narrower interval reached at lower cost can replace a
+wider one because addition and rounding preserve containment. Ties favor
+the lexicographically first sequence of counts. `phase.bands` translates
+each chosen interval into separate whole-pixel ranges for the writer.
+
+The schedule minimizes the supplied cost. Like [certificate-aware search](https://arxiv.org/abs/2605.16472),
+it leaves acceptance to an independent checker. A writer must establish
+the starting states, movement limits, corrections and all transfers across
+calls and returns. A schedule alone establishes no frame bound.
+
 ### Reducing the memory used by gates
 
 A gate can inherit a large dictionary from the book that produced it.

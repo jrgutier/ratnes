@@ -822,6 +822,49 @@ The result describes only the supplied graph and margins. A proposed
 price change still needs representable row prices, checked entrances,
 all proof bodies and a complete replay.
 
+### Choosing which rows to replace
+
+Several deficient routes can meet at one row. A replacement there might
+resolve all of them. [`separator.py`](../tools/liftcheck/separator.py)
+finds a set of rows that intersects **every** underfunded path and
+bounds the minimum cost of such a set for fixed destinations.
+
+```sh
+python3 tools/liftcheck/separator.py --index graph.json --expect "$INDEX_SHA256" \
+  --prices prices.tsv --requests requested.tsv --bounds caps.tsv --costs costs.tsv
+```
+
+Use the index, prices, requests and optional bounds described above. Fix
+one destination per exit first. The credit limit is the largest request.
+The tab-separated `costs.tsv` has columns `label` and `cost`. List each
+eligible row once, with a positive integer cost. Use 1 throughout to
+minimize the row count. The model assumes a chosen row can replace its
+whole continuation and cover the demand reaching it, even if its old
+bound was lower.
+
+A path is underfunded if the sum of spare credit along it and the bound
+at its end falls short of the starting request. The planner works forward
+from requests and backward from bounds. It retains edges that can occur
+on an underfunded walk, then computes a minimum cut in this smaller graph.
+This can join parts of different walks into a route that already has
+enough credit. The planner checks coverage again using the original
+margins. If even selecting every eligible row leaves a shortfall,
+`feasible` is false and `uncovered` gives one such path.
+
+On success, each entry in `rows` gives a label, the required credit at
+the first selected row along a path, and the credit available there
+before replacement. The set costs `cost`. To obtain a lower bound, the
+planner packs underfunded paths. Each entry in `witnesses` gives a
+positive weight and a path of labels. Use the smallest spare credit
+between consecutive labels if there are parallel exits. The sum of
+weights through any eligible row is at most its cost. Every valid set
+must meet each path, so it must cost at least the total weight `lower`.
+The planner makes up to `--retries` additional searches for witnesses
+(default 32). When `exact` is true, the two bounds agree.
+
+Optimality here concerns the choice of rows in the supplied graph.
+The replacement contracts still have to be constructed and checked.
+
 ### Looking for an existing continuation
 
 Before generating a new suffix, try the receiver entries already on disk.

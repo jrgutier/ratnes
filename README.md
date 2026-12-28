@@ -23,7 +23,10 @@ The console stays strictly game-independent so the same replay, timing, search, 
 Elián’s [3,389-frame Super Mario Bros. replay](docs/optimality.md#the-3389-frame-replay)
 sets the current upper bound. The downloadable Mario movie below takes 3,416 frames.
 
-Verified tool-assisted runs found using `ratnes` are published in **[`runs/`](runs/README.md)** (standard `.fm2` where frame-aligned, native `.rnm` where sub-frame inputs or power-on clock phase are required):
+These [tool-assisted runs](runs/README.md) build on years of work by the
+[TAS community](#tas-research-and-credits). The [movie credits](runs/README.md#publication-credits)
+list the authors and link to the original publications. Use `.fm2` for whole-frame
+inputs and native `.rnm` for sub-frame timing or a specific power-on clock phase.
 
 <table>
   <tr>
@@ -54,7 +57,7 @@ Verified tool-assisted runs found using `ratnes` are published in **[`runs/`](ru
 | --- | --- | ---: | --- | --- |
 | **Super Mario Bros.** | [`runs/mario-3416.fm2`](runs/mario-3416.fm2) | `0:56.839` (`3,416f`) | `ratnes`, Mesen, FCEUX, `26/26` power-on states | Full closing text inside World 1-2 |
 | **The Legend of Zelda** | [`runs/zelda-162.rnm`](runs/zelda-162.rnm) · [`181`](runs/zelda-181.rnm) · [`191`](runs/zelda-191.rnm) | `2.70` / `3.01` / `3.18 s` | `ratnes`, Mesen 2.1.1 | Sub-frame `.rnm`: staff credits (`162`), whole ending (`181`), main-loop whole ending (`191`) |
-| **Battletoads** | [`runs/battletoads-3349.rnm`](runs/battletoads-3349.rnm) | `0:55.708` (`3,348f`) | proof-checked `ratnes`, `tools/clocked` | Requires `dot-offset 1` (set in `.rnm`); builds on TASVideos `#3528` route |
+| **Battletoads** | [`runs/battletoads-3349.rnm`](runs/battletoads-3349.rnm) | `0:55.708` (`3,348f`) | proof-checked `ratnes`, `tools/clocked` | Requires `dot-offset 1` (set in `.rnm`); builds on [MESHUGGAH, feos and Koh1fds’ route](https://tasvideos.org/3528M) |
 | **Contra** | [`runs/contra-4598.rnm`](runs/contra-4598.rnm) | `1:16.51` (`4,598f`) | `ratnes`, `tools/clocked`, Mesen 2.1.1 with matching clocks | Two players warp from Stage 1 to the full credits. **Requires a specific power-on phase.** |
 
 **[Contra replay settings](runs/README.md#4-contra)** · The warp requires NTSC with
@@ -63,6 +66,43 @@ All four sub-dot alignments worked with that pair, including the recorded `align
 Use `--frames 10500` to play through the credits and the return to Stage 1.
 
 See **[runs/README.md](runs/README.md)** for full keyframe contact sheets, ROM hashes, caveats, and exact `ratnes run` / `./tools/clip.sh` commands.
+
+## TAS research and credits
+
+The people who made these movies worked out routes, published their inputs and explained
+how to time them. That work gave us both a starting point for new runs and a way to
+check the emulator frame by frame. Thank you to the runners, researchers, judges,
+encoders, console verifiers and archivists at [TASVideos](https://tasvideos.org/),
+[toolAssisted.run](https://toolassisted.run/) and the wider speedrunning community.
+
+- **Our 3,416-frame Mario movie** follows [HappyLee’s route](https://tasvideos.org/1715M)
+  through the World 1-1 bonus room. We used [MrWint’s `smb-opt`](https://github.com/MrWint/smb-opt)
+  to find the mushroom pickup in 1-2. The stretch from the 1-1 side pipe to the flag
+  comes from someone else’s movie based on an earlier run of ours. **We’re missing that
+  author’s name.** If you recognize it, [please help us credit them](https://github.com/mikolalysenko/ratnes/issues/new).
+- **Earlier Mario research** includes [klmz’s warps movie](https://tasvideos.org/1330M),
+  [MrWint’s warpless run](https://tasvideos.org/3665M) and
+  [HappyLee and Mars608’s improvement](https://tasvideos.org/3728M).
+  [OnehundredthCoin’s NES publication](https://tasvideos.org/6012M) and
+  [the Famicom Disk System run](https://tasvideos.org/7167M) by threecreepio,
+  OnehundredthCoin, HappyLee, Simplistic6502 and Kosmic explored other ways to end
+  the game under different rules. Our [mechanics references](docs/smb-tricks.md#sources-surveyed)
+  include doppelganger’s SMBDIS, [−7’s explanations](https://negative-seven.github.io/smb1explained/)
+  and the TASVideos and speedrun.com guides.
+- **The 3,389-frame result** we [replayed](docs/optimality.md#the-3389-frame-replay)
+  is **Elián’s**. [AIOvernight](https://x.com/AIOvernight/status/2136655086684352544)
+  and [LazyChillZone](https://x.com/LazyChillZone/status/2137457794722738686) also
+  reported 3,389-frame results separately.
+- **Console playback.** [Alyosha](https://www.youtube.com/watch?v=Vf9L45ai1jU)
+  shared a successful hardware test and [GameLiveJP](https://x.com/GameLiveJP/status/2136812797719916593)
+  reported a Famicom playback. We haven’t matched those reports to either timed file.
+- **Battletoads** builds on [MESHUGGAH, feos and Koh1fds’ movie](https://tasvideos.org/3528M)
+  through the Level 3 restart. The new search covers the final 30 frames.
+
+See the [publication credits](runs/README.md#publication-credits) for all 50 *Super Mario Bros.*
+movies in our catalog, plus the *Zelda*, *Battletoads* and *Contra* authors. The
+[hardware test credits](docs/test-roms.md#benchmark-credits) cover the people who
+made it possible to check the model against the console.
 
 ## The NES as equations
 
@@ -125,7 +165,7 @@ Brute-force search on the full console explodes within a handful of frames, so t
 Where the *Super Mario Bros.* effort stands:
 
 - **Upper bound for any finish** — [Elián’s 3,389-frame replay](docs/optimality.md#the-3389-frame-replay) (`0:56.390`) reaches the ending from World 1-2. Ratnes, QuickNES and FCEUmm agree on the timing at default power-on.
-- **Axe finish** — TASVideos #1715 takes `17,826` frames (`17,809` L-steps, `0:04:56.611` on the master clock), matching Mesen 2.1.1 bit-for-bit across all 36,593,664 RAM bytes ([docs/timing.md](docs/timing.md)), with its `1-1, 1-2, 4-1, 4-2, 8-1..8-4` route verified via `witness --visits`. All 15 full SMB TASVideos publications finish (`13` match Mesen at default start; the `2` warpless runs `#1962` and `#3728` finish at power-on phase `get-first 0`, `dot-offset 2`), and 21 of 22 NTSC NROM `UNPINNED` constants were insensitive across 74 full-run replays ([docs/pinning.md](docs/pinning.md)).
+- **Axe finish** — [HappyLee’s TASVideos #1715](https://tasvideos.org/1715M) takes `17,826` frames (`17,809` L-steps, `0:04:56.611` on the master clock), matching Mesen 2.1.1 bit-for-bit across all 36,593,664 RAM bytes ([docs/timing.md](docs/timing.md)), with its `1-1, 1-2, 4-1, 4-2, 8-1..8-4` route verified via `witness --visits`. All 15 full SMB TASVideos publications finish (`13` match Mesen at default start; the `2` warpless runs `#1962` and `#3728` finish at power-on phase `get-first 0`, `dot-offset 2`), and 21 of 22 NTSC NROM `UNPINNED` constants were insensitive across 74 full-run replays ([docs/pinning.md](docs/pinning.md)).
 - **The checked lower bound is [432 frames from Start](docs/optimality.md#the-432-frame-check).** It holds for arbitrary input on both controllers and all 65,536 initial shift-register pairs under the stated console model. The first 152 frames come from enumeration. The checker established another 280 by joining contracts for play, pauses, lost lives and restarts. That leaves **2,957 frames** to Elián’s 3,389-frame finish. The certificate is held privately.
 - **Local lower bound (proved on the console):** `6` frames to move one pixel right from frame 195 of World 1-1 over 8 single-frame moves on controller 1 (`15,902` states checked exhaustively via `crates/exact`, with no CPU premise).
 - **Potential & attack campaign (measured, not proved):** an executable potential worth `16,398` L-steps (`92.1%` of the record) survived `1.0 × 10⁹` transitions without dropping faster than one per step, but **inputs saved since then break it in real play**, mostly after a death, so that figure is withdrawn until a repaired version exists ([docs/lift-gap.md](docs/lift-gap.md#what-has-broken-s5-since)). Across `3.99 × 10⁹` adversarial steps, no faster run and no R1 violation was found, while 6 real console-confirmed SMB anomalies turned up (springboard scroll leaks, loopback and object-scan overflows, display-buffer overflows, vine L+R jumps, and wrong warps; [docs/lift-attack.md](docs/lift-attack.md)).
@@ -136,7 +176,9 @@ Full statement, trusted base, and milestone logs: [docs/optimality.md](docs/opti
 
 ### Live gameplay & proof overlays
 
-Each clip overlays live `ratnes` telemetry and bounds onto the TASVideos #1715 replay:
+These clips add `ratnes` telemetry and bounds to
+[HappyLee’s *Super Mario Bros.* warps movie, TASVideos #1715](https://tasvideos.org/1715M)
+([CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)).
 
 ![Exhaustive BFS lower bound on World 1-1 frames 194-200](docs/media/smb-1-1-bound.gif)
 *Local exhaustive lower bound in World 1-1 (`≥ 6` frames to advance one pixel from frame 195 over 8 single-frame pad-1 moves, avoiding death; [docs/search.md](docs/search.md)).*
@@ -181,7 +223,7 @@ If you want to use `ratnes` for speedrun research on *Super Mario Bros.* or anot
 
 ## sentar
 
-[**Watch Badabun’s run with reconstructed inputs** · 8:50](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/badabun.mp4) · [See the two split frames · 1:00](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/badabun-evidence.mp4)
+[**Watch the Badabun recording alongside candidate inputs** · 8:50](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/badabun.mp4) · [See the two split frames · 1:00](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/badabun-evidence.mp4)
 
 [Evidence, inputs and replays](tools/docs/sentar/badabun.md) · [56-second tutorial](https://raw.githubusercontent.com/mikolalysenko/ratnes/main/tools/docs/sentar/sentar.mp4) · [Walkthrough](tools/docs/sentar/README.md) · [Command reference](tools/sentar/README.md)
 
@@ -190,9 +232,19 @@ controller inputs and replays the resulting [`.rnm`](docs/movie-format.md) from 
 It can also synchronize an untrimmed stream, compare two videos, or look for pieces
 of a known TAS after cuts, compression and dropped frames.
 
-In the Badabun demo, pause at **6:39**. The status bar follows klmz’s TAS while
-the two fish below it follow darbian’s recording. The [room-by-room checks](tools/docs/sentar/badabun.md)
-separate the reference inputs from the six sequences Sentar searched for.
+In the [Badabun recording](https://www.youtube.com/watch?v=OWn0XgBJuLI) demo, pause at **6:39**.
+The status bar follows [klmz’s TASVideos #1080](https://tasvideos.org/1080M) while
+the two fish below it follow [darbian’s recording](https://www.youtube.com/watch?v=j8CHsUFsi1A).
+We converted klmz’s inputs to RNM and adapted them under
+[CC BY 2.0](https://creativecommons.org/licenses/by/2.0/).
+The [room-by-room checks](tools/docs/sentar/badabun.md) distinguish that reference
+from the six sequences Sentar searched for.
+
+Thanks to [Niftski](https://www.youtube.com/watch?v=gWerwfLe-MU&t=25s) and
+[LeKukie](https://www.youtube.com/watch?v=VuWItDgjX5I&t=30s) for the runs we studied.
+The [LeKukie example](https://github.com/mikolalysenko/ratnes/releases/tag/sentar-examples-2026-12-27)
+shows why the distinction matters. Two different input sequences gave identical
+emulator video and audio. The original button presses remain unknown.
 
 For a 60 Hz recording of the standalone NTSC game, try the
 [Mario preset](tools/sentar/README.md#mario-recording-presets). This searches the
@@ -286,9 +338,9 @@ To verify the independent Lean 4 CPU model locally: `python3 tools/lean/export.p
 
 ## ROMs & License
 
-`ratnes` ships no ROM images and none belong in this repository. Tests fetch freely licensed test ROMs by hash (`tools/fetch-test-roms.sh`). To run a commercial game, dump a cartridge you own.
+`ratnes` ships no ROM images and none belong in this repository. [`tools/fetch-test-roms.sh`](tools/fetch-test-roms.sh) fetches pinned test programs. See the [authors, sources and individual terms](docs/test-roms.md#benchmark-credits). To run a commercial game, dump a cartridge you own.
 
-Licensed under the [MIT License](LICENSE). Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+The `ratnes` code is licensed under the [MIT License](LICENSE). Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 

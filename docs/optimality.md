@@ -1262,6 +1262,42 @@ you how far the checker got. Another checker rejection gives `rejected`
 and exit 1 after the remaining groups. Input errors, interruptions and
 unexpected responses stop the screen with exit 2.
 
+### Specializing a relation after a call
+
+A row can know that a pair of bytes belongs to a relation even when the
+checker cannot derive that fact at a return. If the row already fixes one
+of the two bytes, the same condition can be written as a set on the other.
+For example, when the first byte is exactly 2, keep just the second-byte
+values allowed by row 2 of the relation. When the second byte is fixed,
+use the corresponding column.
+
+[`cofactor.py`](../tools/liftcheck/cofactor.py) tries this change in
+single-sided compact books. Give the input file's SHA-256 and a new path.
+
+```sh
+python3 tools/liftcheck/cofactor.py original.rltj candidate.rltj \
+  --expect "$BOOK_SHA256" --pair 0x71a 0x71c --pc 0x80f3 \
+  --entry-pc 0x8057 --after-call 0x8082
+```
+
+The two optional filters select contracts by entry PC and runs of consecutive
+listing rows at the requested PC immediately following a call at the given
+address. The latter skips a pair already asserted by the caller. These are
+listing-order filters. The rewrite uses only facts on the row being edited.
+Repeat `--contract INDEX` to limit the scan to selected zero-based contracts.
+
+The tool intersects the row's known bits and sets for each byte. It skips
+ambiguous pairs, empty intersections and cases where neither byte is fixed.
+It removes a redundant pair or replaces it with the exact nonempty
+intersection if the book already has a set for it. Entry rows, calls,
+exits, prices, cuts and bindings remain unchanged. With the filters above,
+a scan of 9,693 contracts changed four internal rows in two contracts. The
+result matched the separately prepared candidate byte for byte.
+
+The output is a **candidate**. Equivalent sets of concrete states can still
+behave differently under abstract execution. Replay the edited book and
+check the full packet before relying on a bound.
+
 ### Making terminal contracts smaller
 
 When many exits go to the same unrestricted, zero-height member, their

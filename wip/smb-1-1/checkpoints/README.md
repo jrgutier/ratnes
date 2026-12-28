@@ -1,0 +1,71 @@
+# Checked lower bounds for Super Mario Bros.
+
+Each JSON file records a completed check of a lower bound **in frames from Start**.
+The [proof notes](../../../docs/optimality.md) describe the machine model, the
+goal and the limits of this result. The bound applies to the full game.
+The 1-1 work in the parent directory is a separate effort.
+
+| Frames | Split | Inputs including controls | Bytes | Claim time |
+| ---: | ---: | ---: | ---: | ---: |
+| [431](431.json) | 152 + 279 | 107 | 6,885,494,802 | 3,433.38 s |
+| [430](430.json) | 152 + 278 | 101 | 6,613,729,259 | 2,556.42 s |
+
+The certificate inputs and original logs are archived privately. These
+checkpoints contain the file names, sizes, SHA-256 digests, joint book order,
+checker identity and results for the claim and both controls. A digest can
+identify a recovered file. It cannot reconstruct a missing file or establish
+the bound on its own.
+
+## Inspect or restore a checkpoint
+
+Run these commands here with Python 3.9 or newer. No third-party packages
+are needed.
+
+```sh
+python3 -B replay.py 431 --from-lower 430
+python3 -B replay.py 431 --manifest > PACKET.sha256
+python3 -B replay.py 431 --packet "$PACKET"
+```
+
+The first command checks the metadata and compares input digests. For 431,
+85 files were already present in 430, leaving 22 files totaling 2,248,609,354
+bytes to retrieve. The second command reconstructs the original manifest
+byte for byte. The third reads each file from the local directory named by
+`PACKET` and checks its size and digest. These operations do not run the proof.
+
+## Replay with a local copy
+
+Use the [checked Linux binary](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736),
+a matching local game image and the input directory. The tool checks the
+binary and all inputs before it starts the three cases. A full run can take
+about an hour and more than 13 GiB of resident memory.
+
+```sh
+python3 -B replay.py 431 --packet "$PACKET" --checker "$LIFTCHECK" --image "$IMAGE"
+```
+
+1. **claim** checks every book from Start. The checker must accept the specified
+   lower bound with four tables and five exits.
+2. **more** raises the request by one frame in four files. The same prices
+   must fail at the first gate. A different certificate can still prove the
+   higher bound.
+3. **fact** changes a starting fact. The checker must reject the mismatch
+   between the member and the row at the first gate.
+
+Both controls fail early. Only the claim exercises every continuation.
+The tool requires the expected exit status and exact output for each case.
+
+## Record format
+
+The checkpoint number is the lower bound. Each row of `files` holds
+`[name, bytes, sha256]` in the order of the original input manifest.
+`manifest_sha256` identifies that manifest and `receipt_manifest_sha256`
+identifies the archive's index of replay logs and supporting files.
+`joint_order` lists the books after the second gate table. The first
+gate table always uses `wait.rltj`.
+
+For each case, `args_sha256` hashes the ASCII arguments after the binary
+and image paths, separated by a single zero byte with no trailing separator.
+The paths can change across machines. The checker digest, PRG digest, book
+order and command arguments must still match. Elapsed times describe the
+recorded run and can vary on replay.

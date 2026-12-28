@@ -9,6 +9,8 @@ The 1-1 work in the parent directory is a separate effort.
 | ---: | ---: | ---: | ---: | ---: |
 | [431](431.json) | 152 + 279 | 107 | 6,885,494,802 | 3,433.38 s |
 | [430](430.json) | 152 + 278 | 101 | 6,613,729,259 | 2,556.42 s |
+| [429](429.json) | 152 + 277 | 95 | 6,372,737,715 | 2,406.82 s |
+| [428](428.json) | 152 + 276 | 89 | 6,138,093,851 | 2,330.04 s |
 
 The certificate inputs and original logs are archived privately. These
 checkpoints contain the file names, sizes, SHA-256 digests, joint book order,

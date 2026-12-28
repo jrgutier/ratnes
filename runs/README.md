@@ -1,6 +1,8 @@
 # Best Runs
 
-Tool-assisted runs discovered and verified with `ratnes` across the NES games analyzed in this repository.
+These tool-assisted runs combine [earlier TAS research](../README.md#tas-research-and-credits)
+with searches and replay checks in `ratnes`. The [publication credits](#publication-credits)
+link each reference movie to its authors.
 
 - Standard whole-frame runs that work across emulators without extra power-on settings are stored in **FCEUX `.fm2`** format (`<game>-<frames>.fm2`).
 - Runs that require **sub-frame controller changes** (cycle-stamped `e` events) or an explicit **power-on clock phase** are stored in native **`ratnes` `.rnm`** format (`<game>-<frames>.rnm`, see [docs/movie-format.md](../docs/movie-format.md)).
@@ -58,8 +60,10 @@ and verification results here describe `mario-3416.fm2`.
 
 - **Clock:** Counted from the first Start press (frame `40`) to the first victory frame in World 8 (frame `3,455`), matching the standard TAS clock (`17,826` frames for the Axe route). The `.fm2` includes trailing idle frames (`6,056` total) so the entire closing text finishes on screen.
 - **What happens:** Triggers memory execution inside World 1-2 from power-on (zero savestates, zero planted bytes) and displays the full closing text (`THANK YOU MARIO! YOUR QUEST IS OVER. WE PRESENT YOU A NEW QUEST. PUSH BUTTON B TO SELECT A WORLD`).
-- **Credits:** The route through World 1-1 (first pipe, bonus room, side pipe) is the one of [TASVideos #1715](https://tasvideos.org/1715M) by HappyLee. The second half of 1-1, from the side pipe to the flag, is taken from a movie that somebody made from an earlier run of ours; we don't know the name, so please tell us if it was you. The mushroom at the start of 1-2 was found with MrWint's search program [smb-opt](https://github.com/MrWint/smb-opt). The rest was searched for here.
-- **Verification:** Replays identically in `ratnes` and Mesen 2.1.1 (`4,976 / 4,976` frames matching across all 2,048 bytes of RAM), reaches the full closing text in FCEUX (both old and new PPU), and finishes in exactly `3,416` frames across all `26 / 26` tested power-on states (all 24 clock phases plus `fill:FF` and `stripes`). Not yet tested on a real console.
+- **World 1-1 through the bonus room** follows [HappyLee’s warps route, TASVideos #1715](https://tasvideos.org/1715M) ([CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)).
+- **From the 1-1 side pipe to the flag** we used a movie someone made from an earlier run of ours. We still need the author’s name. If you know the original movie, [please send a link and the name to credit](https://github.com/mikolalysenko/ratnes/issues/new).
+- **World 1-2** uses a mushroom pickup found with [MrWint’s `smb-opt`](https://github.com/MrWint/smb-opt). We searched for the remaining inputs here.
+- **Verification:** Replays identically in `ratnes` and Mesen 2.1.1 (`4,976 / 4,976` frames matching across all 2,048 bytes of RAM), reaches the full closing text in FCEUX (both old and new PPU), and finishes in exactly `3,416` frames across all `26 / 26` tested power-on states (all 24 clock phases plus `fill:FF` and `stripes`). We have no confirmed hardware playback for this exact file. [Alyosha](https://www.youtube.com/watch?v=Vf9L45ai1jU) and [GameLiveJP](https://x.com/GameLiveJP/status/2136812797719916593) reported console tests whose exact inputs we have yet to match.
 - **ROM:** `Super Mario Bros. (W) [!].nes` (PRG+CHR MD5 `8e3630186e35d477231bf8fd50e54cdd`).
 - **Replay & export:**
   ```sh
@@ -107,7 +111,7 @@ and verification results here describe `mario-3416.fm2`.
 ### 3. Battletoads — `battletoads-3349.rnm` (`3,348` frames, `0:55.708`)
 
 - **Clock:** Power-on to last button (`3,348` frames; counted from 0, the last button is in frame `3,347`). After the last input, the closing scene is set up in frame `3,373` and the ending text stands by frame `3,406`. The file name still has the count that was given first, one too many.
-- **How it works & credits:** Builds on the route of TASVideos `#3528` (by MESHUGGAH, feos, and Koh1fds) up to the Level 3 restart (Level 1 hidden warp into Turbo Tunnel, death before checkpoint), followed by a new `ratnes`-searched 30-frame ending sequence from frame `3,319`. Holds opposite directions (`L+R` or `U+D`) on `18` frames.
+- **How it works & credits:** Builds on [TASVideos #3528 by MESHUGGAH, feos and Koh1fds](https://tasvideos.org/3528M) up to the Level 3 restart (Level 1 hidden warp into Turbo Tunnel, death before checkpoint), followed by a new `ratnes`-searched 30-frame ending sequence from frame `3,319`. Holds opposite directions (`L+R` or `U+D`) on `18` frames.
 - **Verification:** Verified on the proof-checked `ratnes` binary (hosted run `51672481983`) and `tools/clocked` (`4,047 / 4,048` identical RAM frames; the lone post-ending bit difference at frame `3,691` is the PPU sprite-overflow flag unmodelled by `tools/clocked`). Requires `power-on.dot-offset 1`, `power-on.get-first 0` (encoded directly in the `.rnm` header). Note: diverges on Mesen 2.1.1 at frame `416` due to Mesen's taken-branch NMI timing difference ([docs/compare-sweep.md](../docs/compare-sweep.md)); executes open-bus memory and has not yet been tested on a real console.
 - **ROM:** `Battletoads (USA).nes` (whole-file SHA-256 `2cc2a9afae9b9e875f0fd2f36affb615d81ce4301dbf530336fc23add999e63d`).
 - **Replay & export:**
@@ -182,3 +186,96 @@ ratnes run contra.nes --movie runs/contra-4598.rnm --frames 10650 --record contr
 ![Contra 4,598 frames Stage 1 credits warp contact sheet](media/contra-4598-sheet.png)
 
 </details>
+
+## Publication credits
+
+Thank you to everyone who published a movie, documented a route or preserved an
+earlier run. These are the author credits in our [Mario](../tools/compare/corpus/smb_runs.json)
+and [NES](../tools/compare/corpus/nes_runs.json) catalogs for the four games above.
+Each number links to the original TASVideos publication. We include earlier movies
+even when a later run improved the time. The per-game notes above identify which
+parts we used directly. [Comparison results](../docs/compare-sweep.md) record which
+movies we tested.
+
+### Super Mario Bros. publications
+
+| Category | Authors | Movies |
+| --- | --- | --- |
+| FDS · -3 stage ending | Phil | [#782](https://tasvideos.org/782M), [#1023](https://tasvideos.org/1023M) |
+| FDS · -3 stage ending | HappyLee | [#1105](https://tasvideos.org/1105M), [#1258](https://tasvideos.org/1258M), [#1365](https://tasvideos.org/1365M) |
+| FDS · game end glitch | threecreepio, OnehundredthCoin, HappyLee, Simplistic6502 & Kosmic | [#7167](https://tasvideos.org/7167M) |
+| NES · arbitrary code execution (cartridge swap) | OnehundredthCoin | [#6012](https://tasvideos.org/6012M) |
+| PAL · warps | HappyLee | [#6622](https://tasvideos.org/6622M) |
+| all items | Mars608, chatterbox & HappyLee | [#3648](https://tasvideos.org/3648M) |
+| all items | DaSmileKat, HappyLee & Mars608 | [#4313](https://tasvideos.org/4313M) |
+| maximum coins | TEHH_083, HappyLee & CuteQt | [#2977](https://tasvideos.org/2977M) |
+| maximum score | HappyLee, DaSmileKat, Kzwbz, Asumeh & Kosmic | [#6555](https://tasvideos.org/6555M) |
+| minimum A presses | HappyLee, Kriller37, DaSmileKat, Kosmic & periwinkle | [#4444](https://tasvideos.org/4444M) |
+| minimum presses | Brandon | [#6313](https://tasvideos.org/6313M) |
+| minimum presses | OmerAras55 & Brandon | [#6785](https://tasvideos.org/6785M) |
+| warpless | Yy | [#13](https://tasvideos.org/13M) |
+| warpless | Phil & Genisto | [#262](https://tasvideos.org/262M), [#275](https://tasvideos.org/275M) |
+| warpless | HappyLee | [#1106](https://tasvideos.org/1106M), [#1194](https://tasvideos.org/1194M), [#1349](https://tasvideos.org/1349M), [#1962](https://tasvideos.org/1962M) |
+| warpless | adelikat, klmz & andrewg | [#1331](https://tasvideos.org/1331M) |
+| warpless | MrWint | [#3665](https://tasvideos.org/3665M) |
+| warpless | HappyLee & Mars608 | [#3728](https://tasvideos.org/3728M) |
+| warpless, walkathon | Mars608 | [#1895](https://tasvideos.org/1895M) |
+| warpless, walkathon | Mars608 & HappyLee | [#2676](https://tasvideos.org/2676M) |
+| warps | Michael_Fried | [#12](https://tasvideos.org/12M), [#620](https://tasvideos.org/620M), [#661](https://tasvideos.org/661M), [#662](https://tasvideos.org/662M) |
+| warps | Mana. | [#242](https://tasvideos.org/242M) |
+| warps | Phil & Genisto | [#243](https://tasvideos.org/243M) |
+| warps | pom | [#263](https://tasvideos.org/263M), [#374](https://tasvideos.org/374M) |
+| warps | Ryosuke | [#621](https://tasvideos.org/621M) |
+| warps | Bisqwit | [#663](https://tasvideos.org/663M), [#664](https://tasvideos.org/664M), [#665](https://tasvideos.org/665M) |
+| warps | klmz | [#1022](https://tasvideos.org/1022M), [#1080](https://tasvideos.org/1080M), [#1330](https://tasvideos.org/1330M) |
+| warps | HappyLee | [#1715](https://tasvideos.org/1715M) |
+| warps, walkathon | Bisqwit | [#314](https://tasvideos.org/314M), [#1088](https://tasvideos.org/1088M) |
+| warps, walkathon | HappyLee | [#1107](https://tasvideos.org/1107M), [#1111](https://tasvideos.org/1111M), [#1243](https://tasvideos.org/1243M), [#1332](https://tasvideos.org/1332M) |
+| warps, walkathon | Mars608 & HappyLee | [#6972](https://tasvideos.org/6972M) |
+
+### The Legend of Zelda publications
+
+| Category | Authors | Movies |
+| --- | --- | --- |
+| 2nd quest | chatterbox | [#4715](https://tasvideos.org/4715M) |
+| 2nd quest, all items | chatterbox | [#5187](https://tasvideos.org/5187M) |
+| Swordless Challenge | Lord Tom | [#3289](https://tasvideos.org/3289M) |
+| all items | chatterbox | [#4767](https://tasvideos.org/4767M) |
+| baseline | Lord Tom | [#3232](https://tasvideos.org/3232M) |
+
+### Battletoads publications
+
+| Category | Authors | Movies |
+| --- | --- | --- |
+| game end glitch | MESHUGGAH, feos & Koh1fds | [#3528](https://tasvideos.org/3528M) |
+| warpless, 1 player | feos, Alyosha & Samsara | [#3124](https://tasvideos.org/3124M) |
+| warpless, 2 players | Lobsterzelda | [#4267](https://tasvideos.org/4267M) |
+| warps, 1 player | Phil & Genisto | [#310](https://tasvideos.org/310M) |
+| warps, 2 players | Lobsterzelda | [#4271](https://tasvideos.org/4271M) |
+
+### Contra publications
+
+| Category | Authors | Movies |
+| --- | --- | --- |
+| 1 player | Mars608 & aiqiyou | [#4623](https://tasvideos.org/4623M) |
+| 1 player, pacifist | Soig & zyr2288 | [#1926](https://tasvideos.org/1926M) |
+| 2 players | Mars608 & aiqiyou | [#4746](https://tasvideos.org/4746M) |
+| 2 players, low% | Mars608 & aiqiyou | [#6496](https://tasvideos.org/6496M) |
+| 2 players, pacifist | Mars608 & aiqiyou | [#4753](https://tasvideos.org/4753M) |
+
+### Other reference movies
+
+Sentar used [klmz’s #1080](https://tasvideos.org/1080M)
+([CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)) as the reference for the
+[Badabun comparison](../tools/docs/sentar/badabun.md). We converted the original inputs to
+RNM and used reference prefixes for six separately searched rooms. We also compared
+[darbian’s video](https://www.youtube.com/watch?v=j8CHsUFsi1A) and studied recordings by
+[Niftski](https://www.youtube.com/watch?v=gWerwfLe-MU&t=25s) and
+[LeKukie](https://www.youtube.com/watch?v=VuWItDgjX5I&t=30s).
+
+For the separate *Ghosts ’n Goblins* comparison, [Arc and Koh1fds’ movie](https://toolassisted.run/runs/M3173/)
+provided the reference. The [recording notes](../tools/sentar/recordings.md#a-slow-motion-repeat)
+describe that comparison and its limits.
+
+If we missed a collaborator or used the wrong credit, please
+[send the publication or recording and the correction](https://github.com/mikolalysenko/ratnes/issues/new).

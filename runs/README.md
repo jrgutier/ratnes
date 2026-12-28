@@ -47,6 +47,10 @@ Tool-assisted runs discovered and verified with `ratnes` across the NES games an
 
 ### 1. Super Mario Bros. — `mario-3416.fm2` (`3,416` frames, `0:56.839`)
 
+[Elián’s 3,389-frame run](../docs/optimality.md#the-3389-frame-replay)
+is 27 frames faster. That recording is private. The download, images
+and verification results here describe `mario-3416.fm2`.
+
 - **Clock:** Counted from the first Start press (frame `40`) to the first victory frame in World 8 (frame `3,455`), matching the standard TAS clock (`17,826` frames for the Axe route). The `.fm2` includes trailing idle frames (`6,056` total) so the entire closing text finishes on screen.
 - **What happens:** Triggers memory execution inside World 1-2 from power-on (zero savestates, zero planted bytes) and displays the full closing text (`THANK YOU MARIO! YOUR QUEST IS OVER. WE PRESENT YOU A NEW QUEST. PUSH BUTTON B TO SELECT A WORLD`).
 - **Credits:** The route through World 1-1 (first pipe, bonus room, side pipe) is the one of [TASVideos #1715](https://tasvideos.org/1715M) by HappyLee. The second half of 1-1, from the side pipe to the flag, is taken from a movie that somebody made from an earlier run of ours; we don't know the name, so please tell us if it was you. The mushroom at the start of 1-2 was found with MrWint's search program [smb-opt](https://github.com/MrWint/smb-opt). The rest was searched for here.

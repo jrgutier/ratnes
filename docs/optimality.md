@@ -10,14 +10,14 @@ table at the end says so. Tracked in issue #25.
 > Start is held to the first frame on which the game is in its victory mode in world 8 is at
 > least **T**; and a movie exists that takes exactly T.
 
-The second half is an upper bound and is easy to check: replay the movie (`ratnes run --split`).
-The best movie known to this repository gives T ≤ 3,416: [`runs/mario-3416.fm2`](../runs/README.md),
-first Start press at frame 40, victory mode in world 8 at frame 3,455. It gets there from inside
-World 1-2, and the game then shows its whole closing text. Runs that touch the axe in 8-4 are
-timed on their own; the best of them is the published "warps" run, with 17,826 frames (first
-Start press at frame 40, axe at frame 17,865). The first half is a claim about every input
-sequence, and is the subject of this page. The lower bounds proved so far hold for both kinds of
-finish (section 2).
+The current interval for any finish is **432 ≤ T ≤ 3,389 frames**.
+The [lower bound](#the-432-frame-check) covers every allowed input.
+[Elián’s replay](#the-3389-frame-replay) supplies the upper bound.
+That leaves **2,957 frames** between them. Finding the minimum remains open.
+
+We also time finishes at the axe in 8-4 separately. The best such movie
+checked here takes 17,826 frames, counting the first Start press at frame 40
+and the axe at frame 17,865. The lower bound applies to both goals.
 
 The statement depends on choices. These are the defaults; each is a parameter of the theorem,
 not a fact about the game.
@@ -45,6 +45,38 @@ to all `$00`) and every `Picture` (independent initial `vblank` and `overflow` f
 2,048 bytes of nametable RAM/CIRAM, 256 bytes of OAM, 32 bytes of palette RAM, and the
 whole-dot `lead` of 0 to 8 dots). The bridge from `nes::PowerOn` maps `get_first` through
 `apu_power_on_phase` and `dot_offset` through `ppu_power_on_ahead`, with no extra premise.
+
+### The 3,389-frame replay
+
+**Elián** reached the ending from inside World 1-2 in **3,389 frames**
+(`0:56.390`). The first Start press is on picture 40. The first picture
+ending with both `$0770 = 02` and `$075F = 07` is 3,428. Counting both
+ends gives `3,428 − 40 + 1 = 3,389`. The closing text follows.
+
+On 28 December 2026 we replayed the original FM2 with
+[`ratnes` at `10d33ca8`](https://github.com/mikolalysenko/ratnes/tree/10d33ca845d61414fa7cc6a5d3c81ca51e065546).
+The timed interval took 1,211,113,620 master clocks, including six lag
+frames. A replay of the first 3,428 pictures stopped before victory.
+Including one more picture reproduced the finish. The closing text
+marker occurred at picture 4,219. QuickNES and FCEUmm agreed on the
+Start, victory and text pictures at default power-on.
+
+The movie is private. Its SHA-256 is
+`236912186e5cee7752f69a9ce4c98d16dba39f23a0730ff0f9d7223cbaf26d31`.
+To repeat the timing with the World cartridge image, set `MOVIE` to the
+path of the original FM2 and run
+
+```sh
+ratnes run smb.nes --movie "$MOVIE" --frames 5100 \
+  --split start=press-any:T --split end=ram:eq:0770:02,eq:075F:07 \
+  --split text=ram:eq:0770:02,eq:075F:07,eq:0772:04 \
+  --interval start..end --time
+```
+
+This upper bound relies on replay at default power-on. The separate
+reachability check returned `Unchecked`. The [downloadable 3,416-frame
+movie](../runs/README.md) finishes 27 frames later. Its Mesen comparison
+and 26 power-on tests apply to that recording alone.
 
 ## What the theorem trusts
 
@@ -158,17 +190,17 @@ the axe in 8-4. This was checked at all 20 instruction boundaries of nine transi
 world 7, and at the finish of ten whole-game movies.
 
 The game chooses the ending from the world byte alone, so the level test assumes that every
-finish happens at the fourth level. In ordinary play the axe is only there. A run that reaches
-the ending anywhere else is an exploit path and is timed on its own. Since 25 December 2026 there
-is one: [`runs/mario-3416.fm2`](../runs/README.md) meets the mode and world tests inside World
-1-2 after 3,416 frames, and the whole closing text follows. So there are two upper bounds, one
-for any finish and one for a finish at the axe. Until it is proved that no console frame ends
-inside the moment after 7-4, the two sides use these tests:
+finish happens at the fourth level. In ordinary play the axe is only there.
+Both [Elián’s 3,389-frame replay](#the-3389-frame-replay)
+and the downloadable 3,416-frame run reach the ending from World 1-2.
+Until we rule out a frame ending during the transition after 7-4,
+we use the following checks.
 
 - **Lower bounds** are proved for the mode and world tests, which every finish meets. Each such
   bound also holds for the three-test goal, whose states are a subset.
-- **The published run** is checked against all three tests: `R1Upper.Goal` and
+- **The published axe run** is checked against all three tests by `R1Upper.Goal` and
   `liftcheck witness` with `--also` ([semantics-r1.md](semantics-r1.md)).
+- **Elián’s 3,389-frame run** meets the mode and world tests, followed by the closing text.
 - **The 3,416-frame run** is checked against the mode and world tests and by its closing text, on
   `ratnes`, Mesen and FCEUX ([runs/README.md](../runs/README.md)). Its level byte is 1 there, so
   it says nothing about a finish at the axe.
@@ -1277,7 +1309,7 @@ establish a bound.
 | Part | State |
 |---|---|
 | Statement and defaults | This page; awaiting confirmation of the defaults |
-| Upper bound | For any finish **`3,416`** frames (`0:56.839`), by replaying [`runs/mario-3416.fm2`](../runs/README.md), which reaches the ending from inside World 1-2 (`ratnes`; Mesen 2.1.1, `4,976` of `4,976` pictures equal in all 2,048 bytes of RAM; FCEUX; the same `3,416` in all `26` power-on states tried). For a finish at the axe of 8-4 `17,826` frames (`17,809` L-steps, `0:04:56.611`), by replaying TASVideos #1715; route `0000, 0001, 0300, 0301, 0700, 0701, 0702, 0703` (`1-1, 1-2, 4-1, 4-2, 8-1..8-4`) checked with `liftcheck witness --visits` (`R344`, run `50805908755`, `liftcheck` SHA-256 `c18772a9…`, `153.8 s`; property of this witness only) |
+| Upper bound | [Elián’s replay](#the-3389-frame-replay) gives **3,389 frames** (`0:56.390`) for any finish at default power-on. For a finish at the axe of 8-4 `17,826` frames (`17,809` L-steps, `0:04:56.611`), by replaying TASVideos #1715; route `0000, 0001, 0300, 0301, 0700, 0701, 0702, 0703` (`1-1, 1-2, 4-1, 4-2, 8-1..8-4`) checked with `liftcheck witness --visits` (`R344`, run `50805908755`, `liftcheck` SHA-256 `c18772a9…`, `153.8 s`; property of this witness only) |
 | Component contracts for R1 | **All discharged on `main`** across `crates/{cpu,ppu,cart,nes}`: CPU instruction/bus/pin/polling/hijacking/stalled-run contracts and `CPU7/8` (`cpu_clock_eq_fn`, `Cpu::sync`), PPU `20+` timing/VBlank/NMI/warm-up/ROM-invariance theorem groups, `Cart::new` & NROM immutability, and `NES9` (`cycle_sem`, `exec_sem`, `ok_state`, `get_first`, `dot_offset`) |
 | R1 | **Discharged on `main`** in `crates/lift/proofs/R1Console.antt`: `R1Console.hardware : Chips cpu_clock_fn` discharges all seventeen component hypotheses from `crates/{cpu,ppu,cart,nes}`, so `R1Console.lower` and `R1Console.exact` carry no `Chips` premise (covering mid-instruction frame ends, delayed strobes, DMA stalls, and `2^64` counter rollover). `R1Choices.span` quantifies over every `Choice` (APU parity `get`, `alignment`, magic constants, DMC reload, open bus; CPU RAM `$00`) and `Picture` (initial `vblank`, `overflow`, CIRAM, OAM, palette, whole-dot lead `0..8`). `R1Seeded.lower` extends zero-root-mask V1 certificates to all 65,536 initial shift pairs. `R1Boundary`, `R1Interval.{checked,ordered,tight}`, and itineraries/deadline bands/necessary checkpoints (`R257`–`R333`) are all proved |
 | L, checker & books in Rattle | `crates/lift`: **L**, proved interpreter, bit-level abstract step, **RLFT v1/v2/v3** certificate checkers (`verify_certificate{,_v2,_v3}_claim` with 24-bit slots, `GridTrack`, `GF_FREEZE`, `KIND_ZERO` boundary cuts, `RBLK v2`, `--observe`), proved **book-of-contracts** + **`--joint`** multi-book rely-guarantee checker, and proved **gates** (`--gates`) that lead from one file of books into another, so that each section of a long run can have a table and a price of its own ([semantics-lift.md](semantics-lift.md)). Full checked milestone log below |
@@ -1286,7 +1318,7 @@ establish a bound.
 | Potential | **None at present.** The last one, worth 16,398 steps at the first Start press (16,167 without one optional assumption), fell by at most one per step on 1.008×10⁹ transitions of L, but inputs saved since then break it in real play by up to 1,496 in one step, mostly after a death ([lift-gap.md](lift-gap.md#what-has-broken-s5-since)). It is withdrawn, like the 16,945 before it, and is being rebuilt level by level |
 | Exact search on the console | From the state after the first 195 frames of the published run, with eight moves on controller 1 each held for one frame, controller 2 released, no Reset, and the avoid rule of [search.md](search.md) holding at the start and at every frame end including the goal, moving one pixel right needs **6 frames** (`15,902` states, `28,186` edges). With `crates/cpu/src/monitor.rt` and `nes::watch::frame`, `Direct.Answer` in `crates/exact` now drops the CPU premise completely ([semantics-search.md](semantics-search.md)); reproduced on CI proof-checked binaries (`run 50644058349`, `365 s`; earlier `3027b846` and `f5f946a`). A local result about one host-supplied root (#29) |
 | Attack on the lifted machine | `3.99 × 10⁹` steps (`3,993,115,992`) with both controllers free across R1–R3 (`3.48 × 10⁹` R1-safety checked): **0** faster runs, **0** R1 safety or control-flow violations, and **6** real console-confirmed SMB anomalies (springboard scroll leak, W4-4 loopback underflow & 5-slot object-scan overflow, display-buffer overflows up to 79 B, W4-2 vine L+R jump, W1-2 wrong warps). Observations, not proofs ([lift-attack.md](lift-attack.md)) |
-| Current proved bound | **[432 frames from Start](#the-432-frame-check)** for all 65,536 initial controller shift-register pairs. The gap to the published `3,416`-frame movie is `2,984` frames. The gap to `17,826` at the axe is `17,394`. |
+| Current proved bound | **[432 frames from Start](#the-432-frame-check)** for all 65,536 initial controller shift-register pairs. The gap to [Elián’s 3,389-frame replay](#the-3389-frame-replay) is **2,957 frames**. The gap to `17,826` at the axe is `17,394`. |
 
 The [World 1-1 work in progress](../wip/smb-1-1/) describes the remaining level and its proposed bounds. The opening check below leaves the full level and the fastest possible finish open. See [issue #25](https://github.com/mikolalysenko/ratnes/issues/25).
 
@@ -1470,7 +1502,7 @@ An independent replay requires the certificate, the matching cartridge and the c
 
 ### Checked lower-bound milestone log (`from-start` clock, packed V1)
 
-The gap column counts to `17,826`, the finish at the axe; to `3,416`, the fastest finish of any kind, it is `14,410` less. Every run below was accepted by a proof-checked `liftcheck` binary from CI; each certificate is derived from the game's ROM and held privately (controls with a corrupted `AllStates` member — and non-zero shift mask where `any` is asserted — were rejected).
+The gap column measures the distance to the 17,826-frame axe run. Subtract 14,437 from a listed gap to get the distance to [Elián’s 3,389-frame finish](#the-3389-frame-replay). Every run below was accepted by a proof-checked `liftcheck` binary from CI; each certificate is derived from the game's ROM and held privately (controls with a corrupted `AllStates` member — and non-zero shift mask where `any` is asserted — were rejected).
 
 | Bound | Shift registers | Gap to `17,826` | CI run / commit (`liftcheck` SHA-256) | Members / size | Time / peak RSS | Notes & cert hashes (meta / pages SHA-256) |
 | ---: | --- | ---: | --- | --- | --- | --- |

@@ -1,4 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 654" width="1120" height="654">
+  <title>Super Mario Bros. completion time from Start</title>
+  <desc>The lower bound is 432 frames. Elián finished in 3,389 frames, leaving a gap of 2,957 frames.</desc>
   <defs>
     <clipPath id="kpi-clip-0"><rect x="28" y="60" width="254" height="64" rx="8"/></clipPath>
     <clipPath id="kpi-clip-1"><rect x="298" y="60" width="254" height="64" rx="8"/></clipPath>
@@ -10,21 +12,18 @@
   <text x="1092" y="35" text-anchor="end" fill="#1d5a9e" font-size="11.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">∀ u ∈ Inputs* : reaches_ending(SMB, u) ⇒ |u| ≥ T*</text>
   <line x1="28" y1="48" x2="1092" y2="48" stroke="#e6e0d2" stroke-width="1"/>
   <rect x="28" y="60" width="536" height="286" rx="8" fill="#ffffff" stroke="#ddd6c7" stroke-width="1"/>
-  <text x="46" y="86" fill="#181715" font-size="13.8" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Helvetica,Arial,sans-serif">Closing the Gap Toward Optimal T*</text>
-  <text x="546" y="86" text-anchor="end" fill="#756f63" font-size="10.2" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">0 → 17,809 L-steps (17,826f)</text>
+  <text x="46" y="86" fill="#181715" font-size="13.8" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Helvetica,Arial,sans-serif">Fastest finish from Start</text>
+  <text x="546" y="86" text-anchor="end" fill="#756f63" font-size="10.2" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">Any finish · frames</text>
   <rect x="46" y="102" width="500" height="14" rx="4" fill="#ebe5d8"/>
-  <rect x="46" y="102" width="460.4" height="14" rx="4" fill="#e8c58e"/>
-  <rect x="46" y="102" width="12.1" height="14" rx="3" fill="#157347"/>
-  <rect x="140" y="100" width="3.5" height="18" rx="1.5" fill="#1d5a9e"/>
+  <rect x="46" y="102" width="63.74" height="14" rx="3" fill="#157347"/>
   <rect x="543" y="100" width="3.5" height="18" rx="1.5" fill="#1d5a9e"/>
-  <text x="46" y="132" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">432f proved</text>
-  <text x="126" y="132" fill="#1d5a9e" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">3,416f any finish</text>
-  <text x="326" y="132" text-anchor="middle" fill="#a85e00" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">16,398 old potential (refuted)</text>
-  <text x="546" y="132" text-anchor="end" fill="#1d5a9e" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">17,809</text>
+  <text x="46" y="132" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">432 proved</text>
+  <text x="304" y="132" text-anchor="middle" fill="#756f63" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">2,957 frames between bounds</text>
+  <text x="546" y="132" text-anchor="end" fill="#1d5a9e" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">3,389 · Elián</text>
   <rect x="46" y="146" width="500" height="41" rx="6" fill="#faf6ee" stroke="#a3d5bc" stroke-width="1"/>
   <rect x="53" y="156" width="114" height="21" rx="4" fill="#eaf6f0"/>
   <text x="110" y="170" text-anchor="middle" fill="#157347" font-size="8.9" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">PROVED · CONSOLE</text>
-  <text x="176" y="163" fill="#181715" font-size="10.8" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">432f · gap 2,984 · axe gap 17,394 · all shift pairs</text>
+  <text x="176" y="163" fill="#181715" font-size="10.8" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">432f · gap 2,957 · axe gap 17,394 · all shift pairs</text>
   <text x="176" y="179" fill="#756f63" font-size="9.3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">152f prefix + 280f through gates · 168f by enumeration</text>
   <rect x="46" y="194" width="500" height="41" rx="6" fill="#faf6ee" stroke="#a3d5bc" stroke-width="1"/>
   <rect x="53" y="204" width="114" height="21" rx="4" fill="#eaf6f0"/>
@@ -39,8 +38,8 @@
   <rect x="46" y="290" width="500" height="41" rx="6" fill="#faf6ee" stroke="#a9c7e8" stroke-width="1"/>
   <rect x="53" y="300" width="114" height="21" rx="4" fill="#edf4fc"/>
   <text x="110" y="314" text-anchor="middle" fill="#1d5a9e" font-size="8.9" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">UPPER BOUND</text>
-  <text x="176" y="307" fill="#181715" font-size="10.8" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">3,416f any finish (0:56.839) · 17,826f at the axe</text>
-  <text x="176" y="323" fill="#756f63" font-size="9.3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">runs/mario-3416.fm2 · TAS #1715 · both equal to Mesen 2.1.1</text>
+  <text x="176" y="307" fill="#181715" font-size="10.8" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">3,389f any finish (0:56.390) · 17,826f at the axe</text>
+  <text x="176" y="323" fill="#756f63" font-size="9.3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">Elián · ratnes, QuickNES, FCEUmm   |   Axe · TAS #1715</text>
   <rect x="580" y="60" width="512" height="286" rx="8" fill="#ffffff" stroke="#ddd6c7" stroke-width="1"/>
   <text x="598" y="86" fill="#181715" font-size="13.8" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Helvetica,Arial,sans-serif">Adversarial Attack Campaign</text>
   <text x="1074" y="86" text-anchor="end" fill="#a85e00" font-size="9.8" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">MEASURED ONLY · docs/lift-attack.md</text>

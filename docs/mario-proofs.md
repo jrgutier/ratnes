@@ -127,8 +127,14 @@ $$\text{verify\_certificate\_bytes}(\text{prg}, \text{bytes}) \equiv \text{Ok}(T
 
 ### B. Established & Measured on *Super Mario Bros.* Today
 
-**Statement 7 — Machine-Checked Full-Console Lower Bound (`≥ 372` Frames from Start for Any Shift Registers) (`Proved` in `R1Console` and `R1Segment` + CI-checked `liftcheck`: [semantics-lift.md](semantics-lift.md), [semantics-r1.md](semantics-r1.md))**
-The bound is composed: a `161,186`-member certificate for the first `152` frames, continued by one symbolic contract book (`1,028,602` rows, no assumption left open) for the next `220`, from the start of World 1-1 to the point where the screen has moved 544 pixels, with two small books beside it for the time after a lost life and after game over, which lead back into it. The proof-checked `liftcheck` of hosted run `51530700725` (tree of `main` commit `1469692`, SHA-256 `cc1cd4e9ccc27a6849e29633e96dfd56daf0cde8b29d6880b200189dec91b568`) accepted it with `--expect-shifts any` in `95.8 s`, and by `R1Segment.lower` it holds for the console from every initial shift-register pair (gap `17,454` frames). It says that no input finishes the game in fewer than `372` frames, counted from the first Start press. Before it, enumeration alone gave `168` frames, in packed V1 form.
+**Statement 7 — Machine-Checked Full-Console Lower Bound (`≥ 432` Frames from Start for Any Shift Registers) (`Proved` in `R1Console` and `R1Segment` + CI-checked `liftcheck`: [semantics-lift.md](semantics-lift.md), [semantics-r1.md](semantics-r1.md))**
+The [432-frame check](optimality.md#the-432-frame-check) combines 152 frames
+of enumeration and a further 280 frames of contracts. The proof-checked
+`liftcheck` accepted it for all 65,536 initial shift-register pairs.
+That leaves **2,957 frames** to [Elián’s replay](optimality.md#the-3389-frame-replay)
+and **17,394 frames** to the axe finish.
+
+The earlier 372-frame bound used a `161,186`-member certificate for the first `152` frames, continued by one symbolic contract book (`1,028,602` rows, no assumption left open) for the next `220`, from the start of World 1-1 to the point where the screen has moved 544 pixels, with two small books beside it for the time after a lost life and after game over, which lead back into it. The proof-checked `liftcheck` of hosted run `51530700725` (tree of `main` commit `1469692`, SHA-256 `cc1cd4e9ccc27a6849e29633e96dfd56daf0cde8b29d6880b200189dec91b568`) accepted it with `--expect-shifts any` in `95.8 s`, and by `R1Segment.lower` it holds for the console from every initial shift-register pair (gap `17,454` frames to the axe). It says that no input finishes the game in fewer than `372` frames, counted from the first Start press. Before it, enumeration alone gave `168` frames, in packed V1 form.
 
 Using the hosted job's **proof-checked** `liftcheck` of hosted run `50776528171` (tested tree `593b71c`, `main` commit `a3e7451`, SHA-256 `7c565ded0d38f26e1c3204476becd142cc5e3811eb55051384937d5dae430676`), **`liftcheck --jobs 2 --expect-shifts any` accepted `168` frames for every initial shift-register pair** (`R314`, `17,484.2 s`, `2,869,572 KiB` peak; controls with a corrupted `AllStates` member and a non-zero shift mask rejected; `1,532,138,368` B, `15,718,281` members; held privately, meta SHA-256 `b9ef7e3d5fb4947217cda3b4e9de6edf0af801f7670830e8e05f85fce5853351`, pages SHA-256 `86fe5ccaa2eb438e8614f2daedf2347e569d9c22449dccc9fe0842b50b81bb35`). By `verify_certificate_claim`, `R1Console.lower`, `R1Choices.span`, and `R1Seeded.lower`, this lower bound (`gap 17,658` frames to `17,826`) holds for every Reset-free NTSC run from power-on CPU RAM zero across every `Choice` and `Picture` (both initial PPU status flags, arbitrary CIRAM, OAM, palette, APU parity, whole-dot lead `0..2`, and all 65,536 initial shift-register pairs; standard US NES controllers) with **arbitrary 256-byte inputs on both controllers on every CPU cycle**. Earlier checked milestones (`152` → `158` → `159` any shifts → `[160/162/165, 17826]` joint brackets → `166` empty shifts) and their binary/certificate digests are logged in [optimality.md](optimality.md#checked-lower-bound-milestone-log-from-start-clock-packed-v1). (On the `from-power-on` clock, the `26`-tick boot certificate also checks in `1.252 s` on the proof-checked binary.)
 
@@ -160,10 +166,10 @@ yielding an exact master-clock upper bound of **`17,826 frames`** (`17,809` L-st
 **`296 + 12,039,893 / 19,687,500 s`** (`0:04:56.611`, `6,370,407,156` master ticks). All
 `17,868` frames (`36,593,664` RAM bytes) match Mesen 2.1.1 with `0` diffs ([compare.md](compare.md)).
 
-This is the bound for a finish at the axe of 8-4. For a finish of any kind the movie
-[`runs/mario-3416.fm2`](../runs/README.md) gives **`3,416` frames** (`0:56.839`): Start in frame 40,
-victory mode in world 8 at the end of frame 3,455, reached from inside World 1-2, with the whole
-closing text after it.
+This is the bound for a finish at the axe of 8-4. For any finish,
+[Elián’s replay](optimality.md#the-3389-frame-replay) gives **3,389 frames**
+(`0:56.390`). Start occurs on picture 40 and victory on picture 3,428.
+The ending begins in World 1-2 and the closing text follows.
 
 **Observations 10 — Executable Potential & `3.99 × 10⁹`-Step Attack Campaign (`Measured — NOT proved`: [lift-gap.md](lift-gap.md), [lift-attack.md](lift-attack.md))**
 - **Exact lifted interpreter:** matches console RAM bit-for-bit across **1,030,359 steps** of 20 published runs.
@@ -211,13 +217,13 @@ $$\Delta f_{\text{stage}} \;\ge\; \Delta f_{\text{phys}} + \big((\phi_0 - \Delta
 *(In `8-4`, touching the axe enters victory mode directly without waiting for the 21-frame bus;
 pipes within a level also bypass the 21-step wait.)*
 
-**Target 14 — Scaling from `T = 372` to a Full-Game Certificate (`Proved` pipeline; `Target` play-phase certificate: [optimality.md](optimality.md), [semantics-r1.md](semantics-r1.md), [semantics-lift.md](semantics-lift.md))**
+**Target 14 — Scaling from `T = 432` to a Full-Game Certificate (`Proved` pipeline; `Target` play-phase certificate: [optimality.md](optimality.md), [semantics-r1.md](semantics-r1.md), [semantics-lift.md](semantics-lift.md))**
 The reduction pipeline itself is now **proved and discharged on `main`**:
 
 - **Theorem R1 (`R1Console.lower`, `R1Console.exact`, `R1Choices.span`, `R1Interval.checked`/`tight`, `R1Boundary` — `Proved` on `main`, zero `Chips` premise):**
   discharged from `crates/{cpu,ppu,cart,nes}` contracts; `R1Choices.span` covers both initial PPU status flags, arbitrary CIRAM/nametable RAM, OAM, palette, the APU's GET/PUT phase and the PPU's whole-dot lead (`CPU` RAM remains filled with `0`; `struct PowerOn` in `crates/nes/src/lib.rt` carries the GET/PUT phase and the dot lead as `get_first` and `dot_offset`, but not yet the PPU flags or memories). `R1Boundary` (`R233`) further separates ordinary progress pricing (`Within`) from first-exit pricing (`Distance`) to give unconditional `GameBoundSafe` + `DmcSilentBound` at $\min(T_{\text{safe}}, T_{\text{exit}})$ with no obligations past the exit — and conservative `KIND_ZERO` boundary cuts (`R232`) allow the certificate to stop at an unproved corruption boundary or combine it with a post-exit bound $T_{\text{exit}} + T_{\text{post}}(E \to \text{Victory})$ (proving unexploitability when $T_{\text{post}} = \infty$ or $T_{\text{exit}} + T_{\text{post}} \ge 17{,}826$).
 - **Theorem R3 (`RLFT v1`, `v2`, and `v3`, plus proved contract books / `--joint` — `Proved` on `main`, byte-level parser contracts closed):**
-  **RLFT v3** (`e98f6a5`, `PotV3Thm.antt`) is proved sound on `main` with rational slopes, two-slot `COMB_ADD`/`COMB_MAX`, periodic 21-frame `GridTrack` rounding, and freeze-aware `GF_FREEZE` rounding, alongside proved **book-of-contracts** and **`--joint`** multi-book rely-guarantee verification (`TypedJoint.antt`, `TypedPass.antt`, [semantics-lift.md](semantics-lift.md)), and proved **gates** between files of books (`TypedGate.antt`, `RingGate.antt`: by induction on the length of the run). In packed V1 form, CI proof-checked `liftcheck` (run `50776528171`) has accepted **`T = 168` frames on the `from-start` clock for any initial shift registers** (`R314`, `17,484.2 s`, `15,718,281` members; gap `17,658` frames to `17,826`; full milestone log in [optimality.md](optimality.md)); a composed certificate with a contract book has since given **`T = 372`**. Remaining work for play-phase certificates (`372 → T*`): encode routine contracts and gameplay invariants for the proved `--joint` / RLFT v3 checker, composed at proved checkpoints, alongside relational memory-safety / boundary-exit bounds.
+  **RLFT v3** (`e98f6a5`, `PotV3Thm.antt`) is proved sound on `main` with rational slopes, two-slot `COMB_ADD`/`COMB_MAX`, periodic 21-frame `GridTrack` rounding, and freeze-aware `GF_FREEZE` rounding, alongside proved **book-of-contracts** and **`--joint`** multi-book rely-guarantee verification (`TypedJoint.antt`, `TypedPass.antt`, [semantics-lift.md](semantics-lift.md)), and proved **gates** between files of books (`TypedGate.antt`, `RingGate.antt`: by induction on the length of the run). In packed V1 form, CI proof-checked `liftcheck` (run `50776528171`) has accepted **`T = 168` frames on the `from-start` clock for any initial shift registers** (`R314`, `17,484.2 s`, `15,718,281` members; gap `17,658` frames to `17,826`; full milestone log in [optimality.md](optimality.md)); a [composed certificate](optimality.md#the-432-frame-check) has since given **`T = 432`**. Remaining work for play-phase certificates (`432 → T*`): encode routine contracts and gameplay invariants for the proved `--joint` / RLFT v3 checker, composed at proved checkpoints, alongside relational memory-safety / boundary-exit bounds.
 
 **Target 15 — Global Optimality of *Super Mario Bros.* (`Ultimate Goal`)**
 In AnTT-style notation over the completed console specification:
@@ -310,13 +316,13 @@ flowchart BT
         R["crates/exact Direct.Answer (NO CPU premise) ✓"]
     end
 
-    subgraph Game["Layer 3 · Discharged R1, Verified R3 (v1–v3 + --joint Books, T=372) & Potential"]
+    subgraph Game["Layer 3 · Discharged R1, Verified R3 (v1–v3 + --joint Books, T=432) & Potential"]
         G1["+1px W1-1 local bound (6f, CI binary, no CPU hyp) ✓"]
         G2["Theorem R1: R1Console & R1Boundary ✓\n(Discharged on main; all 65,536 shifts + checkpoints)"]
-        G4["Theorem R3: liftcheck RLFT v1–v3 + --joint Books ✓\n(CI liftcheck cc1cd4e9 ACCEPTED 372f any shifts;\nany finish [372, 3416], axe [372, 17826])"]
+        G4["Theorem R3: liftcheck RLFT v1–v3 + --joint Books ✓\n(liftcheck 5356febc accepted 432f for all shifts\nany finish [432, 3389], axe [432, 17826])"]
         G3["Play-Phase Potential & Attacks (Measured)\nold potential refuted, in repair · 3.99B attack steps"]
-        Certificate["Symbolic --joint / RLFT v3 play certificate\n(372 → T*)"]
-        U1["Upper Bound Witnesses\nany finish: runs/mario-3416.fm2, 3,416f ✓\naxe: TAS #1715, 17,826f / 17,809 L-steps ✓"]
+        Certificate["Symbolic --joint / RLFT v3 play certificate\n(432 → T*)"]
+        U1["Upper Bound Witnesses\nany finish · Elián, 3,389f ✓\naxe: TAS #1715, 17,826f / 17,809 L-steps ✓"]
     end
 
     Star["T* · Provably Optimal Super Mario Bros."]

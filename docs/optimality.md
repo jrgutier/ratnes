@@ -1093,6 +1093,41 @@ same, so the books need no edits. The tool expects RLTG v1 with in-range
 dictionary references. It does not check the proof. Use `small.rlg` in
 place of `chain.rlg` in the full `liftcheck` command and its controls.
 
+### Removing unreachable rows from a gate group
+
+After changing a route, some gates may still serve rows that no entrance
+can reach. [`sliceproof.py`](../tools/liftcheck/sliceproof.py) starts at
+**every** entrance and follows every outgoing transfer of each row it
+visits. It handles loops, repeated destinations and multiple entrances
+to the same row. A member ends a path. The tool only needs the topology
+for this decision.
+
+Use it on one RLTG v1 file with the complete set of its one-sided compact
+`--gate-joint` books. The group must have no outside references to its
+row or contract numbers. Build an [index](#finding-which-continuations-a-change-reaches)
+from those exact files with `impact.py`. Run from the same working
+directory if the index contains relative paths. Use distinct base names
+and a new output directory.
+
+```sh
+python3 tools/liftcheck/sliceproof.py gates.rlg reduced --expect "$GATES_SHA256" \
+  --index graph.json --index-sha256 "$INDEX_SHA256"
+```
+
+Keep the inputs unchanged during the run. The tool checks their digests
+and compares the index with the original bonds. It preserves gate numbers,
+keeps surviving rows in order and renumbers them within their gate.
+It combines RAM writes across deleted rows so that each remaining row
+decodes from its new predecessor. It updates the entrances, bond tags
+and destinations, then [prunes uncalled contracts](#removing-unused-contracts-from-a-gate-book)
+in books that lost bonds.
+
+Use the gate file in the output directory. The JSON report lists the
+books in index order. For `replace`, use the file in the output directory.
+For `reuse`, keep the original. For `omit`, leave out that book. Run the
+complete proof again with the new group. Only the checker establishes
+that the reduced candidate proves the requested bound.
+
 ### Checking a few gate books before replaying the whole proof
 
 Use `tools/liftcheck/screen.py` to isolate a failure or divide a first pass

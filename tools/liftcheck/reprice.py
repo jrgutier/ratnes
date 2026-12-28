@@ -22,6 +22,9 @@ else:
     import maskplan
 
 
+_BYTE_COUNT = not hasattr(int, "bit_count")
+
+
 def scenarios(data, offers, known=None):
     """Every variant starts from the original prices, never the previous row."""
     if known is None:
@@ -209,7 +212,10 @@ def rank_rows(rows, masks, original, cache):
                 distance, hits = search.find(eligible[i])
             winners[i] = hits
             first = (hits & -hits).bit_length() - 1
-            scores[i] = (distance, first, maskplan.count(hits), counts[i])
+            # The byte counter would scan all the zeros before the first hit.
+            # Keep the original positions in winners for later filter edits.
+            span = hits >> first if _BYTE_COUNT and first > 0 else hits
+            scores[i] = (distance, first, maskplan.count(span), counts[i])
         yield key, winners, scores
 
 

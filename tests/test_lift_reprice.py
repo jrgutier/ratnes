@@ -27,6 +27,24 @@ CHANGES = HEADER + b"boost\tB\t5\ncheap\tA\t0\nwithout\tA\t-\ncombo\tB\t6\ncombo
 
 
 class Repricing(unittest.TestCase):
+    def test_counting_a_high_tie_preserves_positions_for_edits(self):
+        tail = (1 << 60003) | (1 << 60008)
+        last = 1 << 60008
+        rows = [(19, tail | 1, [1])]
+        masks = [tail | 1, last, 1, 0]
+        expected = [(0, 60003, 2, 3), (0, 60008, 1, 1),
+                    (1, 0, 1, 1), (None, -1, 0, 0)]
+        for compact in (False, True):
+            with mock.patch.object(reprice, "_BYTE_COUNT", compact), \
+                    mock.patch.object(maskplan, "count", wraps=maskplan._count_bytes) as count:
+                ranked = list(reprice.rank_rows(rows, masks, masks[:1], None))
+                self.assertEqual(ranked, [(19, [tail, last, 1, 0], expected)])
+                calls = [c.args[0] for c in count.call_args_list[-4:]]
+                self.assertEqual(calls, [33, 1, 1, 0] if compact else [tail, last, 1, 0])
+                cache = reprice.base_cache(rows, 60009, masks[:1])
+                self.assertEqual(list(reprice.score(rows, masks, masks[:1], cache)),
+                                 [(19, expected)])
+
     def test_wide_cutoffs_keep_low_ties_and_fall_back_to_full_distance(self):
         # Seven planes put the split between 15 and 16. The low four bits
         # alone would incorrectly rank 16 and 64 ahead of 15.

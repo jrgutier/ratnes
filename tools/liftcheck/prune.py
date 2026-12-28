@@ -95,6 +95,67 @@ class Book:
                     todo.add(target)
         return sites
 
+    def interfaces(self, live):
+        """An entry is delta-coded from a different predecessor in each contract.
+
+        The writes and exits depend only on this entry and the shared
+        dictionaries. Require their entire serialized suffix to agree.
+        """
+        roots = {root for _, root, _, _ in self.bonds}
+        reader = fold.Reader(self.data)
+        reader.pos = self.count_at + 4
+        entry = fold.START
+        for k in range(self.count):
+            entry = fold.decode(reader, entry, self.summed)
+            start = reader.pos
+            reader.writes()
+            for _ in range(reader.number()):
+                reader.row(self.summed)
+            if k in live and k not in roots:
+                yield k, (entry._replace(ram=frozenset(entry.ram.items())),
+                          self.data[start:reader.pos])
+        if reader.pos != self.bonds_at:
+            raise ValueError("misaligned compact declarations")
+
+    def aliases(self, live):
+        # The first pass lets us skip storing most expanded RAM maps.
+        # A hash match only selects keys for a full equality comparison.
+        seen, repeated = set(), set()
+        for _, key in self.interfaces(live):
+            value = hash(key)
+            if value in seen:
+                repeated.add(value)
+            seen.add(value)
+        if not repeated:
+            return {}
+        best, group, owners = {}, {}, {}
+        for k, key in self.interfaces(live):
+            if hash(key) in repeated:
+                first = group.setdefault(key, k)
+                owners[k] = first
+                cost = (struct.unpack_from("<I", self.data, self.offset(k))[0],
+                        self.ends[k] - self.offset(k), k)
+                if first not in best or cost < best[first]:
+                    best[first] = cost
+        # Resolve all duplicates directly to the chosen representative.
+        return {k: best[first][2] for k, first in owners.items() if k != best[first][2]}
+
+    def shared_closure(self, sites, aliases):
+        """The first walk included the dependencies of now unused implementations."""
+        reader = fold.Reader(self.data)
+        todo = {root for _, root, _, _ in self.bonds}
+        keep = {}
+        while todo:
+            k = todo.pop()
+            keep[k] = sites[k]
+            for at in sites[k]:
+                reader.pos = at
+                old = reader.number() - 1
+                target = aliases.get(old, old)
+                if target not in keep:
+                    todo.add(target)
+        return keep
+
     def declarations(self, out, ids):
         reader = fold.Reader(self.data)
         copy_range(self.data, out, 0, self.count_at)
@@ -149,9 +210,12 @@ def copy_range(data, out, start, end):
         out.write(data[at:min(at + (1 << 20), end)])
 
 
-def rewrite(data, out):
+def rewrite(data, out, *, share=False):
     book = Book(data)
     sites = book.closure()
+    aliases = book.aliases(sites) if share else {}
+    if aliases:
+        sites = book.shared_closure(sites, aliases)
     ids = {k: i for i, k in enumerate(sorted(sites))}
     if len(ids) == book.count:
         copy_range(data, out, 0, len(data))
@@ -159,7 +223,11 @@ def rewrite(data, out):
     else:
         book.declarations(out, ids)
         reader = fold.Reader(data)
-        rows = sum(book.write_listing(reader, out, k, sites[k], ids) for k in ids)
+        calls = ids
+        if aliases:
+            calls = ids.copy()
+            calls.update((k, ids[v]) for k, v in aliases.items() if v in ids)
+        rows = sum(book.write_listing(reader, out, k, sites[k], calls) for k in ids)
     return dict(contracts=book.count, retained=len(ids), bonds=len(book.bonds),
                 rows=book.rows, retained_rows=rows, input_bytes=len(data), output_bytes=out.tell())
 
@@ -173,7 +241,7 @@ def run(args):
         if hashlib.sha256(data).hexdigest() != args.expect:
             raise ValueError("unexpected input digest")
         with tempfile.NamedTemporaryFile(dir=args.output.parent) as out:
-            report = rewrite(data, out)
+            report = rewrite(data, out, share=args.share)
             out.seek(0)
             digest = hashlib.sha256()
             for block in iter(lambda: out.read(1 << 20), b""):
@@ -188,6 +256,8 @@ def main():
     parser.add_argument("book", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--expect", required=True, help="SHA-256 of the input book")
+    parser.add_argument("--share", action="store_true",
+                        help="reuse a single implementation of matching internal contracts")
     try:
         run(parser.parse_args())
     except (OSError, ValueError) as err:

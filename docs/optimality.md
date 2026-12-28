@@ -1361,6 +1361,20 @@ order of instruction rows within each retained contract stay the same.
 The JSON report gives both digests and counts of contracts, rows and bytes
 before and after pruning.
 
+To share implementations within a book, add `--share`. The writer compares
+the entire decoded entry, including its price and RAM facts, then requires
+identical bytes for the writes, allowed stores and ordered exits. The exits
+use deltas from the same entry. A hash match only selects candidates for
+the equality check. The writer leaves bonded roots distinct.
+
+When internal contracts offer the same interface, calls go to the reachable
+implementation with the fewest instruction rows. Ties prefer the smaller
+listing, then the earlier contract. A second walk from the bonds removes
+any dependencies that the chosen implementations no longer need. This
+minimizes rows within each group and can miss a smaller combination across
+groups. Checking an input digest and matching interfaces do not establish
+the correctness of either implementation.
+
 Run the full checker again with the candidate in the original book's place.
 Only the checker verifies the rewritten contracts and their connections
 to the rest of the proof.

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tests import compact_book, test_lift_gate as gate
 from tools.liftcheck import prune
@@ -18,9 +19,9 @@ def compact(joint):
     return compact_book.compact(gate.pack_joint(joint))
 
 
-def rewrite(data):
+def rewrite(data, *, share=False):
     out = io.BytesIO()
-    info = prune.rewrite(data, out)
+    info = prune.rewrite(data, out, share=share)
     return out.getvalue(), info
 
 
@@ -66,6 +67,55 @@ class Prune(unittest.TestCase):
         result, info = rewrite(data)
         self.assertEqual(info["retained"], 4)
         self.assertEqual(result, compact(graph([0, 1, 194, 197], calls, [0])))
+
+    def test_share_shorter_interface_discards_old_dependencies(self):
+        for version in (5, 6, 7):
+            with self.subTest(version=version):
+                joint = graph(range(4), {0: [1, 3], 1: [2], 2: [1]}, [0], version)
+                items = joint.sides[0].contracts
+                items[3] = replace(items[1], rows=items[1].rows[-1:])
+                data = compact(joint)
+                self.assertEqual(rewrite(data)[0], data)
+                result, info = rewrite(data, share=True)
+                self.assertEqual(info["retained"], 2)
+                self.assertEqual(result, compact(graph([0, 1], {0: [1, 1]}, [0], version)))
+                self.assertEqual(rewrite(result, share=True)[0], result)
+
+    def test_equal_declarations_at_bonds_stay_distinct(self):
+        joint = graph(range(3), {0: [1, 2]}, [0, 1])
+        items = joint.sides[0].contracts
+        items[2] = items[1]
+        data = compact(joint)
+        self.assertEqual(rewrite(data, share=True)[0], data)
+
+    def test_share_compares_full_entries_writes_and_exits(self):
+        joint = graph(range(3), {0: [1, 2]}, [0])
+        items = joint.sides[0].contracts
+        one = items[1]
+        variants = [replace(one, entry=replace(one.entry, **change)) for change in (
+            dict(pc=0x8024), dict(g=1), dict(ram={}), dict(ones=[]),
+            dict(twos=[]), dict(caps=[]), dict(wait=1))]
+        variants.extend([replace(one, writes=[]), replace(one, puts=[]),
+                         replace(one, exits=[]), replace(one, exits=[replace(one.exits[0], g=3)])])
+        # Make the prefilter admit every pair and check each disagreement.
+        with patch.object(prune, "hash", lambda _: 0, create=True):
+            for n, other in enumerate(variants):
+                with self.subTest(n=n):
+                    items[2] = other
+                    data = compact(joint)
+                    self.assertEqual(rewrite(data, share=True)[0], data)
+
+    def test_share_can_grow_call_encoding_and_keep_a_cycle(self):
+        calls = {0: [1, 129, *range(2, 129)], 1: [1, 2]}
+        joint = graph(range(130), calls, [0])
+        items = joint.sides[0].contracts
+        items[129] = replace(items[1], rows=[replace(items[1].rows[-1], call=2)])
+        data, info = rewrite(compact(joint), share=True)
+        self.assertEqual(info["retained"], 129)
+        expected = graph([0, *range(2, 129), 1], {0: [1, 1, *range(2, 129)]}, [0])
+        leaf = expected.sides[0].contracts[-1]
+        leaf.rows = [replace(leaf.rows[-1], call=129)]
+        self.assertEqual(data, compact(expected))
 
     def test_multiple_bonds_to_one_root_and_no_change(self):
         data = compact(graph([0, 1], {1: [0]}, [1, 1]))
@@ -131,6 +181,24 @@ class Replay(gate.ThreeBooks):
         books = [compact(j) for j in self.books]
         self.accepts(self.run_gates(self.gates, books))
         books[2], info = rewrite(books[2])
+        self.assertEqual(info["retained"], 2)
+        self.accepts(self.run_gates(self.gates, books, extra=("--threads", "2")))
+        self.gates[2].claim += 1
+        self.rejects(self.run_gates(self.gates, books), f"gate=2 row=0 exit=0: {gate.PRICE} [b2]")
+
+    def test_two_calls_share_one_checked_implementation(self):
+        joint = self.books[2]
+        tag, _, dest = joint.bonds[0]
+        original, = joint.sides[0].contracts
+        first, second, third = original.rows[:3]
+        leaf = replace(original, entry=second, rows=[second], exits=[third])
+        caller = replace(original, rows=[first, replace(second, call=2), *original.rows[2:],
+                                         replace(second, call=3)])
+        joint.sides[0].contracts = [caller, leaf, leaf]
+        joint.bonds = [(tag, [0], dest)]
+        books = [compact(j) for j in self.books]
+        self.accepts(self.run_gates(self.gates, books))
+        books[2], info = rewrite(books[2], share=True)
         self.assertEqual(info["retained"], 2)
         self.accepts(self.run_gates(self.gates, books, extra=("--threads", "2")))
         self.gates[2].claim += 1

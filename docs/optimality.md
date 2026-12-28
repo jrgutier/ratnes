@@ -943,6 +943,25 @@ These calculations depend on the supplied graph and movement bounds.
 The certificate must still cover every machine transition, including
 the ones that establish those bounds.
 
+### Reducing the memory used by gates
+
+A gate can inherit a large dictionary from the book that produced it.
+A relation takes 8,192 bytes on disk and 65,536 bytes of flags when decoded.
+The checker holds the gates together while it reads one book at a time.
+Use a fresh output path to remove unused definitions before a replay.
+
+```sh
+python3 tools/liftcheck/gatepack.py chain.rlg small.rlg
+```
+
+For each gate, the tool keeps the sets and relations named by the table
+or any row. It follows each row limit to its sum and each surviving sum
+to its weight tables. It renumbers those definitions in their original
+order. Gate and row numbers, RAM changes, prices and entrances stay the
+same, so the books need no edits. The tool expects RLTG v1 with in-range
+dictionary references. It does not check the proof. Use `small.rlg` in
+place of `chain.rlg` in the full `liftcheck` command and its controls.
+
 ### Checking a few gate books before replaying the whole proof
 
 Use `tools/liftcheck/screen.py` to isolate a failure or divide a first pass

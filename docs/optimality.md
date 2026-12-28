@@ -10,10 +10,10 @@ table at the end says so. Tracked in issue #25.
 > Start is held to the first frame on which the game is in its victory mode in world 8 is at
 > least **T**; and a movie exists that takes exactly T.
 
-The current interval for any finish is **433 ≤ T ≤ 3,389 frames**.
-The [lower bound](#the-433-frame-check) covers every allowed input.
+The current interval for any finish is **434 ≤ T ≤ 3,389 frames**.
+The [lower bound](#the-434-frame-check) covers every allowed input.
 [Elián’s replay](#the-3389-frame-replay) supplies the upper bound.
-That leaves **2,956 frames** between them. Finding the minimum remains open.
+That leaves **2,955 frames** between them. Finding the minimum remains open.
 
 We also time finishes at the axe in 8-4 separately. The best such movie
 checked here takes 17,826 frames, counting the first Start press at frame 40
@@ -1517,9 +1517,43 @@ establish a bound.
 | Potential | **None at present.** The last one, worth 16,398 steps at the first Start press (16,167 without one optional assumption), fell by at most one per step on 1.008×10⁹ transitions of L, but inputs saved since then break it in real play by up to 1,496 in one step, mostly after a death ([lift-gap.md](lift-gap.md#what-has-broken-s5-since)). It is withdrawn, like the 16,945 before it, and is being rebuilt level by level |
 | Exact search on the console | From the state after the first 195 frames of the published run, with eight moves on controller 1 each held for one frame, controller 2 released, no Reset, and the avoid rule of [search.md](search.md) holding at the start and at every frame end including the goal, moving one pixel right needs **6 frames** (`15,902` states, `28,186` edges). With `crates/cpu/src/monitor.rt` and `nes::watch::frame`, `Direct.Answer` in `crates/exact` now drops the CPU premise completely ([semantics-search.md](semantics-search.md)); reproduced on CI proof-checked binaries (`run 50644058349`, `365 s`; earlier `3027b846` and `f5f946a`). A local result about one host-supplied root (#29) |
 | Attack on the lifted machine | `3.99 × 10⁹` steps (`3,993,115,992`) with both controllers free across R1–R3 (`3.48 × 10⁹` R1-safety checked): **0** faster runs, **0** R1 safety or control-flow violations, and **6** real console-confirmed SMB anomalies (springboard scroll leak, W4-4 loopback underflow & 5-slot object-scan overflow, display-buffer overflows up to 79 B, W4-2 vine L+R jump, W1-2 wrong warps). Observations, not proofs ([lift-attack.md](lift-attack.md)) |
-| Current proved bound | **[433 frames from Start](#the-433-frame-check)** for all 65,536 initial controller shift-register pairs. The gap to [Elián’s 3,389-frame replay](#the-3389-frame-replay) is **2,956 frames**. The gap to `17,826` at the axe is `17,393`. |
+| Current proved bound | **[434 frames from Start](#the-434-frame-check)** for all 65,536 initial controller shift-register pairs. The gap to [Elián’s 3,389-frame replay](#the-3389-frame-replay) is **2,955 frames**. The gap to `17,826` at the axe is `17,392`. |
 
 The [World 1-1 work in progress](../wip/smb-1-1/) describes the remaining level and its proposed bounds. The opening check below leaves the full level and the fastest possible finish open. See [issue #25](https://github.com/mikolalysenko/ratnes/issues/25).
+
+### The 434-frame check
+
+On 28 December 2026 the [proof-checked `liftcheck` binary](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736)
+accepted **152 + 282 = 434 frames from Start**. This covers arbitrary inputs
+on both controllers and all 65,536 initial shift-register pairs under the
+[same assumptions as the 433-frame check](#the-433-frame-check). The goal
+requires `$075F=07` and `$0770=02` at the same time.
+
+For the restart paths we reused a proof file whose instructions had
+passed an isolated check. Each of the two entry contracts at gates 12
+and 13 needed 790 transfers to later contracts.
+We compared all 1,580 destinations with the proposed links before the
+full replay. Only the complete check established the bound from Start.
+
+| Check on this certificate | Result | Elapsed |
+|---|---|---:|
+| `--via-delay 152 --segment … --remaining 282` | Accepted, four tables and five exits | 4,856.60 s |
+| Raise the claim to 435 with the same prices | Insufficient price at gate 0, row 0 | 1.83 s |
+| Alter the starting fact | Membership mismatch at gate 0, row 0 | 1.77 s |
+
+The price test leaves 435 open. Of the 197 inputs, 134 came unchanged
+from the 433-frame proof. They account for 8,860,877,470 of 11,831,640,687
+bytes. The checker read the entire certificate. The claim took about
+81 minutes of active time, up from 74 minutes for 433. The same process
+finished after the host resumed from sleep.
+
+The [public inventory](../wip/smb-1-1/checkpoints/434.json) records hashes,
+commands and results. Replay requires the private inputs and game image.
+
+| Item | SHA-256 |
+|---|---|
+| Input manifest | `cbd2bfa2069289c4a2c62b16ce3659bde507e496849863dc842c4ccea50f4d65` |
+| Run and control log manifest | `6738796b8fa3cd7e5ae782128e9ba98672e47541dc933335e1cfa5c45a2eba76` |
 
 ### The 433-frame check
 
@@ -1738,7 +1772,8 @@ The gap column measures the distance to the 17,826-frame axe run. Subtract 14,43
 
 | Bound | Shift registers | Gap to `17,826` | CI run / commit (`liftcheck` SHA-256) | Members / size | Time / peak RSS | Notes & cert hashes (meta / pages SHA-256) |
 | ---: | --- | ---: | --- | --- | --- | --- |
-| **433** | **any (all 65,536)** | **17,393** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 165 inputs, 11,063,769,932 B | 4,444.15 s / 9,506,212 KiB | [152 + 281 frames, controls and hashes](#the-433-frame-check). The full replay used three threads and one job. |
+| **434** | **any (all 65,536)** | **17,392** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 197 inputs, 11,831,640,687 B | 4,856.60 s / 9,555,232 KiB | [152 + 282 frames, controls and hashes](#the-434-frame-check). The full replay used three threads and one job. |
+| 433 | **any (all 65,536)** | **17,393** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 165 inputs, 11,063,769,932 B | 4,444.15 s / 9,506,212 KiB | [152 + 281 frames, controls and hashes](#the-433-frame-check). The full replay used three threads and one job. |
 | 432 | **any (all 65,536)** | **17,394** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 113 inputs, 6,582,102,902 B | 3,686.37 s / 8,789,292 KiB | [152 + 280 frames, controls and hashes](#the-432-frame-check). The full replay used two threads and one job. |
 | 431 | **any (all 65,536)** | **17,395** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 107 inputs, 6,885,494,802 B | 3,433.38 s / 13,748,488 KiB | [152 + 279 frames, controls and hashes](#the-431-frame-check). The full replay used two threads and one job. |
 | 430 | **any (all 65,536)** | **17,396** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 101 inputs, 6,613,729,259 B | 2,556.42 s / 13,435,392 KiB | [152 + 278 frames, controls and hashes](#the-430-frame-check). The full replay used three threads and one job. |

@@ -1262,6 +1262,31 @@ you how far the checker got. Another checker rejection gives `rejected`
 and exit 1 after the remaining groups. Input errors, interruptions and
 unexpected responses stop the screen with exit 2.
 
+### Removing unused contracts from a gate book
+
+When a search reuses part of an older proof, the checker still visits
+every contract written into the file. [`prune.py`](../tools/liftcheck/prune.py)
+keeps the contract named by each bond and follows every call transitively,
+including calls in cycles and forward references. It drops the other
+contracts. Use it on a one-sided compact RLTJ book (version 5, 6 or 7)
+passed as `--gate-joint` whose only public entry points are its bonds.
+Any separate reference to a contract number could go stale.
+
+```sh
+python3 tools/liftcheck/prune.py original.rltj smaller.rltj --expect "$BOOK_SHA256"
+```
+
+Give the original file's SHA-256 and an unused output path. The writer keeps
+the surviving contracts in order, renumbers their calls and bond roots and
+recomputes entry deltas across gaps. Bond tags, destination words and the
+order of instruction rows within each retained contract stay the same.
+The JSON report gives both digests and counts of contracts, rows and bytes
+before and after pruning.
+
+Run the full checker again with the candidate in the original book's place.
+Only the checker verifies the rewritten contracts and their connections
+to the rest of the proof.
+
 ### Specializing a relation after a call
 
 A row can know that a pair of bytes belongs to a relation even when the

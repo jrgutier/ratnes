@@ -284,6 +284,28 @@ def group_budget(count, groups, original):
     return len(set(original.values())) * (1024 + 4 * count + 512 * min(count, len(groups)))
 
 
+def _promote(delta, nearest, original):
+    # A cheaper match can change a bucket or reduce the cost in place.
+    # Newly eligible queries add the new cost and have no old cost to remove.
+    exact = one = admitted = cost = 0
+    for best, prior in zip(nearest, original):
+        if best >= prior:
+            continue
+        if best == 0:
+            exact += 1
+        elif best == 1:
+            one += 1
+        if prior == 1:
+            one -= 1
+        if prior == UNAVAILABLE:
+            admitted += 1
+        else:
+            cost -= prior
+        cost += best
+    # Each newly admitted query enters exactly one of the first three buckets.
+    delta[:] = exact, one, admitted - exact - one, -admitted, cost
+
+
 class GroupSummary:
     """How the nearest distances change when one receiver group leaves or joins."""
 
@@ -353,10 +375,7 @@ class GroupSummary:
             known = self.nearest.get(group)
             if known is not None:
                 for i, delta in targets.items():
-                    for best, prior in zip(known, self.distances[i]):
-                        if best < prior:
-                            adjust(delta, prior, -1)
-                            adjust(delta, best, 1)
+                    _promote(delta, known, self.distances[i])
                 continue
             n = len(self.distances[0])
             size = 512 + len(group) + n * self.distances[0].itemsize
@@ -369,8 +388,9 @@ class GroupSummary:
         if not searches:
             return
         for j, (_, pc, planes) in enumerate(rows):
+            search = _Minimum(planes, pc, len(searches))
             for mask, targets, column in searches.values():
-                best, _ = compatibility.minimum(planes, pc & mask)
+                best, _ = search.find(pc & mask)
                 if best is None:
                     continue
                 if column is not None:

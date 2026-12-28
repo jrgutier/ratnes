@@ -27,6 +27,43 @@ CHANGES = HEADER + b"boost\tB\t5\ncheap\tA\t0\nwithout\tA\t-\ncombo\tB\t6\ncombo
 
 
 class Repricing(unittest.TestCase):
+    def test_promotion_counts_across_all_distance_buckets(self):
+        values = [0, 1, 2, 3, 2048, 2051, reprice.UNAVAILABLE]
+        for old in values:
+            for new in values:
+                expected = [0] * 5
+                reprice.adjust(expected, old, -1)
+                reprice.adjust(expected, min(new, old), 1)
+                actual = [0] * 5
+                reprice._promote(actual, [new], [old])
+                self.assertEqual(actual, expected, (old, new))
+
+    def test_group_promotions_fall_back_when_only_distant_matches_exist(self):
+        labels = list(range(2051))
+        offers = {k: (0, "") for k in labels}
+        offers.update({0: (0, "A"), 1: (0, "B"), 2048: (0, "A"),
+                       2049: (0, "C"), 2050: (1, "")})
+        groups = reprice.group_masks(labels, offers)
+        # At seven bits the short search sees only distances below 16.
+        # Group A also has a 64, which looks like zero in the low bits.
+        near, far, last, base = 1, 2, (1 << 2048) | (1 << 2049), 1 << 2050
+        rows = [(7, near | far | last | base, [near] * 4 + [far, 0, last | base])]
+        original = {1: base, 2: 0}
+        summary = reprice.GroupSummary(rows, labels, offers, groups, original,
+                                       retain=True, gain_budget=4096)
+        changes = {name: {name: 1} for name in "ABC"}
+        minimum = reprice.compatibility.minimum
+        with mock.patch.object(reprice.compatibility, "minimum", wraps=minimum) as search:
+            result = list(summary.evaluate(rows, original, changes))
+        self.assertEqual([len(call.args[0]) for call in search.call_args_list], [4, 7, 7])
+        self.assertIn(("A", 1, 0, 0, 1, 0, 15), result)
+        self.assertIn(("B", 1, 0, 0, 1, 0, 16), result)
+        self.assertIn(("C", 1, 0, 0, 1, 0, 64), result)
+        later = {name: {name: 2} for name in "ABC"}
+        result = list(summary.evaluate(rows, original, later))
+        for name, distance in zip("ABC", [15, 16, 64]):
+            self.assertIn((name, 2, 0, 0, 1, 0, distance), result)
+
     def test_rising_fee_reuses_group_distances_at_new_cutoffs(self):
         plan = maskplan.Plan(tiny())
         cuts = [0, 4, 5, 9]

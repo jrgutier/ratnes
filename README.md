@@ -13,7 +13,7 @@ Proving a **lower bound** — that no sequence of button presses, no undiscovere
 At this point, **`ratnes` is effectively a complete, working formal model of the NES**. Every part of the machine — CPU, PPU, APU, DMA, bus, controller ports, cartridge boards, Famicom Disk System, and Vs. System — is written as one pure transition function (`Nes::cycle`), stepped one CPU cycle and one PPU dot at a time, formally specified and machine-checked in CI, and pinned to real silicon by hardware test suites and commercial games:
 
 - **One pure transition function.** `Nes::cycle` operates over plain data with no IO and no hidden randomness. Anything real consoles leave to chance (power-on RAM, clock alignment, GET/PUT phase, chip revisions) is an explicit parameter.
-- **Checked and working on real software.** Every function across the machine is formally verified, and the compiled emulator passes AccuracyCoin (`147/147`), 2.56 million per-cycle 6502 traces, all `156/156` TASVideos NESAccuracyTests, every judged hardware test ROM, and boots 1,697 of 1,702 commercial games with zero crashes across `607` mapper numbers (including MMC5, FDS, Vs. System, and five expansion sound chips).
+- **Checked and working on real software.** Every function across the machine is formally verified, and the compiled emulator passes Chris Siebert’s [AccuracyCoin](https://github.com/100thCoin/AccuracyCoin) (`147/147` at [`df7b38b3`](https://github.com/100thCoin/AccuracyCoin/tree/df7b38b3cdd68c6af34c898960e18c58094d6a39)), 2.56 million per-cycle 6502 traces, all `156/156` TASVideos NESAccuracyTests, every judged hardware test ROM, and boots 1,697 of 1,702 commercial games with zero crashes across `607` mapper numbers (including MMC5, FDS, Vs. System, and five expansion sound chips).
 - **Untrusted search, proved verification.** Searching for routes, glitches, or lower-bound proofs can be done by any untrusted tool in any language. Accepting a lower bound is done by small, formally verified checkers proved sound against the console itself.
 
 The console stays strictly game-independent so the same replay, timing, search, and verification tools work on any NES game ([docs/design.md](docs/design.md), [docs/game-analysis.md](docs/game-analysis.md)).
@@ -74,7 +74,7 @@ See **[runs/README.md](runs/README.md)** for full keyframe contact sheets, ROM h
 
 A lower-bound proof is only as trustworthy as the console underneath it, so `ratnes` pins its behaviour directly to real silicon — **never** treating agreement with another emulator as ground truth. Other emulators (Mesen, Nestopia, FCEUmm, QuickNES) are used strictly as differential fuzzers to surface leads; hardware test ROMs, pin/audio recordings, and switch-level transistor netlists settle who is right.
 
-For cycle-level NTSC emulation, **`ratnes` now sits in the top tier of NES emulators**: it passes **100% of every judged hardware test suite** (zero failures across AccuracyCoin, TASVideos NESAccuracyTests, `nes-test-roms`, `holy-mapperel`, SingleStepTests, and 95 additional community hardware suites), models **all four NTSC CPU–PPU power-on clock alignments** against the Visual 2A03 and Visual 2C02 transistor netlists, and matches real silicon on several edge cases where mainstream reference emulators such as Mesen diverge.
+For cycle-level NTSC emulation, **`ratnes` now sits in the top tier of NES emulators**: it passes **100% of every judged hardware test suite** (zero failures across AccuracyCoin, TASVideos NESAccuracyTests, `nes-test-roms`, `holy-mapperel`, SingleStepTests, and the [community tests](docs/test-roms.md#benchmark-credits)), models **all four NTSC CPU–PPU power-on clock alignments** against the Visual 2A03 and Visual 2C02 transistor netlists, and matches real silicon on several edge cases where mainstream reference emulators such as Mesen diverge.
 
 ### Verified against silicon netlists & all four clock alignments
 
@@ -90,18 +90,19 @@ Across 22 random register-stress suites run in all four clock positions against 
 
 ### Test-ROM matrix & hardware coverage
 
-Every test-ROM verdict is recorded under [`tests/expected/`](tests/expected) and ratcheted in CI so accuracy can only improve:
+Thank you to the [test authors and hardware testers](docs/test-roms.md#benchmark-credits)
+who made these measurements possible. CI checks the recorded [test-ROM verdicts](tests/expected).
 
 | Benchmark | Result | Notes |
 | --- | --- | --- |
-| **AccuracyCoin** | **147 / 147** | All CPU, PPU, APU, DMA, and controller sub-tests ([accuracycoin.txt](tests/expected/accuracycoin.txt)) |
-| **SingleStepTests (`nes6502`)** | **2,560,000 / 2,560,000** | Every bus cycle of all 256 opcodes ([test_cpu.py](tests/test_cpu.py)) |
-| **`nestest`** | **8,991 / 8,991** | Official and unofficial opcodes, flags, and exact cycle counts |
-| **TASVideos NESAccuracyTests** | **156 / 156** (`100.0%` of 156 judged) | `0` failures, `0` unsupported mappers, `0` unjudged ([docs/comparison.md](docs/comparison.md)) |
-| **`nes-test-roms`** | **201 / 201** judged + **5 / 5** audio | `114` blargg · `72` onscreen · `15` picture · `5` audio (`0` failures, `0` unsupported; [docs/test-roms.md](docs/test-roms.md)) |
-| **External hardware suites** | **100 / 100** judged | Expansion audio, submappers, VRC2/4/6/7, MMC1A, MMC3B reload, MMC5, N163, `INC $2007` across all 4 clock phases ([suites.txt](tests/expected/suites.txt), [suites_audio.txt](tests/expected/suites_audio.txt)) |
+| **[AccuracyCoin](https://github.com/100thCoin/AccuracyCoin)** by [100thCoin](https://github.com/100thCoin) | **147 / 147** | CPU, PPU, APU, DMA and controller tests at [`df7b38b3`](https://github.com/100thCoin/AccuracyCoin/tree/df7b38b3cdd68c6af34c898960e18c58094d6a39) ([accuracycoin.txt](tests/expected/accuracycoin.txt)) |
+| **[SingleStepTests (`nes6502`)](https://github.com/SingleStepTests/65x02)** | **2,560,000 / 2,560,000** | Every bus cycle of all 256 opcodes ([test_cpu.py](tests/test_cpu.py)) |
+| **[`nestest`](https://github.com/christopherpow/nes-test-roms/blob/95d8f621ae55cee0d09b91519a8989ae0e64753b/other/nestest.txt)** by Kevin Horton | **8,991 / 8,991** | Official and unofficial opcodes, flags, and exact cycle counts |
+| **[TASVideos NESAccuracyTests](https://tasvideos.org/EmulatorResources/NESAccuracyTests)** | **156 / 156** (`100.0%` of 156 judged) | `0` failures, `0` unsupported mappers, `0` unjudged ([docs/comparison.md](docs/comparison.md)) |
+| **[`nes-test-roms`](https://github.com/christopherpow/nes-test-roms)** | **201 / 201** judged + **5 / 5** audio | `114` using blargg’s protocol · `72` onscreen · `15` picture · `5` audio ([one unreadable, 83 unjudged](docs/test-roms.md#overall-summary)) |
+| **[External hardware suites](docs/test-roms.md#test-programs-of-many-authors)** | **111 / 111** judged | Expansion audio, submappers, VRC2/4/6/7, MMC1A, MMC3B reload, MMC5, N163, `INC $2007` across all 4 clock phases ([suites.txt](tests/expected/suites.txt), [suites_audio.txt](tests/expected/suites_audio.txt), [suites_dma.txt](tests/expected/suites_dma.txt)) |
 | **Netlist clock-edge suite** | **201 / 201** × 4 phases | 2A03/2C02 switch-level register & OAM timing programs ([test_clock_edges.py](tests/test_clock_edges.py), [test_ppu_eval_stop.py](tests/test_ppu_eval_stop.py)) |
-| **`holy-mapperel` + `saxtest` + `full_nes_palette`** | **40 / 40** + **1 / 1** + **1 / 1** | Plus `6` Tengen RAMBO-1 ROMs; `49` board modules cover `607` mapper numbers (`472` documented, `135` experimental; [docs/boards.md](docs/boards.md)) |
+| **[`holy-mapperel`](https://github.com/pinobatch/holy-mapperel) + [`saxtest`](https://github.com/HeeminTV/Famicom-Tests) + [`full_nes_palette`](https://forums.nesdev.org/viewtopic.php?t=1209)** | **40 / 40** + **1 / 1** + **1 / 1** | Plus `6` [Tengen RAMBO-1 ROMs](https://github.com/teaguecl/nes_tengen_rambo1_research). `49` board modules cover `607` mapper numbers (`472` documented, `135` experimental; [docs/boards.md](docs/boards.md)) |
 
 Cartridge and system support includes MMC5 (with PPU reads and vertical split), the [Famicom Disk System](docs/disk-system.md) (`.fds`), the [Vs. System](docs/vs-system.md), selectable PPU revisions (`--ppu 2C02G|2C02E|2C03`), selectable MMC3 revisions (`sharp-b`, `alt`, `mmc6`, `nec-a`, `nec-b`), and five expansion sound chips (Namco 163, VRC6, VRC7, Sunsoft 5B, and MMC5). In a 600-frame boot sweep across 16 mappers, **1,697 of 1,702** commercial ROMs booted cleanly with zero crashes ([docs/compare-sweep.md](docs/compare-sweep.md)).
 

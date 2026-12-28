@@ -9,8 +9,9 @@ This page places `ratnes`'s recorded test results (`tests/expected/*.txt` and
 
 1. **TASVideos NESAccuracyTests** — <https://tasvideos.org/EmulatorResources/NESAccuracyTests>
    (page last edited **2026-09-15** 16:13:49 UTC by `carmiker`; fetched **2026-12-20**).
-2. **AccuracyCoin** — <https://github.com/100thCoin/AccuracyCoin> at pinned commit
-   `df7b38b3cdd68c6af34c898960e18c58094d6a39` (2026-12-17, MIT).
+2. **[AccuracyCoin](https://github.com/100thCoin/AccuracyCoin)** by Chris Siebert (100thCoin).
+   The results below use [`df7b38b3`](https://github.com/100thCoin/AccuracyCoin/tree/df7b38b3cdd68c6af34c898960e18c58094d6a39)
+   from 2026-12-17. See the [benchmark credits](test-roms.md#benchmark-credits) for the other test authors.
 
 ## 1. TASVideos NESAccuracyTests (156 ROMs)
 
@@ -301,8 +302,12 @@ Where to look in reference emulator source (leads only; hardware tests settle wh
 
 ## 2. AccuracyCoin (147 sub-tests)
 
-- **Repository / commit:** <https://github.com/100thCoin/AccuracyCoin> at
-  `df7b38b3cdd68c6af34c898960e18c58094d6a39` (2026-12-17, MIT).
+[This revision](https://github.com/100thCoin/AccuracyCoin/tree/df7b38b3cdd68c6af34c898960e18c58094d6a39) carries the
+[MIT license](https://github.com/100thCoin/AccuracyCoin/blob/df7b38b3cdd68c6af34c898960e18c58094d6a39/LICENSE).
+Upstream has since [changed the license](https://github.com/100thCoin/AccuracyCoin/blob/8fcf360a9fd33a61e5099fd5cfc83e980ec5c646/LICENSE).
+The [author’s note on #43](https://github.com/mikolalysenko/ratnes/issues/43#issuecomment-8080870497)
+explains why we omit the April 2025 TriCNES build. It predates AccuracyCoin.
+
 - **Published emulator score table:** `README.md` at this commit contains **no emulator score
   table** (it documents menu navigation, error codes, success codes, and removed tests only).
   Other third-party posts cite varying test counts (125–147) across older AccuracyCoin revisions,

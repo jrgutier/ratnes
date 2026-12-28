@@ -11,6 +11,10 @@ The 1-1 work in the parent directory is a separate effort.
 | [430](430.json) | 152 + 278 | 101 | 6,613,729,259 | 2,556.42 s |
 | [429](429.json) | 152 + 277 | 95 | 6,372,737,715 | 2,406.82 s |
 | [428](428.json) | 152 + 276 | 89 | 6,138,093,851 | 2,330.04 s |
+| [427](427.json) | 152 + 275 | 77 | 5,557,484,143 | 2,069.85 s |
+| [426](426.json) | 152 + 274 | 71 | 5,673,327,397 | 2,199.01 s |
+| [425](425.json) | 152 + 273 | 67 | 5,307,945,465 | 2,078.54 s |
+| [424](424.json) | 152 + 272 | 65 | 5,184,871,380 | 2,022.58 s |
 
 The certificate inputs and original logs are archived privately. These
 checkpoints contain the file names, sizes, SHA-256 digests, joint book order,

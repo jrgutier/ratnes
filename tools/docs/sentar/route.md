@@ -49,8 +49,13 @@ For a long stream, a failed attempt before the relevant run, a cropped
 view or a clip that stops at the axe, select the interval explicitly
 with `--skip` and `--frames` and omit `--find-attempt`.
 
-The command locates a fixed TV in the opening picture. An explicit crop,
-corners or raw RGB input bypasses that fit. Inspect the fit and the room
+The command locates a fixed TV in the opening picture. If a clip starts
+on a fade and the first camera fit fails, `--auto` can try up to seven
+more pictures inside the clip. A later fit needs repeated 1-1 readings
+with 400. See `calibration` in `camera.json` for the picture used.
+The full selected clip, including the fade, still enters the search.
+An explicit crop, corners or raw RGB input bypasses the fit.
+Inspect the fit and the room
 sequence quickly with `--measure-only` in place of the replay options.
 For a full attempt, the expected sequence in `scenes.json` is
 
@@ -118,7 +123,10 @@ cartridge and route. Irregular handheld footage, warpless runs and
 other releases may need a different model.
 
 1. Two horizontal image strips and the motion on either side can resolve
-   an apparent stop. Repeated long strides can establish a common
+   an apparent stop. If the eight-pixel floor repeats just before a
+   slowdown, the playfield must clearly favor eight pixels of movement
+   over zero and the following picture must still show motion.
+   Repeated long strides can establish a common
    sampling period through fades. The search estimates the first phase
    by simulating the opening acceleration. It assumes one lag row per
    scene change initially. The replay measures actual completed updates.
@@ -232,10 +240,13 @@ the game simulation.
 
 The recovery search keeps the original room entry, soundtrack, counters
 and scrolling. Only the pose terms outside the best chain are temporarily
-ignored. A candidate must reach the same room goal. The solver adds back
-the cost of every ignored pose it passed before comparing candidates.
-Look for strategy `occlusion` and the source indices in
-`masked_pictures`. The final audit always uses the original recording.
+ignored. If the first pass fails, a wider beam can also search the new
+track. This covers a second mistake, such as a pickup between pictures,
+after an early false detection. A candidate must reach the same room
+goal. The solver adds back the cost of every ignored pose it passed
+before comparing candidates. Look for `occlusion` in `trials` and the
+source indices in `masked_pictures`. The final audit always uses the
+original recording.
 
 ### Swim timing
 

@@ -67,6 +67,27 @@ class TestSparseClock(unittest.TestCase):
         self.assertEqual(smb_audit.registration(dict(rows=choices), times, scenes, 0), -2)
         self.assertEqual(smb_audit.registration(dict(rows=choices), times, [dict(points=points[:15])], 0), 0)
 
+    def test_alias_before_braking_needs_independent_playfield_evidence(self):
+        rows = [dict(bottom=[80]*19, main=[100]*19) for _ in range(4)]
+        times = [0, 3, 6, 9]
+
+        def scroll(next_step=4):
+            return smb_ground.sparse(rows, times, [0, 7, 7, 7+next_step])
+
+        self.assertEqual(scroll(), [0, 7, 7, 11])
+        mid = rows[2]["main"]
+        mid[10] = 74
+        self.assertEqual(scroll(), [0, 7, 15, 19])
+        self.assertEqual(scroll(0), [0, 7, 7, 7])
+        mid[5] = 55
+        self.assertEqual(scroll(), [0, 7, 7, 11])
+        mid[5] = 100
+        rows[2]["repeat"] = True
+        self.assertEqual(scroll(), [0, 7, 7, 11])
+        rows[2]["repeat"] = False
+        rows[2]["bottom"][10] = 500
+        self.assertEqual(scroll(), [0, 7, 7, 11])
+
 
 class TestWeakSignals(unittest.TestCase):
     def test_reject_static_background_and_accumulate_moving_hits(self):
@@ -482,6 +503,8 @@ class TestAttemptSelection(unittest.TestCase):
         areas = [0]*32+[3020]+[1700]*38+[0]*35+[3020]+[2510]*47
         self.assertEqual(list(rises(areas)), [33, 107])
         self.assertEqual(list(rises([2500]*20)), [0])
+        self.assertEqual(list(rises([0]+[2500]*20)), [1])
+        self.assertEqual(list(rises([0, 0]+[2500]*20)), [2])
         self.assertEqual(list(rises([0, 0, 0, 1950]*30)), [])
         self.assertEqual(list(rises([10]*42)), [])
 
@@ -501,6 +524,39 @@ class TestAttemptSelection(unittest.TestCase):
             i, _, result = smb_attempt.opening(opts, {})
         self.assertEqual((i, opts.skip, result["opening_hits"]), (40, 0, 8))
         self.assertEqual(result["tried"], [2, 40])
+
+    def test_calibrating_after_a_fade_keeps_the_clip_including_the_fade(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from tools.sentar import smb_attempt, smb_screen
+
+        def digit(k):
+            return [930 if j == k else 20 for j in range(10)]
+
+        screen = dict(hud=dict(w=[digit(1), digit(1)], t=[digit(i) for i in (4, 0, 0)]))
+        options = SimpleNamespace(skip=40, frames=4)
+        bank = dict(opening="intact")
+        bad = subprocess.CalledProcessError(1, "camera")
+        with (patch.object(smb_screen, "first_frame", return_value=()) as frame,
+              patch.object(smb_screen, "locate", side_effect=[bad, bad, dict(crt={})]),
+              patch.object(smb_attempt, "probe", return_value=[screen, screen]) as check):
+            fit = smb_attempt.clip_camera(options, bank)
+        self.assertEqual([c.args[0].skip for c in frame.call_args_list], [40, 41, 42])
+        self.assertEqual(check.call_args.args[-1], 2)
+        self.assertEqual(fit["calibration"], dict(first=42, tried=[41, 42], opening_hits=2))
+        self.assertEqual((options.skip, options.frames, bank["opening"]), (40, 4, "intact"))
+
+    def test_calibration_retries_stop_at_eight_and_respect_clip_end(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from tools.sentar import smb_attempt, smb_screen
+        bad = subprocess.CalledProcessError(1, "camera")
+        for frames, attempts in [(None, 8), (20, 8), (4, 3), (1, 1)]:
+            with (patch.object(smb_screen, "first_frame", return_value=()),
+                  patch.object(smb_screen, "locate", side_effect=bad) as locate):
+                with self.assertRaisesRegex(ValueError, "1-1 opening"):
+                    smb_attempt.clip_camera(SimpleNamespace(skip=80, frames=frames), {})
+            self.assertEqual(locate.call_count, attempts)
 
     def test_end_requires_final_timer_hold_and_subsequent_camera_movement(self):
         from tools.sentar.smb_attempt import ending
@@ -848,6 +904,40 @@ class TestTiedPhases(unittest.TestCase):
 
 
 class TestOcclusionRecovery(unittest.TestCase):
+    def test_a_late_pickup_needs_both_occlusion_and_diversity(self):
+        class Pickup(TwoExits):
+            def step(self, state, pad):
+                if not state[0x770]:
+                    return super().step(state, pad)
+                c = bytearray(state)
+                c[9] += 1
+                t = c[9]
+                if t == 10:
+                    c[12] = pad & 1
+                if not c[12] and t == 18 and pad & 1:
+                    c[0x7ee] = 1
+                c[14], c[0x217] = 8, 60
+                c[0x214] = 168 if c[12] and t <= 12 else 64
+                c[0x71c] = 5*t//2
+                c[0x6d], c[0x86] = divmod(60+c[0x71c], 256)
+                if t == 30 and c[0x7ee]:
+                    c[14], c[0x7e2] = 5, 1
+                return bytes(c)
+
+        lift = Pickup()
+        seed, _ = start_game(lift, 0)
+        job = dict(mode="score", level=11, width=1, goal="flag", end=35, score=10,
+                   coins=1, timer=300, signals=[])
+        rows = [[i, i, 60, 169 if 10 <= i <= 12 else 65, 5*i//2, int(i > 18),
+                 0, 300, 920, 0] for i in range(1, 31)]
+        (keys, info), = smb_track.track(lift, seed, 1, job, rows)
+        self.assertEqual(info["trials"][-2:], [[1, "occlusion"], [1, "diverse"]])
+        self.assertEqual(info["masked_pictures"], [10, 11, 12])
+        self.assertFalse(keys[9] & 1)
+        self.assertTrue(keys[17] & 1)
+        self.assertTrue(smb_track.valid(advance(lift, seed, keys), job))
+        self.assertGreaterEqual(info["loss"], 3*23*1.42)
+
     def test_weight_and_link_pruning_match_exhaustive_subsequences(self):
         import random
         randomizer = random.Random(392)

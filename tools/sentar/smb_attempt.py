@@ -26,7 +26,7 @@ def rises(areas):
             continue
         if min(sample) < .91*middle or max(sample) > 1.09*middle:
             continue
-        if i and sum(v < .66*middle for v in areas[max(0, i-10):i]) < 3:
+        if i and sum(v < .66*middle for v in areas[max(0, i-10):i]) < min(i, 3):
             continue
         previous = i
         yield i
@@ -66,9 +66,18 @@ def probe(options, bank, camera, count):
 
 
 def opening(options, bank):
+    return check_openings(options, bank, propose(options.video))
+
+
+def check_openings(options, bank, indices):
     from .smb_screen import first_frame, locate
     tried = []
-    for i in propose(options.video):
+    for i in indices:
+        count = 8
+        if getattr(options, "frames", None) is not None:
+            count = min(count, options.skip+options.frames-i)
+            if count < 2:
+                break
         tried.append(i)
         opts = copy(options)
         opts.skip = i
@@ -77,11 +86,28 @@ def opening(options, bank):
             camera = locate(probe_bank, *first_frame(opts), quiet=True)
         except subprocess.CalledProcessError:
             continue
-        rows = probe(opts, probe_bank, camera, 8)
+        rows = probe(opts, probe_bank, camera, count)
         hits = sum(number(r["hud"]["w"]) == 11 and number(r["hud"]["t"]) == 400 for r in rows)
         if hits >= 2:
             return i, camera, dict(first=i, tried=tried, opening_hits=hits)
     raise ValueError("could not find a 1-1 opening with 400. Use --skip and --frames")
+
+
+def clip_camera(options, bank):
+    """A clipped upload can start on the last black picture of a fade.
+
+    Keep the entire requested interval, including the fade. Only the
+    calibration picture can change. Require repeated 1-1 timer readings
+    before accepting a later camera fit.
+    """
+    from .smb_screen import first_frame, locate
+    initial = first_frame(options)
+    try:
+        return locate(dict(bank), *initial, quiet=True)
+    except subprocess.CalledProcessError:
+        indices = range(options.skip+1, options.skip+8)
+        _, camera, evidence = check_openings(options, bank, indices)
+        return dict(camera, calibration=evidence)
 
 
 def ending(scene):

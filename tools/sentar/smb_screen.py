@@ -196,6 +196,10 @@ def measure(opts, folder, ratnes):
             opts.skip = selection["first"]
             opts.frames = selection["last"]-opts.skip+1
             guide.update(origin=opts.skip, frames=opts.frames)
+        elif automatic:
+            from .smb_attempt import clip_camera
+            estimate = clip_camera(opts, bank)
+            bank.pop("opening")
         else:
             estimate = locate(bank, *first_frame(opts))
         guide["crt"] = estimate["crt"]

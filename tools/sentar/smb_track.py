@@ -563,6 +563,11 @@ class Beam:
             return []
         other = Beam(self.lift, self.first[1][0][1], self.start, self.job, rows)
         result = other.run(other.first, "occlusion")
+        if not result:
+            # After a false track near the entrance, even the oldest
+            # saved alternatives can share a later error. Explore a
+            # wider set of subpixel states along the cleaned track.
+            result = other.run(other.first, "diverse")
         self.work += other.work
         self.trials.extend(other.trials)
         for path, stats in result:

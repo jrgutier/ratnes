@@ -97,12 +97,24 @@ def sparse(rows, times, positions):
         if (0 < i < len(rows)-1 and abs(times[i]-times[i-1]-3) < .18
                 and not row.get("repeat") and delta[i-1] == 7):
             low, mid = row["bottom"], row["main"]
-            if delta[i] == 0 and delta[i+1] == 7 and low[10]-low[2] < 400:
+            if (delta[i] == 0 and low[10]-low[2] < 400
+                    and (delta[i+1] == 7 or braking_alias(mid, delta[i+1]))):
                 extra += 8
             elif delta[i] == 5 and best_shift(row) == 13 and mid.index(min(mid)) == 15:
                 extra += 8
         out.append(x+extra)
     return out
+
+
+def braking_alias(costs, following):
+    """A sprint can end at a wall before the next full stride.
+
+    If the floor alone cannot separate zero from eight, require motion
+    on the far side and a clear preference for eight in the playfield.
+    A tie or a flat playfield carries no additional information.
+    """
+    return (0 < following < 7 and costs[10] == min(costs)
+            and 4*costs[10] < 3*costs[2])
 
 
 def scroll(rows):

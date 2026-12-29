@@ -83,27 +83,41 @@ def phase_probe(lift, state, history, room, rows, marks):
         raise Miss("launcher track outside the room")
     portion = track(lift, state, len(history)+1, room, rows, until=stop)
     try:
-        delay, trial = phase(lift, history+portion, dict(marks=prefix, delays=DELAYS))
+        _, trial = phase(lift, history+portion, dict(marks=prefix, delays=DELAYS))
     except ValueError as exc:
         raise Miss(str(exc)) from exc
-    best = min(trial["trials"], key=lambda r: r["loss"])
-    if sum(d is not None and abs(d) <= 4 for d in best["residuals"]) < 3:
+    delays = contenders(trial)
+    if not delays:
         raise Miss("insufficient projectile agreement for title phase")
-    return delay, dict(through=stop, **trial)
+    return delays, dict(through=stop, **trial)
+
+
+def matches(trial):
+    return sum(d is not None and abs(d) <= 4 for d in trial["residuals"])
+
+
+def contenders(trial):
+    """A short projectile track need not identify a unique title phase.
+
+    Preserve up to four plausible delays within one pixel per sighting
+    of the leading cost. All must still win on the full set of marks.
+    """
+    ranked = sorted(trial["trials"], key=lambda q: q["loss"])
+    limit = ranked[0]["loss"] + len(ranked[0]["residuals"])
+    return [q["boot"] for q in ranked if q["loss"] <= limit and matches(q) >= 3][:4]
 
 
 def confirm(lift, delay, path, marks):
     """Rank with the entire generated path, including late launcher tracks."""
     from .smb_route import phase
     try:
-        winner, trial = phase(lift, path, dict(marks=marks, delays=DELAYS))
+        _, trial = phase(lift, path, dict(marks=marks, delays=DELAYS))
     except ValueError as exc:
         raise Miss(str(exc)) from exc
-    best = min(trial["trials"], key=lambda r: r["loss"])
-    matches = sum(d is not None and abs(d) <= 4 for d in best["residuals"])
-    if winner != delay or matches < max(3, len(marks)//2):
+    chosen = next((q for q in trial["trials"] if q["boot"] == delay), None)
+    if chosen is None or chosen["loss"] != trial["best_loss"] or matches(chosen) < max(3, len(marks)//2):
         raise Miss("later projectile sightings do not corroborate the start phase")
-    return dict(matched=matches, total=len(marks), **trial)
+    return dict(matched=matches(chosen), total=len(marks), **trial)
 
 
 def recheck(lift, initial, delay, path, track, report):
@@ -185,16 +199,10 @@ class Search:
             if room["level"] == 82 and self.marks:
                 trial = phase_probe(self.lift, state, path, room, rows, self.marks)
                 if trial:
-                    delay, early = trial
-                    seed, _ = start_game(self.lift, delay)
-                    state = replay(self.lift, seed, path, self.parts, reports)
-                    rows, base = register(self.lift, state, start, room, targets)
-                    phase = dict(early=early)
+                    return self.launchers(path, reports, *trial)
             exits = track(self.lift, state, start, room, rows)
             if room["goal"] == "flag":
                 exits = exits[:1]
-            if room["level"] == 82 and phase:
-                phase["full"] = confirm(self.lift, delay, path+exits[0][0], self.marks)
         except Miss as exc:
             self.rejected.append(dict(room=depth, level=room["level"], after=len(path),
                                       pictures=[targets[0][0], targets[-1][0]], reason=str(exc)))
@@ -206,6 +214,30 @@ class Search:
                           exits=len(exits))
             children.append(Branch(current, delay, path+keys, reports+[report], phase))
         return children
+
+    def launchers(self, path, reports, delays, early):
+        """Recreate each hidden state from power-on and test the entire room."""
+        depth, start = len(reports), len(path)+1
+        room, targets = self.parts[depth]
+        children = []
+        for delay in delays:
+            seed, _ = start_game(self.lift, delay)
+            try:
+                state = replay(self.lift, seed, path, self.parts, reports)
+                rows, base = register(self.lift, state, start, room, targets)
+                keys, stats = track(self.lift, state, start, room, rows)[0]
+                full = confirm(self.lift, delay, path+keys, self.marks)
+            except Miss as exc:
+                self.rejected.append(dict(room=depth, level=room["level"], after=len(path), delay=delay,
+                                          pictures=[targets[0][0], targets[-1][0]], reason=str(exc)))
+                continue
+            phase = dict(early=early, full=full)
+            if len(delays) > 1:
+                phase.update(contenders=delays, selected=delay)
+            after = advance(self.lift, state, keys)
+            report = dict(stats, base=base, goal=room["goal"], level=room["level"], exits=1)
+            children.append(Branch(after, delay, path+keys, reports+[report], phase))
+        return sorted(children, key=lambda child: child.reports[-1]["loss"])
 
     def rank(self, children, depth):
         """A narrow search can identify a promising exit far down the list."""

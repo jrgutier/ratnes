@@ -790,6 +790,63 @@ class TestLandingAndSwimming(unittest.TestCase):
                 self.assertEqual(records[0]["after"]["motion"], 0.)
 
 
+class TestTiedPhases(unittest.TestCase):
+    def test_candidates_are_bounded_and_require_agreement(self):
+        trials = [dict(boot=i, loss=i, residuals=[0, 0, 0, i]) for i in range(7)]
+        self.assertEqual(smb_follow.contenders(dict(trials=trials[::-1])), [0, 1, 2, 3])
+        self.assertEqual(smb_follow.contenders(dict(trials=[trials[0], trials[4], trials[5]])), [0, 4])
+        weak = dict(boot=5, loss=3, residuals=[0, None, None, 3])
+        self.assertEqual(smb_follow.contenders(dict(trials=[weak])), [])
+
+    def test_confirmation_uses_chosen_residuals_and_still_requires_best_cost(self):
+        from unittest.mock import patch
+        first = dict(boot=26, loss=6, residuals=[0, 0, 0, 6])
+        second = dict(boot=47, loss=6, residuals=[1, 1, 2, 2])
+        score = dict(trials=[first, second], best_loss=6)
+        with patch.object(smb_route, "phase", return_value=(26, score)):
+            marks = [[1, 24, 32, 12]]*4
+            report = smb_follow.confirm(None, 47, b"", marks)
+            self.assertEqual(report["matched"], 4)
+            second.update(loss=7, residuals=[1, 2, 2, 2])
+            with self.assertRaises(smb_track.Miss):
+                smb_follow.confirm(None, 47, b"", marks)
+            with self.assertRaises(smb_track.Miss):
+                smb_follow.confirm(None, 68, b"", marks)
+
+    def test_an_earlier_tied_delay_can_miss_the_goal(self):
+        from unittest.mock import patch
+
+        class Wait(TwoExits):
+            def step(self, state, pad):
+                if not state[0x770] and not pad:
+                    c = bytearray(state)
+                    c[0] += 1
+                    return bytes(c)
+                return super().step(state, pad)
+
+        plan = two_rooms()
+        job = plan["stages"][0]
+        search = smb_follow.Search(Wait(), job, plan["observations"]["measured"])
+        visited = []
+
+        def follow(lift, state, start, room, rows):
+            visited.append(state[0])
+            if state[0] == 26:
+                raise smb_track.Miss("missed the flag")
+            return [(bytes(4)+bytes([32]), dict(loss=1., accepted=5))]
+
+        with patch.object(smb_follow, "track", side_effect=follow), \
+                patch.object(smb_follow, "confirm", return_value=dict(matched=4)):
+            (winner,) = search.launchers(b"", [], [26, 47], {})
+        self.assertEqual(visited, [26, 47])
+        self.assertEqual(winner.delay, 47)
+        self.assertEqual(winner.phase["contenders"], [26, 47])
+        self.assertEqual(search.rejected[0]["delay"], 26)
+        seed, _ = start_game(search.lift, winner.delay)
+        self.assertEqual(advance(search.lift, seed, winner.path), winner.state)
+        self.assertTrue(smb_track.valid(winner.state, job["rooms"][0]))
+
+
 class TestOcclusionRecovery(unittest.TestCase):
     def test_weight_and_link_pruning_match_exhaustive_subsequences(self):
         import random

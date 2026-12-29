@@ -169,9 +169,14 @@ other releases may need a different model.
    If all ordinary room searches fail, Sentar can reconsider a sequence
    of inconsistent sprite detections. See [Occluded jumps](#occluded-jumps).
 5. When launcher tracks are available, the search tests the title
-   waits on an early subset and checks the winning phase against all
-   the sightings. A new wait requires replay from reset and rechecking
-   every preceding exit. With no track, the start remains provisional.
+   waits on up to eight early sightings. Up to four waits can survive
+   within one pixel per sighting of the lowest total loss. Each must
+   explain at least three sightings within four pixels. Sentar replays
+   each candidate from reset, rechecks every earlier exit and searches
+   the whole launcher room. A wait still has to tie or beat every
+   competitor on the full set of sightings for its generated path.
+   Check `phase.contenders` and `phase.selected` when several survived
+   the first comparison. With no track, the start remains provisional.
 6. A stationary background offers little timing information while the
    game converts the remaining time to points. For every readable pair
    with the expected coin count and 50 points per unit of time, subtract

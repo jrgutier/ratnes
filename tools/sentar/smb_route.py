@@ -240,7 +240,8 @@ def stage(lift, initial, seed, prefix, job, targets, signals=()):
 
 
 def refine_motion(lift, initial, path, track, rooms, job, measurements, stats):
-    """Compare long approaches and swim strokes using the same pose loss."""
+    """Compare jump sequences, long approaches and strokes with the same pose loss."""
+    from .smb_jump_chain import refine as chains
     from .smb_sprint import refine as sprint
     from .smb_swim import refine as swim
 
@@ -248,6 +249,10 @@ def refine_motion(lift, initial, path, track, rooms, job, measurements, stats):
     settle = job.get("settle", 360)
     gain = 0.
     if job.get("poses"):
+        path, attempts = chains(lift, initial, path, track, rooms, targets, settle)
+        if attempts:
+            stats["jump_chains"] = attempts
+            gain += sum(s["before"]-s["after"] for s in attempts if "rejoined" in s)
         path, trials = sprint(lift, initial, path, track, rooms, targets, settle)
         if trials:
             stats["sprints"] = trials

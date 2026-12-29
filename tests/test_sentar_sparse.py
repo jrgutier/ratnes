@@ -1084,6 +1084,96 @@ class TestSprint(unittest.TestCase):
         self.assertEqual(self.solve(SprintLift()), (self.path, []))
 
 
+class TestJumpChain(unittest.TestCase):
+    class Motion:
+        def __init__(self, fault):
+            self.fault = fault
+
+        def step(self, state, pad):
+            c = bytearray(state)
+            c[0] = t = state[0]+1
+            c[255] = 128 if pad & 1 and not c[1] & 1 else 0
+            c[1] = pad
+            # A short early brake selects the facing of several later
+            # jumps. No subsequent change of facing works until the pipe.
+            if t == 6:
+                c[0x33] = 2 if pad & 64 else 1
+            c[0x215] = c[0x33]
+            if t >= 70:
+                c[14], c[255] = 3, 16 if t == 70 else 0
+            if c[0x33] == 2:
+                if self.fault == "sound" and t == 45:
+                    c[255] = 4
+                if self.fault == "timer" and t == 70:
+                    c[0x7fa] = 1
+                if self.fault == "scroll" and t == 75:
+                    c[0x71c] = 1
+                if self.fault == "memory":
+                    c[51] = 4
+            if t >= 80:
+                c[0x33] = c[0x215] = 0
+            return bytes(c)
+
+    def problem(self, fault="", marks=(), known=12):
+        from tools.sentar.smb_jump_chain import refine
+        lift = self.Motion(fault)
+        seed = bytearray(2070)
+        seed[0x214], seed[0x217] = 144, 60
+        seed[14], seed[0x770] = 8, 1
+        original = bytearray([130]*94)
+        for t in (12, 29, 50):
+            original[t-1:t+2] = bytes([131]*3)
+        original[69:] = bytes([34])+bytes(24)
+        rooms = [dict(origin=1, accepted=70), dict(origin=85, accepted=94)]
+        goal = dict(mode="score", goal="pipe", coins=0, score=0, timer=0)
+        track = dict(rooms=[goal, {}], marks=marks), []
+        targets = {}
+        for i in range(12):
+            t = 11+i*5
+            targets[t] = [i, t, 60, 145, 0, 0, 0, 0, 950, 0]
+            if i < known:
+                targets[t].append(bytes([2])+bytes(7))
+        targets[75] = [13, 75, 60, 145, 0, 0, 0, 0, -1, 0]
+        result, info = refine(lift, bytes(seed), bytes(original), track, rooms, targets, 140)
+        self.assertEqual(advance(lift, seed, result), advance(lift, seed, original))
+        return result, bytes(original), info
+
+    def test_reopen_early_brake_without_supervised_controller_data(self):
+        result, original, info = self.problem()
+        self.assertEqual(result[5], 66)
+        self.assertEqual([p & 1 for p in result], [p & 1 for p in original])
+        self.assertEqual(result[69:], original[69:])
+        self.assertEqual(info[0]["rejoined"], 80)
+        self.assertEqual(info[0]["before"], 48.)
+        self.assertEqual(info[0]["after"], 0.)
+
+    def test_requires_pose_support_and_skips_protected_sightings(self):
+        for settings in [dict(known=4), dict(marks=[[74, 24, 160, 127]])]:
+            result, original, info = self.problem(**settings)
+            self.assertEqual(info, [])
+            self.assertEqual(result, original)
+
+    def test_refuse_changed_sound_gate_descent_or_hidden_memory(self):
+        for fault in ("sound", "timer", "scroll", "memory"):
+            with self.subTest(fault=fault):
+                result, original, info = self.problem(fault)
+                self.assertNotIn("rejoined", info[0])
+                self.assertEqual(result, original)
+
+    def test_releases_never_erase_merge_or_add_a_press(self):
+        from tools.sentar.smb_jump_chain import flexible, moves
+        pads = bytes([130]*4+[131]*5+[130]*2+[131]*5+[130]*8+[34])
+        choices = flexible(pads, 2, len(pads))
+        self.assertIn(9, choices)
+        self.assertNotIn(11, choices)
+        self.assertNotIn(12, choices)
+        states = {(pads[0], ())}
+        for t in range(2, len(pads)+1):
+            states = {(pad, times+((t,) if pad & 1 and not prev & 1 else ()))
+                      for prev, times in states for pad, _ in moves(pads, t, prev, t in choices)}
+        self.assertEqual(states, {(34, (5, 12))})
+
+
 class TestPipeSounds(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "relative audio measurement needs Node")
     def test_delayed_noisy_pulses_and_repeated_decoys(self):

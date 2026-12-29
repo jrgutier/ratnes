@@ -486,6 +486,36 @@ eliminate this extra proposal. The earlier path remains available.
 `motion.arc_trials`, `motion.sound_vetoes` and the `ordered_edges` field
 of an accepted edit describe this search.
 
+### Several jumps can share one error
+
+Braking just before takeoff can change the direction of a whole jump.
+Two paths may reach the same height on landing while retaining different
+fractional positions or different walk animations. A short repair can
+fail because the complete state will only agree after several more jumps.
+
+Sentar can reopen up to three dry pipe approaches with at least three
+jumps and a cluster of at least five strong pose conflicts. It searches
+up to 540 updates before entry. This is another use of
+[large neighborhood search](https://proceedings.neurips.cc/paper_files/paper/2020/hash/e769e03a9d329b2e864b4bf4ff54ff39-Abstract.html).
+The start and exit times, A press onsets and sound requests stay fixed.
+The search varies horizontal motion and can move releases by up to six
+updates. It reserves one fifth of a 192-state beam for paths close to
+the original motion. That keeps a way back to a playable continuation
+when a locally better pose leads into a wall.
+
+The proximity score only changes which states survive. A replacement
+must improve the original motion cost by at least 12, reach the same
+exit on time and never increase any measured scroll residual. The
+unchanged continuation must rejoin every byte of the old lift within
+200 updates and before the next active room. Windows containing
+projectile measurements are excluded. The `jump_chains` entries
+record the attempted interval, last allowed rejoin, number of paths
+arriving or the update where search ran out of paths. Accepted trials
+also include the costs and the exact rejoin time.
+
+A lower motion cost can identify the direction of a jump more reliably
+than the preceding taps. It does not guarantee more correct button masks.
+
 ### A sprint can hide an earlier mistake
 
 Two paths at full speed can have the same screen coordinates for

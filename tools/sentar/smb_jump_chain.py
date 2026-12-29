@@ -10,7 +10,7 @@ from heapq import nsmallest
 
 from .smb_beam import BRAKE, camera, world_x
 from .smb_repair import compatible, loss, prior, residual, wrong_pose
-from .smb_search import A, B, DOWN, RUN, signed
+from .smb_search import A, B, DOWN, LEFT, RUN, signed
 from .smb_track import diverse, valid
 
 
@@ -72,7 +72,7 @@ def moves(pads, t, previous, can_release):
                 yield direction | a, .12*(a != held)
 
 
-def prune(options, old, width):
+def prune(options, old, width, guided):
     """Reserve part of the beam for paths close to a known feasible motion.
 
     The proximity terms are for ranking only. Keep the accumulated cost
@@ -86,7 +86,7 @@ def prune(options, old, width):
         bias = 1.5*dv+3.*abs(dc)+min(2*abs(dx-dc), 6)
         dist = abs(dx+(z[0x400]-old[0x400])/256.)
         close = .13*price+14*abs(dc)+4*dist+3*dv+4*(z[0x33] != old[0x33])+5*abs(z[0xce]-old[0xce])
-        ranked[key] = price+bias, z, path, price, close
+        ranked[key] = (price+bias if guided else price), z, path, price, close
     chosen = nsmallest(width//5, ranked.values(), key=lambda p: p[4])
     seen = {p[2] for p in chosen}
     chosen.extend(p for p in diverse(ranked, width) if p[2] not in seen)
@@ -106,7 +106,7 @@ def allowed(c, old, obs):
     return True
 
 
-def extend(lift, front, pads, t, old, obs, can_release):
+def extend(lift, front, pads, t, old, obs, can_release, guided):
     options = {}
     for price, state, path in front:
         previous = path[-1] if path else pads[t-2]
@@ -118,7 +118,7 @@ def extend(lift, front, pads, t, old, obs, can_release):
             k = key(c, pad)
             if k not in options or cost < options[k][0]:
                 options[k] = cost, c, path+bytes([pad])
-    return prune(options, old, 192)
+    return prune(options, old, 192, guided)
 
 
 def finish(lift, pads, states, targets, first, last, limit, front, goal):
@@ -146,12 +146,12 @@ def finish(lift, pads, states, targets, first, last, limit, front, goal):
     return choice
 
 
-def trial(lift, pads, states, targets, info, goal):
+def trial(lift, pads, states, targets, info, goal, guided=True):
     first, last = info["first"], info["last"]
     choices = flexible(pads, first, last)
     front = [(0., states[first-1], b"")]
     for t in range(first, last+1):
-        front = extend(lift, front, pads, t, states[t], targets.get(t), t in choices)
+        front = extend(lift, front, pads, t, states[t], targets.get(t), t in choices, guided)
         if not front:
             info["exhausted"] = t
             return
@@ -175,6 +175,27 @@ def trial(lift, pads, states, targets, info, goal):
     pads[first-1:last] = path
 
 
+def earlier_brake(pads, room, first):
+    """Fractional motion from a previous brake can survive several jumps."""
+    floor = max(room["origin"]+1, room["accepted"]-540, 2)
+    for t in range(first-1, floor-1, -1):
+        if pads[t-1] & LEFT and not pads[t-2] & LEFT:
+            return max(t-44, floor)
+
+
+def revisit(lift, pads, states, targets, info, goal, room, marks, settle):
+    """If motion guidance failed, try one wider, observation-ranked beam."""
+    first = earlier_brake(pads, room, info["first"])
+    if first is None or any(first <= t < info["first"] for t, *_ in marks):
+        return info
+    limit = min(first+settle, info["limit"])
+    if limit < info["last"]:
+        return info
+    retry = dict(room=info["room"], first=first, last=info["last"], limit=limit, previous=info)
+    trial(lift, pads, states, targets, retry, goal, guided=False)
+    return retry
+
+
 def refine(lift, initial, path, track, rooms, targets, settle):
     """Try disjoint multi-jump neighborhoods on generated pipe approaches."""
     pads, states = bytearray(path), [initial]
@@ -193,6 +214,8 @@ def refine(lift, initial, path, track, rooms, targets, settle):
             continue
         info = dict(room=i, first=first, last=last, limit=limit)
         trial(lift, pads, states, targets, info, goal)
+        if "rejoined" not in info:
+            info = revisit(lift, pads, states, targets, info, goal, rooms[i], track[0]["marks"], settle)
         trials.append(info)
         if len(trials) >= 3:
             break

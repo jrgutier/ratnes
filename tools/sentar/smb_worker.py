@@ -13,7 +13,8 @@ from .capture import digest
 from .emulator import Machine
 from .smb_ambiguity import alternatives
 from .smb_beam import start_game
-from .smb_branches import audit, compose, smoother, witness
+from .smb_branches import checks, compose, smoother, witness
+from .smb_durations import display_moves, measure
 from .smb_lift import Lift
 from .smb_movie import header, verify
 from .smb_route import search
@@ -23,7 +24,7 @@ def log(*args):
     print("sentar", *args, file=sys.stderr, flush=True)
 
 
-def probe(command, rom, folder, packet, horizon, progress):
+def probe(command, rom, folder, packet, horizon, progress, moves=()):
     pads, hashes = packet["keys"], packet["hashes"]
     movie = packet["witness"].encode("ascii")
     file = Path(folder, "witness.rnm")
@@ -31,10 +32,13 @@ def probe(command, rom, folder, packet, horizon, progress):
         raise ValueError("RNM changed before probes")
     first, stop = packet["complete"][-packet["t0"]] + 1, packet["rows"]
     with Machine(command, rom, file, folder) as machine:
-        bits = audit(machine, pads, hashes, first, stop, horizon, progress)
+        bits, holds = checks(machine, pads, hashes, first, stop, horizon, progress, moves)
     report = dict(bits=bits.hex(), horizon=horizon, range=[first, stop], verified=[], rejected=[])
     original = header(movie, pads)
     choices = (compose(pads, bits, horizon), smoother(pads, bits, horizon))
+    if holds:
+        report["holds"] = holds[1]
+        choices += (holds[0],)
     for keys in dict.fromkeys(choices):
         if keys == bytes(pads):
             continue
@@ -44,6 +48,8 @@ def probe(command, rom, folder, packet, horizon, progress):
             report["rejected"].append(str(exc))
             continue
         report["verified"].append(dict(result, pads=keys.hex()))
+        if holds and keys == holds[0]:
+            report["holds"]["movie_sha256"] = result["sha256"]
     return report
 
 
@@ -87,13 +93,18 @@ def run(request):
                 if verbose:
                     log("testing opening animations with the same projectile timing")
                 response["titles"] = candidates(lift, command, rom, result)
-        if request["probe"]:
-            response["branches"] = probe(command, rom, folder, packet, request["probe"], progress)
+        moves = []
         if request["lift_probe"]:
             horizon = request["lift_probe"]
             seed, _ = start_game(lift, result["boot"])
             options = alternatives(lift, seed, result["pads"], horizon, progress)
-            response["lift"] = dict(horizon=horizon, first_tick=1, options=options)
+            holds, moves = measure(lift, seed, result["pads"], horizon)
+            response["lift"] = dict(horizon=horizon, first_tick=1, options=options, holds=holds)
+        if request["probe"]:
+            if moves:
+                offsets = packet["complete"][-packet["t0"]:]
+                moves = display_moves(offsets, result["pads"], moves)
+            response["branches"] = probe(command, rom, folder, packet, request["probe"], progress, moves)
         return response
 
 

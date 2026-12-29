@@ -1,6 +1,6 @@
 """Full-console ambiguity checks on a new RNM, including lag rows.
 
-Change exactly one bit of exactly one P1 row. Compare both branches from
+Check single-bit substitutions and hold lengths. Compare branches from
 the same serialized machine. Restoring a machine resets the pipe's output
 resampler, so only uninterrupted power-on replays can certify equality of
 the delivered movie soundtrack.
@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .search import opposing
 from .smb_ambiguity import validate
+from .smb_durations import schedule, shifted
 from .smb_replay import movie_bytes
 from .smb_search import CHANGES
 from tools.video.pipe_client import PipeSession
@@ -57,7 +58,32 @@ def bit_changes(machine, states, pads, i, horizon):
     return result
 
 
-def audit(machine, pads, hashes, start, stop, horizon=2, progress=None):
+def matching_holds(machine, states, pads, moves):
+    """Compare restored sessions with the same output resampler history."""
+    previous, reference = None, []
+    matches = []
+    for move in sorted(moves, key=lambda q: (q[0], -q[2])):
+        first, end, joined, at, shift = move
+        if first != previous:
+            machine.restore(states[first])
+            reference = [machine.step(pads[j]) for j in range(first, joined)]
+            if machine.save() != states[joined]:
+                raise ValueError(f"original hold did not reproduce on row {first}")
+            previous = first
+        machine.restore(states[first])
+        key = pads[at] if shift < 0 else pads[at-1]
+        for j in range(first, joined):
+            if machine.step(key if j < end else pads[j]) != reference[j-first]:
+                break
+        else:
+            if machine.save() == states[joined]:
+                matches.append(move)
+    chosen = schedule(matches)
+    return shifted(pads, chosen), dict(tested=len(moves), matched=len(matches),
+                                       selected=[[at, d] for _, _, _, at, d in chosen])
+
+
+def checks(machine, pads, hashes, start, stop, horizon, progress, moves):
     validate(pads)
     if len(pads) != len(hashes) or not 0 <= start < stop <= len(pads):
         raise ValueError("inconsistent probe range, inputs or hashes")
@@ -69,7 +95,12 @@ def audit(machine, pads, hashes, start, stop, horizon=2, progress=None):
         if progress and (i - start) % 1000 == 0:
             progress(i, stop)
         result[i] = bit_changes(machine, states, pads, i, horizon)
-    return bytes(result)
+    holds = matching_holds(machine, states, pads, moves) if moves else None
+    return bytes(result), holds
+
+
+def audit(machine, pads, hashes, start, stop, horizon=2, progress=None):
+    return checks(machine, pads, hashes, start, stop, horizon, progress, [])[0]
 
 
 def compose(pads, bits, horizon=2, preference=(1, 128, 64, 32, 2), offset=0):

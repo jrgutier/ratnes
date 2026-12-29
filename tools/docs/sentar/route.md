@@ -503,6 +503,15 @@ updates. It reserves one fifth of a 192-state beam for paths close to
 the original motion. That keeps a way back to a playable continuation
 when a locally better pose leads into a wall.
 
+Sometimes the trouble started with a much earlier brake. A failed
+window can reopen once at the preceding Left press, with 44 updates of
+lead-in and the same 540-update cap. This time only the reserved fifth
+of the beam favors motion near the first solution. The rest can follow
+the observations without a distance penalty to the old path. The
+projectile exclusions, rejoin budget and final acceptance test still
+apply. The retry stores the first attempt in `previous`. A successful
+initial repair is left alone.
+
 The proximity score only changes which states survive. A replacement
 must improve the original motion cost by at least 12, reach the same
 exit on time and never increase any measured scroll residual. The
@@ -964,7 +973,7 @@ The camera never measured all those bytes.
 | `replay.wav` | Ratnes output, mono signed 16-bit 48 kHz. CSV sample limits are half-open. |
 | `states.bin` | With `--states`, complete serialized Ratnes states. Extract one using the offset and length from the CSV and use the same build. A restored pipe starts a fresh output resampler. |
 | `screens.idx.gz` and `palette.rgb` | With `--pictures`, sequential 256×240 indexed pictures and the RGB lookup table. |
-| `lift.json.gz` | With `--lift-probe N`, lists of [alternate P1 mask, ticks to rejoin], starting at tick 1. |
+| `lift.json.gz` | With `--lift-probe N`, per-tick substitutions and alternative hold lengths, starting at tick 1. |
 | `alternate-*.rnm` | Only combined variants that passed a separate power-on picture and audio comparison on every row. |
 
 The lift probe tests 144 masks per step including the original. Each
@@ -979,6 +988,47 @@ shows those local flips. A blank means untested. Dots mean no passing flip
 under this test. Combining arbitrary flips can fail. Sentar also tries
 disjoint edits and a sequence with fewer short pulses, then checks each
 complete alternate against the original replay from reset, including audio.
+
+### How long was a button held?
+
+A movie with many extra taps can establish ambiguity, but what if all
+the presses and releases were already known in order? Sentar takes the
+ordered list of button combinations from its own candidate and varies
+only the boundary times. This separates action order from timing as in
+[video alignment from action transcripts](https://arxiv.org/abs/1610.02237).
+It uses direct simulation and weighted interval scheduling.
+
+```sh
+python3 tools/sentar route game.nes --plan measurements.json --lift-probe 24 --probe 2 -o comparison
+```
+
+With `--lift-probe N`, each boundary in active play can move up to N
+completed updates into an adjacent hold. Only the two neighboring
+combinations are allowed. Shortening a single hold leaves at least two
+updates. A shifted boundary may fall in an automatic movement or room
+transition. The lift must preserve the screen fields and sound request
+and rejoin byte for byte within N further updates. The results go into `lift.json.gz`.
+
+* `holds.bounds` lists triples of the original one-based update of a
+  change, its signed displacement and the update at full rejoin.
+* `holds.selected` lists pairs of update and displacement. These moves
+  maximize changed masks among tested windows with disjoint rejoin
+  intervals and at least one unchanged input separating them.
+  `holds.changed` counts modified gameplay updates.
+
+The lift cannot see sub-frame sound timing. When both probe options
+are set, Sentar maps the proposals onto display rows, including lag.
+It compares the pictures, audio and ending state of each window after
+restoring the same starting state for both paths. It schedules passing
+moves again and tries the resulting RNM from power-on. Only a complete
+match is saved. Local sound equality alone is insufficient because
+restoring a state resets the audio resampler.
+
+`report.json` includes `probes.holds` when there were proposals. Its
+`selected` pairs use zero-based display rows and signed row shifts. A
+`movie_sha256` identifies the certified alternative among
+`alternatives`. If that digest is absent, the local tests have supplied
+no independently verified movie with shifted holds.
 
 **No missing alternative proves a unique press.** A valid movie can
 contain one-frame taps that were unnecessary. A movie reaching the same

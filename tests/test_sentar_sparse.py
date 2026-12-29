@@ -1160,6 +1160,71 @@ class TestJumpChain(unittest.TestCase):
                 self.assertNotIn("rejoined", info[0])
                 self.assertEqual(result, original)
 
+    class Delayed:
+        """A brake makes later sprite differences that outlast a short repair."""
+        def step(self, state, pad):
+            c = bytearray(state)
+            c[0] = t = state[0]+1
+            c[255] = 128 if pad & 1 and not c[1] & 1 else 0
+            c[1] = pad
+            if t == 12:
+                c[0x33] = 2 if pad & 64 else 1
+            if t >= 65:
+                c[0x215] = c[0x33]
+            if t >= 120:
+                c[14], c[255] = 3, 16 if t == 120 else 0
+            if t >= 130:
+                c[0x33] = c[0x215] = 0
+            return bytes(c)
+
+    def delayed(self, marks=(), settle=140):
+        from tools.sentar.smb_jump_chain import refine
+        lift = self.Delayed()
+        seed = bytearray(2070)
+        seed[0x214], seed[0x217] = 144, 60
+        seed[14], seed[0x770] = 8, 1
+        original = bytearray([130]*148)
+        for t in (35, 57, 89):
+            original[t-1:t+2] = bytes([131]*3)
+        original[13:15] = bytes([66, 66])
+        original[119:] = bytes([34])+bytes(28)
+        rooms = [dict(origin=1, accepted=120), dict(origin=135, accepted=148)]
+        goal = dict(mode="score", goal="pipe", coins=0, score=0, timer=0)
+        track = dict(rooms=[goal, {}], marks=marks), []
+        targets = {t: [i, t, 60, 145, 0, 0, 0, 0, 950, 0, bytes([2])+bytes(7)]
+                   for i, t in enumerate(range(65, 119, 5))}
+        result, info = refine(lift, bytes(seed), bytes(original), track, rooms, targets, settle)
+        self.assertEqual(advance(lift, seed, result), advance(lift, seed, original))
+        return result, bytes(original), info[0]
+
+    def test_previous_deceleration_can_explain_a_delayed_conflict(self):
+        result, original, info = self.delayed()
+        self.assertEqual(result[11], 66)
+        self.assertEqual(info["previous"]["first"], 21)
+        self.assertNotIn("rejoined", info["previous"])
+        self.assertEqual(info["first"], 2)
+        self.assertEqual((info["rejoined"], info["after"]), (130, 0.))
+        self.assertEqual([p & 1 for p in original], [p & 1 for p in result])
+        self.assertEqual(original[119:], result[119:])
+
+    def test_rewind_checks_projectiles_and_original_budget_again(self):
+        for params in [dict(marks=[[14, 0, 0, 0]]), dict(settle=115), dict(settle=125)]:
+            with self.subTest(params=params):
+                result, original, info = self.delayed(**params)
+                self.assertEqual(result, original)
+                self.assertNotIn("rejoined", info)
+
+    def test_rewind_stops_at_latest_left_edge_and_room_boundary(self):
+        from tools.sentar.smb_jump_chain import earlier_brake
+        pads = bytearray([130]*800)
+        pads[144] = pads[499] = pads[500] = pads[538] = 66
+        room = dict(origin=450, accepted=750)
+        self.assertEqual(earlier_brake(pads, room, 539), 456)
+        self.assertEqual(earlier_brake(pads, room, 541), 495)
+        self.assertIsNone(earlier_brake(pads, room, 500))
+        room["origin"] = 1
+        self.assertIsNone(earlier_brake(pads, room, 500))
+
     def test_releases_never_erase_merge_or_add_a_press(self):
         from tools.sentar.smb_jump_chain import flexible, moves
         pads = bytes([130]*4+[131]*5+[130]*2+[131]*5+[130]*8+[34])
@@ -1172,6 +1237,143 @@ class TestJumpChain(unittest.TestCase):
             states = {(pad, times+((t,) if pad & 1 and not prev & 1 else ()))
                       for prev, times in states for pad, _ in moves(pads, t, prev, t in choices)}
         self.assertEqual(states, {(34, (5, 12))})
+
+
+class TestHoldLengths(unittest.TestCase):
+    class Model:
+        def __init__(self, changed=None):
+            self.changed = changed
+
+        def step(self, state, pad):
+            c = bytearray(state)
+            c[0] = pad
+            if self.changed is not None:
+                c[self.changed] ^= pad
+            return bytes(c)
+
+    class Display:
+        # Restoring deliberately resets the output phase. A replay of
+        # the same interval without reset has different sample values.
+        cold = b"\x00"
+
+        def __init__(self, channel=None):
+            self.channel = channel
+            self.restore(self.cold)
+
+        def step(self, pad):
+            self.state = bytes([pad])
+            self.phase += 1
+            return bytes([pad if self.channel == "image" else 0]), bytes([
+                self.phase, pad if self.channel == "sound" else 0])
+
+        def save(self):
+            return self.state
+
+        def restore(self, state):
+            self.phase, self.state = 0, state
+
+    def setUp(self):
+        seed = bytearray(2070)
+        seed[14], seed[0x770] = 8, 1
+        self.seed = bytes(seed)
+        self.pads = bytes([130]*6 + [131]*8 + [130]*7)
+
+    def test_keeps_the_order_of_holds_and_rejoins_the_same_state(self):
+        from tools.sentar import smb_durations as dur
+        model = self.Model()
+        report, moves = dur.measure(model, self.seed, self.pads, 4)
+        self.assertEqual(len(moves), 16)
+        self.assertIn([7, 4, 11], report["bounds"])
+        self.assertEqual(report["changed"], 8)
+        chosen = dur.schedule(moves)
+        shifted = dur.shifted(self.pads, chosen)
+        self.assertEqual([p for i, p in enumerate(shifted) if i == 0 or p != shifted[i-1]],
+                         [130, 131, 130])
+        self.assertEqual(advance(model, self.seed, self.pads), advance(model, self.seed, shifted))
+
+    def test_never_drop_a_chord_or_cover_other_edits(self):
+        from tools.sentar import smb_durations as dur
+        # The longest edit blocks two shorter ones with higher total weight.
+        moves = [(0, 3, 4, 3, -3), (5, 8, 9, 8, -3), (1, 6, 7, 6, -5)]
+        self.assertEqual(dur.schedule(moves), moves[:2])
+        self.assertEqual(list(dur.spans([0, 1, 1, 2], 6)), [])
+        with self.assertRaises(ValueError):
+            dur.shifted([1, 2, 3], [(1, 2, 3, 1, 1)])
+        with self.assertRaises(ValueError):
+            dur.shifted(self.pads, [(4, 6, 7, 6, -2), (6, 8, 9, 6, 2)])
+
+    def test_reject_changed_sound_sprite_and_hidden_state(self):
+        from tools.sentar import smb_durations as dur
+        for addr in (255, 0x215, 57):
+            # An odd-length shift leaves a persistent change. Even
+            # lengths can rejoin, but all visible changes still veto it.
+            moves = dur.alternatives(self.Model(addr), self.seed, self.pads, 6)
+            self.assertFalse(any(shift % 2 for *_, shift in moves))
+            if addr != 57:
+                self.assertEqual(moves, [])
+        for limit in (0, 61, False):
+            with self.assertRaises(ValueError):
+                dur.measure(self.Model(), self.seed, self.pads, limit)
+
+    def test_map_lag_rows_on_both_sides_of_an_edge(self):
+        from tools.sentar import smb_durations as dur
+        complete = [10, 11, 13, 15, 16, 17]
+        moves = [(1, 2, 3, 2, -1), (2, 3, 4, 2, 1)]
+        self.assertEqual(dur.display_moves(complete, [2, 2, 3, 3, 3], moves),
+                         [(12, 14, 16, 14, -2), (14, 16, 17, 14, 2)])
+        for invalid in ([], [1, 2, 3, 3, 4, 5]):
+            with self.assertRaises(ValueError):
+                dur.display_moves(invalid, [0]*5, moves)
+
+    def test_full_machine_filters_sound_pixels_and_final_state(self):
+        from tools.sentar import smb_branches as branch
+        good = (4, 6, 7, 6, -2)
+        stale = (4, 6, 6, 6, -2)
+        for channel in ("image", "sound", None):
+            machine = self.Display(channel)
+            hashes = [branch.signature(*machine.step(p)) for p in self.pads]
+            machine.restore(machine.cold)
+            states = branch.snapshots(machine, self.pads, hashes)
+            keys, report = branch.matching_holds(machine, states, self.pads, [stale, good])
+            self.assertEqual(report["matched"], int(channel is None))
+            self.assertEqual(keys != self.pads, channel is None)
+            self.assertEqual(report["selected"], [[6, -2]] if channel is None else [])
+
+    def test_only_uninterrupted_playback_can_certify_combined_hold_edits(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from tools.sentar import smb_branches, smb_worker
+        from tools.sentar.smb_replay import movie_bytes
+
+        pads = [0]+list(self.pads)
+        movie = movie_bytes("rnm 1\n", [], pads, 0)
+        machine = self.Display()
+        output = [machine.step(v) for v in pads]
+        packet = dict(witness=movie.decode("ascii"), complete=[0], t0=0,
+                      hashes=[smb_branches.signature(*q) for q in output],
+                      keys=pads, rows=len(pads))
+        for wrong in (True, False):
+            with TemporaryDirectory() as folder, patch.object(smb_worker, "Machine") as source, \
+                    patch.object(smb_branches, "PipeSession") as player:
+                Path(folder, "witness.rnm").write_bytes(movie)
+                source.return_value.__enter__.return_value = self.Display()
+                run = player.return_value.__enter__.return_value
+                run.movie_total, run.region = len(pads), "ntsc"
+                reply = output.copy()
+                if wrong:
+                    reply[-1] = (reply[-1][0], b"changed final sample")
+                run.step_movie.side_effect = reply+[None]
+                report = smb_worker.probe([], "", folder, packet, 1, None, [(5, 7, 8, 7, -2)])
+                self.assertEqual(report["holds"]["matched"], 1)
+                self.assertEqual(report["holds"]["selected"], [[7, -2]])
+                if wrong:
+                    self.assertEqual(report["verified"], [])
+                    self.assertNotIn("movie_sha256", report["holds"])
+                    self.assertIn("output", report["rejected"][0])
+                else:
+                    alt, = report["verified"]
+                    self.assertEqual(alt["changes"], 2)
+                    self.assertEqual(report["holds"]["movie_sha256"], alt["sha256"])
 
 
 class TestPipeSounds(unittest.TestCase):

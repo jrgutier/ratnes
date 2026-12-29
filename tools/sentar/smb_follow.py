@@ -97,6 +97,22 @@ def confirm(lift, delay, path, marks):
     return dict(matched=matches, total=len(marks), **trial)
 
 
+def recheck(lift, initial, delay, path, track, report):
+    """Check earlier gates and projectile evidence after changing the movie."""
+    from .smb_route import phase
+    job, targets = track
+    replay(lift, initial, path, split(job, targets), report["rooms"])
+    result = dict(exits=len(report["rooms"]))
+    if job["marks"]:
+        _, trial = phase(lift, path, dict(marks=job["marks"], delays=[delay]))
+        residuals = trial["trials"][0]["residuals"]
+        matched = sum(d is not None and abs(d) <= 4 for d in residuals)
+        if matched < report["phase"]["full"]["matched"]:
+            raise Miss("motion refinement lost projectile evidence")
+        result.update(matched=matched, residuals=residuals)
+    return result
+
+
 class Search:
     """A bounded tree of generated prefixes, never a user supplied checkpoint."""
     def __init__(self, lift, job, targets):

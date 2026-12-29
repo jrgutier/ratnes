@@ -47,12 +47,20 @@ def render(lift, command, rom, prefix, history):
         return dict(first=len(pads), video=frames, sha256=signature.hexdigest())
 
 
+def rejoin_limit(result):
+    """Some phase differences persist through the first pipe animation."""
+    stage = result["stages"][0]
+    rooms = stage.get("rooms", [])
+    if len(rooms) > 1:
+        return min(len(result["pads"]), rooms[1]["origin"])
+    first = rooms[0]["accepted"] if rooms else stage["steps"]
+    return min(len(result["pads"]), first+16)
+
+
 def candidates(lift, command, rom, result):
     selected = result["boot"]
     path = result["pads"]
-    stage = result["stages"][0]
-    first = stage["rooms"][0]["accepted"] if stage.get("rooms") else stage["steps"]
-    stop = min(len(path), first + 16)
+    stop = rejoin_limit(result)
     choices = []
     for delay, title in alternatives(lift, selected, path, stop):
         candidate = render(lift, command, rom, title, path[:stop])

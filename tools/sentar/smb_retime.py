@@ -37,7 +37,7 @@ def replace(pads, start, stop, a, b):
     return left, block
 
 
-def try_change(lift, pads, states, scores, targets, replacement, a, limit):
+def try_change(lift, pads, states, scores, targets, replacement, a, limit, metric=loss):
     left, block = replacement
     right = left + len(block)
     c = states[left - 1]
@@ -51,7 +51,7 @@ def try_change(lift, pads, states, scores, targets, replacement, a, limit):
         if d[14] in (6, 11):
             return None
         before += scores[t]
-        after += loss(d, targets.get(t))
+        after += metric(d, targets.get(t))
         trail.append(d)
         c = d
         if t >= right - 1 and c == states[t]:
@@ -63,7 +63,7 @@ def try_change(lift, pads, states, scores, targets, replacement, a, limit):
     return None
 
 
-def best_change(lift, pads, states, scores, targets, start, job, stats):
+def best_change(lift, pads, states, scores, targets, start, job, stats, metric=loss):
     stop = start
     while stop <= len(pads) and pads[stop - 1] & A:
         stop += 1
@@ -82,11 +82,15 @@ def best_change(lift, pads, states, scores, targets, start, job, stats):
             if replacement is None:
                 continue
             stats["tested"] += 1
-            trial = try_change(lift, pads, states, scores, targets, replacement, a, limit)
+            trial = try_change(lift, pads, states, scores, targets, replacement, a, limit, metric)
             if trial is None:
                 continue
             stats["rejoined"] += 1
             trail, before, after = trial
+            if job.get("motion"):
+                from .smb_repair import compatible
+                if any(not compatible(c, states[t]) for t, c in enumerate(trail, replacement[0])):
+                    continue
             gain = before - after - .16 * (abs(start - a) + abs(stop - b)) - .5 * max(0, 3 - (b - a))
             if gain > best:
                 event = [start, stop, a, b, len(trail), round(before, 3), round(after, 3)]
@@ -101,7 +105,9 @@ def retime(lift, seed, history, job, measurements):
     pads, states = bytearray(history), [seed]
     for p in pads:
         states.append(lift.step(states[-1], p))
-    scores = [loss(c, targets.get(i)) for i, c in enumerate(states)]
+    from . import smb_repair
+    metric = smb_repair.loss if job.get("motion") else loss
+    scores = [metric(c, targets.get(i)) for i, c in enumerate(states)]
     stats = dict(before=round(sum(scores), 4), edits=[], tested=0, rejoined=0)
     # A later takeoff must not cause the same press to be visited twice.
     launches = [t for t, p in enumerate(history, 1)
@@ -109,14 +115,17 @@ def retime(lift, seed, history, job, measurements):
     for t in launches:
         if not jump(states[t - 1], states[t], pads[t - 1]):
             continue
-        chosen = best_change(lift, pads, states, scores, targets, t, job, stats)
+        chosen = best_change(lift, pads, states, scores, targets, t, job, stats, metric)
         if chosen is None:
             continue
         (first, new), trail, event = chosen
         pads[first - 1:first - 1 + len(new)] = new
         states[first:first + len(trail)] = trail
         for i in range(first, first + len(trail)):
-            scores[i] = loss(states[i], targets.get(i))
+            scores[i] = metric(states[i], targets.get(i))
         stats["edits"].append(event)
+    if job.get("motion"):
+        stats["motion"] = smb_repair.improve(lift, pads, states, targets, job.get("settle", 360))
+        scores = [metric(c, targets.get(i)) for i, c in enumerate(states)]
     stats["loss"] = round(sum(scores), 4)
     return bytes(pads), stats

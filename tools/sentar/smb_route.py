@@ -27,7 +27,7 @@ OPTIONAL = {
     "warp": "",
     "upper": "",
     "clip": "screen_x backwards",
-    "retime": "reach settle",
+    "retime": "reach settle motion",
     "pipe": "timer",
     "short": "",
 }
@@ -163,6 +163,8 @@ def check_job(job, observations):
     if method == "retime":
         if not integer(job.get("reach", 3), 1, 8) or not integer(job.get("settle", 360), 1, 2000):
             raise ValueError("invalid jump timing or rejoin limit")
+        if type(job.get("motion", False)) is not bool:
+            raise ValueError("motion refinement requires a boolean")
     if method == "phase":
         if not job["delays"] or not all(integer(x, 0, 10000) for x in job["delays"]):
             raise ValueError("missing or invalid title delays")
@@ -228,6 +230,7 @@ class Route:
         self.current = self.initial
         self.history = b""
         self.reports = []
+        self.track = None
 
     def next(self, job, targets):
         """Attempt a stage. Keep the previous route available for retries."""
@@ -244,6 +247,7 @@ class Route:
             from .smb_follow import Search
             result.delay, result.history, stats = Search(lift, job, targets).solve(self.delay)
             result.initial, result.title = start_game(lift, result.delay)
+            result.track = job, targets
         elif method in ("phase", "start"):
             if method == "phase":
                 result.delay, stats = phase(lift, prefix, job)
@@ -254,12 +258,17 @@ class Route:
             result.history = prefix
         else:
             seed = self.current if through == len(self.history) else advance(lift, self.initial, prefix)
-            cache = Memo(lift) if method != "beam" else lift
+            memoize = method != "beam" and not job.get("motion")
+            cache = Memo(lift) if memoize else lift
             result.history, stats = stage(cache, self.initial, seed, prefix, job, targets)
-            if method != "beam":
+            if memoize:
                 stats["cached_steps"] = cache.step.cache_info().hits
                 cache.step.cache_clear()
         validate(result.history)
+        if self.track and method in ("retime", "start"):
+            from .smb_follow import recheck
+            stats["recheck"] = recheck(lift, result.initial, result.delay, result.history,
+                                       self.track, self.reports[0])
         result.current = advance(lift, result.initial, result.history)
         report = dict(name=job["name"], method=method, through=through, boot=result.delay,
                       steps=len(result.history), end=details(result.current), **stats,

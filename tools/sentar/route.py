@@ -92,11 +92,15 @@ def automatic(opts, folder, scenes, metadata):
     prior, rows = audit(folder, packet, *args, initial=True, titles=titles.get("candidates", []))
     prior.update(movie_sha256=packet["movie_sha256"], plan_sha256=draft["plan_sha256"],
                  boot=draft["boot"], stages=len(draft["stages"]))
-    plan = extend(draft["plan"], packet, rows, titles, prior["opening"])
+    patches = None
+    if draft["stages"] and draft["stages"][0].get("method") == "track":
+        from .smb_patches import survey
+        patches = survey(opts, folder, metadata["capture_sha256"], packet, rows, scenes, prior)
+    plan = extend(draft["plan"], packet, rows, titles, prior["opening"], patches)
     metadata.update(initial=prior, scenes_sha256=draft["scenes_sha256"], plan_sha256=identity(plan))
     stages = draft["stages"]
     software = packet["rom"], draft["ratnes"]
-    del draft, titles, packet, rows
+    del draft, titles, packet, rows, patches
 
     second = copy(opts)
     second.auto = False

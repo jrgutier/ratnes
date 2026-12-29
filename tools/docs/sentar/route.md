@@ -140,6 +140,35 @@ pad the runner held between pictures, rule out edits, or determine
 whether a human played the run. A failed search can also reflect a
 bad detection, a timing assumption or a pruned branch.
 
+### Refinement on sparse recordings
+
+After a first replay, Sentar decodes the same source again and verifies
+a hash over rectified pixels and timestamps. It groups small patches
+from the recording by the pose and background proposed by the replay.
+It learns the median appearance of each pose on alternating blocks of
+24 pictures and locates it on the other blocks. The comparison tolerates
+a change in brightness. `initial-patches.json` maps picture numbers to
+`[x, y, best_correlation, correlation_at_proposed_position]`. Weak matches
+are excluded. Too few usable patches disables this extra search.
+
+The `Local motion` stage first reconsiders jumps and then groups sustained
+position errors into short intervals. It tries directions, running and
+nearby press edges inside each interval, keeping the number of A presses
+fixed during these local repairs. It scores later consequences with the
+remaining inputs unchanged. This adapts an idea from
+[large neighborhood search](https://ijcai.org/proceedings/2021/568) to
+a single sequence. A proposed repair must preserve the transitions,
+avoid changing scroll during an automatic pipe descent by more than a
+pixel and rejoin the complete prior lift before the search limit. Look
+for `motion.edits` in the stage report. It lists the changed windows
+and exact rejoin points. The solver checks the earlier exits and
+projectile agreement again after refining motion or the opening wait.
+
+The first replay guides the patch search within ±10 horizontal and ±14
+vertical pixels. Its alignment and pose labels can be wrong. Correlation
+is a measure of fit to this video. A high value does not identify a
+unique input or provide a probability of accuracy.
+
 ### Check the fit to the recording
 
 Open `alignment.csv` alongside `rows.csv`. The former has **one line per

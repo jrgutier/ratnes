@@ -190,6 +190,16 @@ class TestCompetingExits(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no sparse route"):
             smb_route.search(TwoExits(), plan)
 
+    def test_second_pass_rechecks_all_exits(self):
+        plan = two_rooms()
+        stage = dict(method="retime", name="polish", observations="measured", motion=True)
+        plan["stages"].append(stage)
+        result = smb_route.search(TwoExits(), plan)
+        self.assertEqual(result["stages"][-1]["recheck"], {"exits": 2})
+        stage["through"] = 11
+        with self.assertRaisesRegex(smb_track.Miss, "missed"):
+            smb_route.search(TwoExits(), plan)
+
     def test_phase_replay_rechecks_the_prefix(self):
         plan = two_rooms()
         parts = smb_follow.split(plan["stages"][0], plan["observations"]["measured"])
@@ -239,3 +249,132 @@ class TestCompetingExits(unittest.TestCase):
         plan["observations"]["measured"][1][1] = 1
         with self.assertRaisesRegex(ValueError, "ordered"):
             smb_route.check(plan)
+
+
+class TestPlayerPatches(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "patch measurement needs Node")
+    def test_offset_across_blocks_and_no_training_on_the_same_picture(self):
+        script = Path(smb_scenes.__file__).with_name("smb_patches.js")
+        probe = ("const data=require('fs').readFileSync(0);"
+                 "const values=require(process.argv[1]).measure(data,JSON.parse(process.argv[2]));"
+                 "process.stdout.write(JSON.stringify(values))")
+        labels = [["a", 0]]*5 + [["a", 1]] + [["b", 0]]*6 + [["c", 1]]*5 + [["c", 0]]
+        data = bytearray([25, 30, 50])*36*44*len(labels)
+        for k, (name, fold) in enumerate(labels):
+            if name == "c":
+                continue
+            dx, dy = (3, -6) if fold else (0, 0)
+            for y in range(16):
+                for x in range(16):
+                    j = 3*((44*k+14+dy+y)*36 + 10+dx+x)
+                    data[j:j+3] = bytes([200, 35+(11*x+3*y)%140, 13])
+        output = subprocess.check_output(["node", "-e", probe, str(script), json.dumps(labels)], input=data)
+        matches = json.loads(output)
+        self.assertEqual(matches[5][:3], [3, -6, 1])
+        self.assertLess(matches[5][3], matches[5][2])
+        self.assertTrue(all(v is None for j, v in enumerate(matches) if j != 5))
+
+    def test_changed_recording_is_rejected_before_scoring(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from tools.sentar import smb_patches
+        with TemporaryDirectory() as temp, patch.object(smb_patches, "read_video") as decode:
+            decode.side_effect = lambda sink, opts: sink.append(0., bytes(256*240*3))
+            with self.assertRaisesRegex(ValueError, "recording changed"):
+                opts = SimpleNamespace(skip=0, locate_screen=False)
+                smb_patches.extract(opts, Path(temp), "other", [(0, 10, 14, "a", 1)], temp)
+
+    def test_consensus_clock_respects_holds_periodic_steps_and_real_shifts(self):
+        from tools.sentar.smb_fit import local_time
+        rows = [dict(nominal=3*i+12, row=3*i+14, offset=2) for i in range(50)]
+        rows[20].update(offset=-2, row=70)
+        self.assertEqual(local_time(rows, 20), 74)
+        rows[20]["repeat"] = 1
+        self.assertEqual(local_time(rows, 20), 70)
+        rows[20]["repeat"] = 0
+        rows[21]["nominal"] += 2
+        self.assertEqual(local_time(rows, 20), 70)
+
+    def test_time_and_camera_come_from_the_same_complete_update(self):
+        from tools.sentar import smb_fit
+        from tools.sentar.smb_trace import encode
+        state = bytearray(2048)
+        state[0x770], state[14], state[0x71a] = 1, 8, 8
+        partial = bytearray(state)
+        partial[0x71a] = 0
+        packet = dict(rows=4, t0=0, complete=[0, 1, 3],
+                      trace=dict(ram=encode(bytes(2048)+state+partial+state)))
+        obs = [7, 0, 114, 128, 2051, 0, 0, 324, 950, 120]
+        plan = dict(stages=[dict(observations="room")], observations=dict(room=[obs]))
+        rows = [dict(picture=7, row=3)]
+        result, = smb_fit.targets(plan, packet, rows, {7: [112, 130, .92, .3]})
+        self.assertEqual(result, [7, 1, 112, 130, 2051, 0, 0, 324, 920, 0])
+        weak, = smb_fit.targets(plan, packet, rows, {7: [115, 127, .5, .3]})
+        self.assertEqual(weak[8:], [-1, 0])
+        self.assertEqual(obs[8:], [950, 120])
+
+
+class SideStep:
+    """Horizontal movement is visible, but a hidden byte may never reset."""
+    def __init__(self, sticky):
+        self.sticky = sticky
+
+    def step(self, state, pad):
+        c = bytearray(state)
+        c[9] += 1
+        if c[9] <= 7 and pad & 128:
+            c[0x86] += 2
+        if c[9] >= 10:
+            c[0x86] = 0
+        if self.sticky and pad:
+            c[-1] = 1
+        c[0x217] = 40+c[0x86]
+        return bytes(c)
+
+
+class TestLocalSearch(unittest.TestCase):
+    def test_move_in_a_window_requires_byte_exact_rejoin(self):
+        from tools.sentar.smb_retime import retime
+        seed = bytearray(2070)
+        seed[14], seed[0x770], seed[0x214], seed[0x217] = 8, 1, 120, 40
+        pads = bytes(50)
+        targets = [[t, t, 40+2*min(t-1, 6), 121, 0, 0, 0, 0, 900, 0] for t in range(2, 10)]
+        for sticky in (False, True):
+            model = SideStep(sticky)
+            revised, stats = retime(model, bytes(seed), pads, {"motion": True}, targets)
+            self.assertEqual(advance(model, bytes(seed), pads), advance(model, bytes(seed), revised))
+            if sticky:
+                self.assertEqual(revised, pads)
+                self.assertFalse(stats["motion"]["edits"])
+            else:
+                self.assertTrue(stats["motion"]["edits"])
+                self.assertTrue(any(v & 128 for v in revised))
+                self.assertEqual(stats["loss"], 0)
+                self.assertFalse(any(v & 1 for v in revised))
+
+    def test_unchanged_destination_cannot_hide_unexpected_pipe_scroll(self):
+        from tools.sentar.smb_repair import compatible
+        previous = bytearray(2070)
+        previous[14], previous[0x71c] = 3, 45
+        changed = bytearray(previous)
+        changed[0x71c] += 1
+        self.assertTrue(compatible(changed, previous))
+        changed[0x71c] += 1
+        self.assertFalse(compatible(changed, previous))
+        changed[0x71c], changed[0x7ee] = 45, 1
+        self.assertFalse(compatible(changed, previous))
+
+    def test_refinement_flag_cannot_supply_inputs(self):
+        plan = two_rooms()
+        plan["stages"].append(dict(method="retime", observations="measured",
+                                   name="timing", motion=[130, 131]))
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            smb_route.check(plan)
+
+    def test_start_candidates_can_rejoin_during_the_pipe(self):
+        from tools.sentar.smb_title import rejoin_limit
+        run = dict(pads=[0]*150, stages=[dict(steps=150)])
+        self.assertEqual(rejoin_limit(run), 150)
+        run["stages"][0]["rooms"] = [dict(accepted=50), dict(origin=85)]
+        self.assertEqual(rejoin_limit(run), 85)

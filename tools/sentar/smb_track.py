@@ -225,6 +225,19 @@ def sound_loss(t, cue, launched, recent):
     return 4*cue[2]*(max(0., delta+1)**2-max(0., delta)**2)
 
 
+def score_sound(lift, state, start, path, audio):
+    """Price a visual proposal on the same terms as other branches."""
+    loss, recent = 0., -100
+    for t, pad in enumerate(path, start):
+        after = lift.step(state, pad)
+        launched = jump(state, after, pad)
+        loss += sound_loss(t, audio.get(t), launched, recent)
+        if launched:
+            recent = t
+        state = after
+    return loss
+
+
 def expand(lift, front, job, t, travel, picture, audio, active, wide):
     """One completed handler. Score observations only once at their assigned tick."""
     mode = job["mode"]
@@ -330,6 +343,20 @@ class Beam:
         self.audio = pulses(job["signals"])
         self.work, self.saved, self.trials = 0, [], []
 
+    def remember(self, t, front):
+        """Keep the entrance and recent frontiers. Thin older ones by spacing.
+
+        A wrong turn can be fatal hundreds of updates after the first
+        mismatch. Discarding the oldest frontier on every save would then
+        leave only continuations that have already taken the wrong turn.
+        """
+        saved = self.saved
+        saved.append((t, front))
+        if len(saved) > 24:
+            # Remove the interior sample that leaves the shortest gap.
+            drop = min(range(1, len(saved)-16), key=lambda i: saved[i+1][0]-saved[i-1][0])
+            saved.pop(drop)
+
     def run(self, entry, strategy, until=None):
         start, front = entry
         self.trials.append([start, strategy])
@@ -352,7 +379,7 @@ class Beam:
         variants, first = {}, None
         for t in range(start, self.end+1):
             if strategy == "observe" and t >= self.origin and (t-self.origin) % 24 == 0:
-                self.saved = self.saved[-15:]+[(t, front)]
+                self.remember(t, front)
             direction = travel.get(t, (True, False))
             candidates, ends, work = expand(self.lift, front, self.job, t, direction,
                                             self.pictures.get(t), audio, t >= self.origin, wide)
@@ -375,10 +402,10 @@ class Beam:
         return [(path, dict(loss=round(q, 5), origin=self.origin, accepted=t, strategy=strategy))
                 for q, path, t in sorted(variants.values(), key=lambda v: v[0])]
 
-    def conflict(self, path):
-        """Locate a sustained position discrepancy, ignoring isolated outliers."""
+    def conflict(self, path, counters=False):
+        """Locate a sustained discrepancy, ignoring isolated outliers."""
         state = self.first[1][0][1]
-        recent, region = [], []
+        recent = []
         for t, pad in enumerate(path, self.start):
             state = self.lift.step(state, pad)
             if t < self.origin or t not in self.pictures or state[14] != 8:
@@ -387,10 +414,14 @@ class Beam:
             x, y = sprite(state)
             delta = abs((camera(state)-p[4]+512)%1024-512)
             poor = moving(p) and max(abs(x-p[2]), abs(y-p[3])) > 4
-            recent = recent[-4:]+[(t, delta >= 2 or poor)]
-            if len(recent) == 5 and sum(b for _, b in recent) >= 4:
-                region.append(recent[0][0])
-        return region[0] if region else None
+            wrong = counters and ((p[5] >= 0 and p[5] != coins(state)) or
+                                  (p[6] >= 0 and p[6] != points(state)))
+            # An isolated late digit should not reinforce an unrelated
+            # error in a pose. Require persistence in one channel.
+            recent = recent[-4:]+[(t, delta >= 2 or poor, wrong)]
+            if len(recent) == 5 and any(sum(v[k] for v in recent) >= 4 for k in (1, 2)):
+                return recent[0][0]
+        return None
 
     def recover(self, event):
         """Bounded backtracking. Keep the generated prefix and relax the beam
@@ -404,30 +435,34 @@ class Beam:
         result = self.run(self.first, "observe", until)
         if until is not None:
             return result
-        if not result and self.job["goal"] == "flag":
-            before = [p[6] for p in self.rows if 0 < p[6] < self.job["score"]]
-            if before and points(self.end_front[0][1]) not in (before[-1], self.job["score"]):
-                stopped(self.end_front, self.job, self.finish)
+        failed = not result
         path = result[0][0] if result else self.end_front[0][2]
-        diverged = self.conflict(path)
-        if not result or diverged is not None:
-            entry = self.recover(diverged)
-            if not result and self.job["goal"] != "pipe":
-                # The camera and the player can stop for different reasons.
-                # Keep the momentum hypothesis through the full approach.
-                more = self.run(self.first, "momentum")
-            else:
-                more = self.run(entry, "diverse")
+        # The wrong final score on a failed branch says nothing about
+        # alternatives discarded *before* a missed collision or pickup.
+        diverged = self.conflict(path, counters=failed)
+        if diverged is not None or (failed and self.job["goal"] == "pipe"):
+            more = self.run(self.recover(diverged), "diverse")
             if more and (not result or more[0][1]["loss"] < result[0][1]["loss"]):
                 result = more
+        if not result and self.job["goal"] != "pipe":
+            # The camera and the player can stop for different reasons.
+            # Keep the momentum hypothesis through the full approach.
+            result = self.run(self.first, "momentum")
         if not result and self.job["goal"] == "pipe":
             # The appearance of an enemy can make the current state
             # unusable. First test a different allocation of the local
             # beam in case misleading sound or a missed start caused it.
             result = self.run(self.first, "visual")
+            if self.audio:
+                seed = self.first[1][0][1]
+                for keys, stats in result:
+                    cost = score_sound(self.lift, seed, self.start, keys, self.audio)
+                    stats["loss"] = round(stats["loss"]+cost, 5)
+                result.sort(key=lambda pair: pair[1]["loss"])
         if not result:
             stopped(self.end_front, self.job, self.finish)
-        return [(keys, dict(stats, expanded=self.work, trials=self.trials)) for keys, stats in result]
+        return [(keys, dict(stats, expanded=self.work, trials=self.trials, recovered=failed))
+                for keys, stats in result]
 
 
 def track(lift, seed, start, job, targets, until=None):

@@ -136,10 +136,17 @@ other releases may need a different model.
 4. Each branch is a sequence of legal controller updates simulated by
    the lift. A short motion forecast helps retain approaches to a turn.
    If the fit breaks down, Sentar can revisit a generated frontier with
-   a wider beam and reserve places for different motions. A room exit
-   also has to explain the start of the next room. A later failure can
-   reject a provisional exit up to two rooms earlier. These heuristics
-   borrow from [limited discrepancy beam search](https://ijcai.org/proceedings/2005/50)
+   a wider beam and reserve places for different motions. It retains up
+   to 24 sets of alternatives per room, keeping recent ones dense and
+   spacing the older ones farther apart. On a failed path it looks for
+   the first sustained disagreement in scroll, position, score or coins
+   and backs up before it. A missed pickup can become fatal much later.
+   A room exit also has to explain the start of the next room. If the
+   next room needs a recovery, the solver can try a competing entrance
+   and rank both pairs of rooms by their combined loss. A later failure
+   can reject a provisional exit up to two rooms earlier.
+   These heuristics draw on [limited discrepancy beam search](https://ijcai.org/proceedings/2005/50),
+   [beam search with backtracking](https://m.aaai.org/Papers/ICAPS/2005/ICAPS05-010.pdf)
    and [diverse beam search](https://arxiv.org/abs/1610.02424).
    The search is bounded and can miss a valid path.
 5. When launcher tracks are available, the search tests the title
@@ -149,7 +156,9 @@ other releases may need a different model.
 
 In `report.json` inspect the `track` stage for the chosen exits, number
 of expanded transitions, local trials, rejected branches and title
-phase residuals. The corresponding plan contains grouped observations
+phase residuals. Each entry in `comparisons` lists the two exit times,
+combined costs and preferred index before further backtracking.
+The corresponding plan contains grouped observations
 and room goals. Replaying it repeats the search, including backtracking.
 The audit can shift the display clock by one **constant** offset when
 scrolling pictures agree. The report records this as `display_offset`.

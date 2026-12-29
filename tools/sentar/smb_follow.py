@@ -7,6 +7,7 @@ requires replay from power-on, including checking every earlier exit.
 from __future__ import annotations
 
 from collections import Counter
+from typing import NamedTuple
 
 from .smb_beam import advance, camera, start_game
 from .smb_tempo import transition
@@ -113,6 +114,14 @@ def recheck(lift, initial, delay, path, track, report):
     return result
 
 
+class Branch(NamedTuple):
+    state: bytes
+    delay: int
+    path: bytes
+    reports: list[dict]
+    phase: dict
+
+
 class Search:
     """A bounded tree of generated prefixes, never a user supplied checkpoint."""
     def __init__(self, lift, job, targets):
@@ -121,6 +130,7 @@ class Search:
         self.marks = job["marks"]
         self.visits = Counter()
         self.rejected = []
+        self.comparisons = []
 
     def solve(self, delay):
         seed, _ = start_game(self.lift, delay)
@@ -132,16 +142,14 @@ class Search:
         delay, path, reports, phase = result
         seed, _ = start_game(self.lift, delay)
         replay(self.lift, seed, path, self.parts, reports)
-        stats = dict(rooms=reports, rejected=self.rejected, phase=phase,
+        stats = dict(rooms=reports, rejected=self.rejected, phase=phase, comparisons=self.comparisons,
                      visits=[self.visits[i] for i in range(len(self.parts))])
         return delay, path, stats
 
-    def walk(self, state, delay, path, reports, phase):
+    def expand(self, state, delay, path, reports, phase):
         depth = len(reports)
-        if depth == len(self.parts):
-            return delay, path, reports, phase
         if self.visits[depth] >= 6:
-            return None
+            return []
         self.visits[depth] += 1
         room, targets = self.parts[depth]
         start = len(path)+1
@@ -163,17 +171,54 @@ class Search:
         except Miss as exc:
             self.rejected.append(dict(room=depth, level=room["level"], after=len(path),
                                       pictures=[targets[0][0], targets[-1][0]], reason=str(exc)))
-            return None
+            return []
+        children = []
         for keys, summary in exits:
             current = advance(self.lift, state, keys)
             report = dict(summary, base=base, goal=room["goal"], level=room["level"],
                           exits=len(exits))
-            result = self.walk(current, delay, path+keys, reports+[report], phase)
+            children.append(Branch(current, delay, path+keys, reports+[report], phase))
+        return children
+
+    def choices(self, children):
+        """After a difficult recovery, check a competing entrance too.
+
+        The cheaper exit can make the next room much harder to explain.
+        Compare both rooms together before committing to the first path
+        that reaches the next gate. Reuse the generated continuations.
+        """
+        choices = [(child, None) for child in children]
+        if len(children) < 2 or len(children[0].reports) == len(self.parts):
+            return choices
+        first = self.expand(*children[0])
+        choices[0] = children[0], first
+        if not first or not first[0].reports[-1]["recovered"]:
+            return choices
+        second = self.expand(*children[1])
+        choices[1] = children[1], second
+        if second:
+            costs = [round(sum(v["loss"] for v in branch[0].reports[-2:]), 5)
+                     for branch in (first, second)]
+            winner = int(costs[1] < costs[0])
+            self.comparisons.append(dict(room=len(children[0].reports)-1,
+                                         exits=[len(c.path) for c in children[:2]],
+                                         losses=costs, preferred=winner))
+            if winner:
+                choices[0], choices[1] = choices[1], choices[0]
+        return choices
+
+    def walk(self, state, delay, path, reports, phase, prepared=None):
+        depth = len(reports)
+        if depth == len(self.parts):
+            return delay, path, reports, phase
+        children = self.expand(state, delay, path, reports, phase) if prepared is None else prepared
+        for node, following in self.choices(children):
+            result = self.walk(*node, prepared=following)
             if result:
                 return result
             # Backtrack at most two rooms. Give a late failure priority
             # over enumerating every near-tie early in a long recording.
             deepest = max(self.visits)
-            if deepest > depth+2 or self.visits[deepest] >= 6:
+            if deepest > depth+2 or (deepest > depth+1 and self.visits[deepest] >= 6):
                 break
         return None

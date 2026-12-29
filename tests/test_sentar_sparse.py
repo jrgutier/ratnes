@@ -118,6 +118,20 @@ class TestWeakSignals(unittest.TestCase):
         self.assertLess(trial(31), trial(100))
         self.assertLess(trial(100), 100)
 
+    def test_visual_proposal_reinstates_audio_once_for_comparison(self):
+        class Jump:
+            def step(self, state, pad):
+                c = bytearray(state)
+                c[0x1d], c[0x9f], c[14] = pad & 1, 252, 8
+                return bytes(c)
+        model = Jump()
+        cues = smb_track.pulses([[30, 1.]])
+        def price(path):
+            return smb_track.score_sound(model, bytes(2048), 28, path, cues)
+        self.assertEqual(price([0, 0, 1, 1, 1]), 0)
+        self.assertEqual(price([0, 1, 1, 1, 0]), price([0, 0, 0, 1, 0]))
+        self.assertGreater(price(bytes(5)), price([0, 0, 0, 1, 0]))
+
     @unittest.skipUnless(shutil.which("node"), "proposal detector needs Node")
     def test_underwater_centroid_ignores_white_and_cold_regions(self):
         script = Path(smb_scenes.__file__).with_name("smb_survey.js")
@@ -167,7 +181,79 @@ def two_rooms():
     return dict(boot=0, stages=[job], observations=dict(measured=rows), version=1)
 
 
+class DelayedPickup(TwoExits):
+    """Missing a pickup between pictures blocks the flag much later."""
+    def step(self, state, pad):
+        if not state[0x770]:
+            return super().step(state, pad)
+        c = bytearray(state)
+        t = c[9] + 256*c[10] + 1
+        c[10], c[9] = divmod(t, 256)
+        c[0x71a], c[0x71c] = divmod(t*5//2, 256)
+        c[14], c[0x217], c[0x214] = 8, 60, 144
+        if t == 243 and pad & 1:
+            c[0x7e2] = c[0x7ee] = 1
+        if t == 1090 and c[0x7ee]:
+            c[14], c[0x7e2] = 5, 2
+        return bytes(c)
+
+
+class TestDistantConflict(unittest.TestCase):
+    def problem(self):
+        model = DelayedPickup()
+        rows = [[i, t, 60., 145., t*5//2, int(t >= 243), 10*int(t >= 243), 300, 900, 0]
+                for i, t in enumerate(range(1, 1097, 3))]
+        job = dict(width=1, level=11, mode="score", goal="flag", end=1098,
+                   score=20, coins=1, timer=300, signals=[])
+        seed, _ = start_game(model, 0)
+        return smb_track.Beam(model, seed, 1, job, rows)
+
+    def test_recover_before_the_missed_pickup_even_with_wrong_final_score(self):
+        beam = self.problem()
+        (path, stats), = beam.solve(None)
+        self.assertEqual(stats["strategy"], "diverse")
+        self.assertLess(stats["trials"][-1][0], 243)
+        self.assertTrue(path[242] & 1)
+        self.assertEqual(len(path), 1090)
+        self.assertLessEqual(len(beam.saved), 24)
+        self.assertEqual(beam.saved[0][0], 1)
+        self.assertEqual(beam.saved[-1][0] - beam.saved[-16][0], 15*24)
+        seed, _ = start_game(beam.lift, 0)
+        self.assertTrue(smb_track.valid(advance(beam.lift, seed, path), beam.job))
+
+    def test_a_single_bad_counter_or_missing_digits_do_not_trigger_recovery(self):
+        beam = self.problem()
+        beam.pictures[10][0][5] = 1
+        for t in range(13, 49, 3):
+            beam.pictures[t][0][5:7] = [-1, -1]
+        self.assertIsNone(beam.conflict(bytes(240), counters=True))
+        self.assertIsNone(beam.conflict(bytes(300)))
+        self.assertLessEqual(beam.conflict(bytes(300), counters=True), 244)
+
+
 class TestCompetingExits(unittest.TestCase):
+    def test_costly_recovery_compares_both_rooms_and_reuses_the_previews(self):
+        from unittest.mock import patch
+        plan = two_rooms()
+        search = smb_follow.Search(TwoExits(), plan["stages"][0], plan["observations"]["measured"])
+        seed, _ = start_game(search.lift, 0)
+
+        def exits(state, delay, path, reports, phase):
+            if not path:
+                return [smb_follow.Branch(state, delay, bytes(t), [dict(loss=loss)], {})
+                        for t, loss in ((5, 1), (6, 7))]
+            # Both entrances reach the goal, but the earlier one
+            # requires a recovery and fits the following room poorly.
+            late = len(path) == 6
+            report = dict(loss=2 if late else 13, recovered=not late)
+            return [smb_follow.Branch(state, delay, path+b"X", reports+[report], {})]
+
+        with patch.object(search, "expand", side_effect=exits) as visit:
+            result = search.walk(seed, 0, b"", [], {})
+        self.assertEqual(visit.call_count, 3)
+        self.assertEqual(result[1], bytes(6)+b"X")
+        self.assertEqual(search.comparisons, [dict(room=0, exits=[5, 6], losses=[14, 9], preferred=1)])
+
     def test_later_observations_choose_the_exit_from_reset(self):
         plan = two_rooms()
         copy = deepcopy(plan)

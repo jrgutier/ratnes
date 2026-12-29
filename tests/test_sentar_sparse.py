@@ -103,6 +103,22 @@ class TestSparseClock(unittest.TestCase):
 
 
 class TestWeakSignals(unittest.TestCase):
+    def test_optional_audio_abstains_quietly_without_hiding_required_errors(self):
+        from unittest.mock import patch
+        from tools.sentar.smb_audio import spectra
+        scenes = [dict(points=readings())]
+        before = deepcopy(scenes)
+        error = subprocess.CalledProcessError(1, ["ffmpeg"], stderr=b"no audio")
+        with patch.object(smb_cues, "takeoffs", return_value=range(12)), \
+                patch("subprocess.run", side_effect=error) as decode:
+            status = smb_cues.measure(scenes, "silent.mp4", 0.)
+            self.assertEqual(status, dict(reason="no decodable soundtrack"))
+            self.assertEqual(decode.call_args.kwargs["stderr"], subprocess.PIPE)
+            with self.assertRaises(subprocess.CalledProcessError):
+                spectra(path="silent.mp4")
+            self.assertIsNone(decode.call_args.kwargs["stderr"])
+        self.assertEqual(scenes, before)
+
     def test_reject_static_background_and_accumulate_moving_hits(self):
         rows = readings()[:10]
         shots = []
@@ -963,6 +979,36 @@ class TestLandingAndSwimming(unittest.TestCase):
 
 
 class TestTiedPhases(unittest.TestCase):
+    def test_distant_false_projectile_cannot_veto_a_supported_wait(self):
+        from unittest.mock import patch
+        # A missing object costs 1024 in the raw sum. Two distant
+        # lookalikes can therefore win despite matching nothing.
+        bad = dict(boot=26, loss=190, residuals=[-90, -70, 10, 10, 10])
+        good = dict(boot=47, loss=2051, residuals=[None, None, 1, 1, 1])
+        trial = dict(trials=[bad, good], best_loss=190)
+        marks = [[t, -24, 32, 40] for t in range(1, 6)]
+        with patch.object(smb_route, "phase", side_effect=lambda *args: (26, deepcopy(trial))):
+            with self.assertRaises(smb_track.Miss):
+                smb_follow.confirm(None, 26, b"", marks)
+            result = smb_follow.confirm(None, 47, b"", marks)
+            self.assertEqual(result["matched"], 3)
+            self.assertEqual(result["fallback"]["uncorroborated"], [26])
+            self.assertEqual(result["trials"], trial["trials"])
+            self.assertEqual(result["fallback"]["exhausted"], [])
+            # A credible third delay must still be considered.
+            trial["trials"].append(dict(boot=68, loss=300, residuals=[0, 1, 2, 200, 97]))
+            with self.assertRaises(smb_track.Miss):
+                smb_follow.confirm(None, 47, b"", marks)
+
+    def test_weak_raw_winner_needs_a_strict_majority_to_overrule(self):
+        from unittest.mock import patch
+        a = dict(boot=26, loss=60, residuals=[10]*6)
+        b = dict(boot=47, loss=3072, residuals=[0, 0, 0, None, None, None])
+        marks = [[t, -24, 32, 40] for t in range(1, 7)]
+        with patch.object(smb_route, "phase", return_value=(26, dict(trials=[a, b], best_loss=60))):
+            with self.assertRaises(smb_track.Miss):
+                smb_follow.confirm(None, 47, b"", marks)
+
     def test_independent_scout_discards_keys_and_requires_full_confirmation(self):
         from unittest.mock import patch
 
@@ -1101,6 +1147,55 @@ class TestTiedPhases(unittest.TestCase):
 
 
 class TestOcclusionRecovery(unittest.TestCase):
+    def test_soft_search_leaves_counter_and_scroll_penalties_intact(self):
+        state = bytes(2070)
+        for strength in (499, 500, 548, 900):
+            p = [1, 1, 4, 9, 2, 3, 100, 7, strength, -92]
+            blank = p[:]
+            blank[8] = -1
+            common = smb_track.score(state, blank, "score", blank)
+            self.assertGreater(common, 32.)
+            normal = smb_track.picture_cost(state, p, "score", p, False)
+            soft = smb_track.picture_cost(state, p, "score", p, True)
+            self.assertTrue(soft >= common)
+            self.assertAlmostEqual(soft-common, (normal-common)*smb_track.SOFT_POSE)
+            self.assertEqual(smb_track.scored_pose(p), normal > common)
+
+    def test_soft_pose_can_keep_a_camera_match_and_restore_every_cost(self):
+        class Jitter(TwoExits):
+            def step(self, state, pad):
+                if not state[0x770]:
+                    return super().step(state, pad)
+                c = bytearray(state)
+                c[9] += 1
+                c[14], c[0x86], c[0x217], c[0x214] = 8, 60, 60, 144
+                if c[9] == 50:
+                    # Several alternatives fit the biased pose but all
+                    # leave the camera one pixel short.
+                    c[0x57] = 4*(pad % 4)
+                    if pad & 128:
+                        c[0x71c] = 1
+                    else:
+                        c[0x217] = 66
+                if c[9] == 60 and c[0x71c]:
+                    c[14], c[0x7e2] = 5, 1
+                return bytes(c)
+
+        lift = Jitter()
+        seed, _ = start_game(lift, 0)
+        rows = [[i, i, 60, 145, 0, 0, 0, 300, 980, 0] for i in range(2, 50, 2)]
+        rows.append([50, 50, 66, 145, 1, 0, 0, 300, 980, 0])
+        job = dict(level=11, goal="flag", end=68, mode="score", width=1,
+                   timer=300, coins=0, score=10, signals=[])
+        before = deepcopy(rows)
+        beam = smb_track.Beam(lift, seed, 1, job, rows)
+        (keys, report), = beam.solve(None)
+        self.assertEqual(report["strategy"], "soft")
+        self.assertTrue(keys[49] & 128)
+        self.assertLess(report["proposal_loss"], report["loss"])
+        self.assertAlmostEqual(report["loss"], beam.flag_loss(keys), places=4)
+        self.assertEqual(rows, before)
+
     def test_reachable_pipe_can_still_be_a_poor_fit(self):
         from unittest.mock import patch
         # The fake lift keeps x=60, including at full speed. All

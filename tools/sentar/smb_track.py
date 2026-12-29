@@ -14,6 +14,7 @@ from .smb_search import A, CHANGES, DOWN, ENTER, LAND, RUN, choose, jump, signed
 from .smb_tempo import transition
 
 DESCENT = tuple(p for p in ENTER if p & DOWN)
+SOFT_POSE = .25  # Search prior only. Final scoring always restores the full cost.
 
 
 class Miss(ValueError):
@@ -41,6 +42,11 @@ def valid(c, job):
 
 def moving(a):
     return a[8] >= 550 and 7 <= a[3] <= 198
+
+
+def scored_pose(row):
+    """Use the sparse pose threshold in smb_beam.error even for weak hits."""
+    return row[8] >= 500 and row[3] <= 198
 
 
 def speed_at(rows, i):
@@ -213,7 +219,7 @@ def stationary_clutter(rows):
     persistent patch in world space. Otherwise a genuine stop, or a
     single bad reading just before it, could erase a long track.
     """
-    hits = [v for v in rows if v[8] >= 500 and v[3] <= 198]
+    hits = [v for v in rows if scored_pose(v)]
     masked = []
     i = 3
     while i < len(hits):
@@ -245,7 +251,7 @@ def consistent_poses(rows):
     """
     # Use the same threshold as the pose cost in smb_beam.error.
     # A weak match below moving()'s threshold can still affect pruning.
-    hits = [v for v in rows if v[8] >= 500 and v[3] <= 198]
+    hits = [v for v in rows if scored_pose(v)]
     previous, scores, best = [], [], [0]
     for i, p in enumerate(hits):
         # Cap one confident but wrong match. These velocity gates only
@@ -366,7 +372,17 @@ def score_sound(lift, state, start, path, audio, water=None):
     return loss
 
 
-def expand(lift, front, job, t, travel, picture, audio, active, wide, water=None):
+def picture_cost(c, obs, mode, later, soft):
+    """Temper only position and facing, preserving scroll and counter costs."""
+    full = score(c, obs, mode, later)
+    if not soft or obs[8] < 500:
+        return full
+    hidden = obs[:]
+    hidden[8] = -1
+    return SOFT_POSE*full + (1-SOFT_POSE)*score(c, hidden, mode, later)
+
+
+def expand(lift, front, job, t, travel, picture, audio, active, wide, water=None, soft=False):
     """One completed handler. Score observations only once at their assigned tick."""
     mode = job["mode"]
     cue = water.get(t) if water else audio.get(t)
@@ -397,7 +413,7 @@ def expand(lift, front, job, t, travel, picture, audio, active, wide, water=None
             if mode == "swim" and pad & A and not old & A:
                 loss += .65
             if picture and active:
-                loss += score(c, picture[0], mode, picture[1])
+                loss += picture_cost(c, picture[0], mode, picture[1], soft)
             if active and (c[14] in (2, 3, 5) or c[0x770] == 2):
                 if valid(c, job) and ("destination" not in job or
                                       advance(lift, c, bytes(51))[0x750] == job["destination"]):
@@ -587,7 +603,7 @@ class Beam:
             direction = travel.get(t, (True, False))
             candidates, ends, work = expand(self.lift, front, self.job, t, direction,
                                             self.pictures.get(t), audio, t >= self.origin, wide,
-                                            None if visual else self.water)
+                                            None if visual else self.water, strategy == "soft")
             self.work += work
             if ends:
                 collect(self.lift, ends, variants, self.job, t, self.pictures)
@@ -660,14 +676,28 @@ class Beam:
             stats["loss"] = round(stats["loss"]+penalty, 5)
         return sorted(result, key=lambda pair: pair[1]["loss"])
 
-    def restore_poses(self, path, masked):
+    def soft_search(self):
+        """A coherent but biased sprite track can also prune the right branch.
+
+        Reduce the influence of that one channel during proposal, then
+        compare the surviving paths using all the original observations.
+        """
+        result = self.run(self.first, "soft")
+        for path, stats in result:
+            stats["pose_weight"] = SOFT_POSE
+            stats["proposal_loss"] = stats["loss"]
+            discount = (1-SOFT_POSE)*self.restore_poses(path)
+            stats["loss"] = round(stats["proposal_loss"]+discount, 5)
+        return sorted(result, key=lambda pair: pair[1]["loss"])
+
+    def restore_poses(self, path, masked=None):
         state = self.first[1][0][1]
         omitted = 0.
         for tick, pad in enumerate(path, self.start):
             state = self.lift.step(state, pad)
             if tick >= self.origin and tick in self.pictures:
                 obs, later = self.pictures[tick]
-                if obs[0] in masked:
+                if masked is None or obs[0] in masked:
                     hidden = obs[:]
                     hidden[8] = -1
                     omitted += score(state, obs, self.job["mode"], later)
@@ -717,6 +747,8 @@ class Beam:
             more = self.occluded()
             if more and (not result or more[0][1]["loss"] < result[0][1]["loss"]):
                 result = more
+        if not result and any(scored_pose(p) for p in self.rows):
+            result = self.soft_search()
         if not result:
             stopped(self.end_front, self.job, self.finish)
         return [(keys, dict(stats, expanded=self.work, trials=self.trials, recovered=failed))

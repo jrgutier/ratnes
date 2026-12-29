@@ -50,7 +50,7 @@ def signature(block):
     return sum(1 << j for j in peaks if power[j] >= threshold)
 
 
-def spectra(path=None, pcm=None, interval=None):
+def spectra(path=None, pcm=None, interval=None, *, capture_errors=False):
     args = (["-i", str(Path(path).resolve())] if path is not None else
             ["-f", "s16le", "-ar", "48000", "-ac", "1", "-i", "pipe:0"])
     if interval is not None:
@@ -58,7 +58,8 @@ def spectra(path=None, pcm=None, interval=None):
         args = ["-ss", str(first), *args, "-t", str(duration)]
     data = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", *args, "-map", "0:a:0",
                            "-ar", "8000", "-ac", "1", "-f", "s16le", "pipe:1"],
-                          stdout=subprocess.PIPE, input=pcm, check=True).stdout
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE if capture_errors else None,
+                          input=pcm, check=True).stdout
     samples = array("h", data)
     if sys.byteorder != "little":
         samples.byteswap()

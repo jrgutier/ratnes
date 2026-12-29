@@ -102,7 +102,9 @@ def measure(scenes, path, origin):
     start = max(0, int(origin)-1)
     seconds = ceil(origin-start + scenes[-1]["points"][-1][1]/RATE) + 1
     try:
-        masks = spectra(path=path, interval=(start, seconds))
+        # Silent footage is valid here. Record the abstention in metadata
+        # instead of printing a fatal-looking decoder error to the user.
+        masks = spectra(path=path, interval=(start, seconds), capture_errors=True)
     except CalledProcessError:
         return dict(reason="no decodable soundtrack")
     peaks, report = detect(scenes, masks, origin-start)

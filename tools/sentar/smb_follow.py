@@ -127,6 +127,32 @@ def contenders(trial):
     return waits[:4]
 
 
+def fallback(trial, chosen, exhausted):
+    """Check both residual size and support before overruling raw loss.
+
+    With the raw missing-object cost, an arbitrarily distant lookalike
+    can beat a wait explaining most of the observations. Never give a
+    delay with too few matches to pass confirmation an unconditional veto.
+    """
+    available = [q for q in trial["trials"] if q["boot"] not in exhausted]
+    plausible = [q for q in close_trials(trial) if q["boot"] not in exhausted]
+    blocked = "later projectile sightings favor a competing start phase"
+    if chosen not in plausible or capped_loss(chosen) != capped_loss(plausible[0]):
+        raise Miss(blocked)
+    result = dict(exhausted=list(exhausted), loss=chosen["loss"],
+                  capped=capped_loss(chosen), boot=chosen["boot"])
+    if any(q["loss"] == trial["best_loss"] for q in available):
+        # An untried raw winner is a stronger challenge than a failed
+        # entrance. Require a majority, plus the lowest raw cost among
+        # all supported waits, including those outside the shortlist.
+        count = len(chosen["residuals"])
+        better = [q for q in available if q["loss"] < chosen["loss"]]
+        if 2*matches(chosen) <= count or any(matches(q) >= max(3, count//2) for q in better):
+            raise Miss(blocked)
+        result["uncorroborated"] = [q["boot"] for q in better]
+    return result
+
+
 def confirm(lift, delay, path, marks, exhausted=()):
     """Rank with the entire generated path, including late launcher tracks."""
     from .smb_route import phase
@@ -138,16 +164,7 @@ def confirm(lift, delay, path, marks, exhausted=()):
     if chosen is None or matches(chosen) < max(3, len(marks)//2):
         raise Miss("later projectile sightings do not corroborate the start phase")
     if chosen["loss"] != trial["best_loss"]:
-        # Only consider the robust alternative when all raw winners
-        # actually failed a room search. An exhausted beam is not a
-        # proof of impossibility. Identify this exception explicitly.
-        winners = [q for q in trial["trials"] if q["loss"] == trial["best_loss"]]
-        plausible = [q for q in close_trials(trial) if q["boot"] not in exhausted]
-        if (any(q["boot"] not in exhausted for q in winners) or chosen not in plausible
-                or capped_loss(chosen) != capped_loss(plausible[0])):
-            raise Miss("later projectile sightings favor a competing start phase")
-        trial["fallback"] = dict(exhausted=list(exhausted), loss=chosen["loss"],
-                                 capped=capped_loss(chosen), boot=delay)
+        trial["fallback"] = fallback(trial, chosen, exhausted)
     return dict(matched=matches(chosen), total=len(marks), **trial)
 
 

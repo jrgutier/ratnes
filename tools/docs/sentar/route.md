@@ -206,10 +206,14 @@ other releases may need a different model.
    the whole launcher room. A wait still has to tie or beat every
    competitor on the full set of sightings for its generated path.
    Check `phase.contenders` and `phase.selected` when several survived
-   the first comparison. The one exception to winning on raw loss is
-   recorded under `phase.full.fallback`. All raw winners must have failed
-   the room search. The replacement must win the capped comparison among
-   remaining plausible waits and still pass the full agreement check.
+   the first comparison. Exceptions to winning on raw loss appear in
+   `phase.full.fallback`. A replacement must win the capped comparison
+   among remaining plausible waits and pass the full agreement check.
+   If any raw winner has yet to fail a room search, the replacement
+   must also match a strict majority. Every remaining wait with a lower
+   raw loss must have too few matches to pass confirmation. These waits
+   appear in `uncorroborated`. A distant false detection can otherwise
+   win over a missing object even when it matches no measured positions.
    Search exhaustion cannot establish that a different wait was impossible.
    With no track, the start remains provisional.
 
@@ -315,6 +319,24 @@ goal. The solver adds back the cost of every ignored pose it passed
 before comparing candidates. Look for `occlusion` in `trials` and the
 source indices in `masked_pictures`. The final audit always uses the
 original recording.
+
+### Persistent errors in the sprite position
+
+Even a smooth track can be biased. A turn, blur or a different walk
+animation can shift the best matching position by a few pixels. After
+the other room searches fail, the `soft` trial uses one quarter of the
+usual weight for position and facing. It keeps the full costs for
+scroll, counters, control changes and sound. The game still has to reach
+the required exit. Sentar adds back the omitted part of every pose cost
+before ranking surviving candidates. `proposal_loss` is the temporary
+cost, `pose_weight` records the search weight and `loss` gives the full
+cost. A path discarded during the search can still be missed.
+
+This use of a broader search score followed by full scoring is inspired
+by [annealed particle filtering](https://www.robots.ox.ac.uk/~lav/Papers/deutscher_etal_cvpr2000/deutscher_etal_cvpr2000.pdf).
+Sentar uses a deterministic beam. A silent recording can still be
+searched. Look for the reason in `metadata.json` under `sound_cues`
+when the optional decoder finds no usable audio.
 
 ### Swim timing
 

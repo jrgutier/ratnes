@@ -84,7 +84,7 @@ def measure(scenes, path, origin):
         args = ["ffmpeg", "-v", "error", "-nostdin", "-ss", str(first),
                 "-i", str(Path(path).resolve()), "-t", str(duration), "-map", "0:a:0",
                 "-ar", str(HZ), "-ac", "1", "-f", "s16le", "pipe:1"]
-        pcm = subprocess.check_output(args)
+        pcm = subprocess.check_output(args, stderr=subprocess.PIPE)
     except subprocess.CalledProcessError:
         return dict(report, reason="no decodable soundtrack")
     stats = correlate(pcm, [sample(t) for t in seeds], sample(rows[0][1]), sample(rows[-1][1]))

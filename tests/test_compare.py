@@ -615,6 +615,23 @@ class TestSupportedMappers(unittest.TestCase):
         with self.assertRaises(ValueError):
             boot_sweep.parse_mappers("5,98")
 
+    def test_load_supported_roms_includes_zip_member(self):
+        import commercial
+        with tempfile.TemporaryDirectory() as folder:
+            zip_path = os.path.join(folder, "pack.zip")
+            with open(zip_path, "wb") as f:
+                f.write(b"PK")
+            index_path = os.path.join(folder, "index.tsv")
+            with open(index_path, "w", encoding="utf-8") as f:
+                f.write("zip\tfile\tmapper\tprg_kib\tchr_kib\theader\tbattery\tmd5_body\tsha1_body\tsha1_file\n")
+                f.write("pack.zip\ta.nes\t0\t16\t8\tines\t\t0\t0\t11111111aaaa\n")
+                f.write("pack.zip\tb.nes\t78\t128\t128\tines\t\t0\t0\t22222222bbbb\n")
+            rows = commercial.load_supported_roms(index_path, folder)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["local_rom"], zip_path + ":a.nes")
+            self.assertEqual(rows[0]["builder_rom"], "/games/nes-zips/pack.zip:a.nes")
+            self.assertEqual(rows[1]["builder_rom"], "/games/nes-zips/pack.zip:b.nes")
+
 
 class TestSmbEndCondition(unittest.TestCase):
     """The verdict is the strict end condition of docs/optimality.md:

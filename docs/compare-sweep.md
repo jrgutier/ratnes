@@ -4,8 +4,10 @@
 > nothing and removes no `UNPINNED` mark. Disagreements are leads; hardware test ROMs and hardware
 > documentation settle who is right.
 
-> **Newest result.** [Section 0.9](#09-both-clocks-matched-107-published-runs-and-41-other-movies-2026-12-23),
-> with the clocks of both emulators matched to the dot. The tables of Section 0 are older and stay for their analyses.
+> **Newest results.** [Section 0.9](#09-both-clocks-matched-107-published-runs-and-41-other-movies-2026-12-23)
+> for published movies with both clocks matched to the dot, and
+> [Section 0.11](#011-all-games-boot-sweep-2026-12-29-2182-roms-across-132-mappers)
+> for the full commercial boot sweep (**2,181 / 2,182** booted across **132** mappers; **1,702 / 1,702** on the round-2 16-mapper set). The earlier tables of Section 0 and Section 4 stay for their analyses.
 
 > **Scope.** Section 0 is sweep 3 (December 2026): all 64 published runs, the 7 commercial
 > rechecks, the 25 long publications and the 2 skipped publications that turned out runnable,
@@ -921,6 +923,43 @@ repositories rarely say whether a file ever worked on a console, or on which rev
 only a later revision than the file's; and each file was tried from one power-on state, while a console starts in any.
 Several files are attempts at the same run.
 
+### 0.11 All-games boot sweep (2026-12-29: 2,182 ROMs across 132 mappers)
+
+> Counts only — no commercial game names, filenames, hashes, or internals appear in this
+> section. Private per-game JSONL results and Mesen triage live under `~/.cache/ratnes/work/sweep4_boot/`.
+
+Using `tools/compare/sweep/boot_sweep.py` and `tools/compare/sweep/builder_boot.py`
+(`ratnes-fast` built on `58243094`, `max_workers=2`, 600 frames per ROM: 300 idle then Start held
+1 frame every 60 frames), every ROM in `index.tsv` across all **132** mappers present in the
+library (out of 607 supported mapper numbers) was swept with the same startup-refusal, crash,
+timeout (`60 s`), pipe-error, and `ram_changes_after_frame2` checks as round 2 (Section 4). All
+`14` ROMs whose internal RAM did not change after frame 2 were triaged locally against Mesen 2.1.1
+(exact SHA-1 check on frames 2 and 599): `13` were genuinely static in both emulators (matching
+Mesen bit-for-bit on both frames 2 and 599), and `1` was stuck in `ratnes` only.
+
+| Subset | Mappers | Total | Booted | Active RAM | Static (both) | Stuck (ratnes) | Refused | Crash | Timeout | Error |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Round-2 16-mapper set (`0–4, 7, 11, 13, 21–25, 34, 66, 69, 71`) | 16 | 1,702 | **1,702** | 1,697 | 5 | 0 | 0 | 0 | 0 | 0 |
+| Additional mappers added since round 2 | 116 | 480 | **479** | 471 | 8 | 1 | 0 | 0 | 0 | 0 |
+| **All library ROMs** | **132** | **2,182** | **2,181** | **2,168** | **13** | **1** | **0** | **0** | **0** | **0** |
+
+Summary: **2,182 / 2,182** exited cleanly after 600 frames (`0` refused, `0` crashes / `SIGILL`,
+`0` timeouts, `0` pipe errors), and **2,181 / 2,182** (`99.95%`) booted cleanly (`2,168` active +
+`13` static-in-both matching Mesen 2.1.1 bit-for-bit on frames 2 and 599).
+
+- **Round-2 16-mapper set: 1,702 / 1,702 (`100%`) booted.** All five round-2 failures (1 refused
+  iNES 1.0 0-PRG image on mapper 0, 2 stuck on pre-render dot-1 warm-up across mappers 0 and 3,
+  and 2 stuck 512 KiB MMC1/SUROM images on mapper 1) now boot with active RAM (`0` refused, `0`
+  stuck; the 5 remaining static ROMs — 2 on mapper 0, 1 on mapper 1, 1 on mapper 3, 1 on mapper 4
+  — match Mesen 2.1.1 bit-for-bit on frames 2 and 599).
+- **116 additional mappers: 479 / 480 booted (`0` refused, `0` crashes).** All `104` mappers with
+  no static or stuck entries booted `100%` active, including all `25 / 25` mapper-5 (MMC5) ROMs.
+  The `8` static-in-both ROMs (2 on mapper 19, 1 on mapper 139, 3 on mapper 185, 2 on mapper 206)
+  match Mesen 2.1.1 bit-for-bit on frames 2 and 599.
+- **1 open boot lead (mapper 206):** `1` of `37` mapper-206 ROMs has static RAM after frame 2 in
+  `ratnes` while Mesen 2.1.1 shows active RAM at both its default start and `--mesen-start ratnes`
+  (investigated as a follow-up lead; not fixed in this pass).
+
 ### 0.7 Boot sweep: the mappers left out before, and the earlier boot leads
 
 58 cartridge images, 600 frames each with no input, at both starts: every library image on
@@ -1385,7 +1424,7 @@ first differing frame or match count.
 | StarTropics (USA) | 4 | 600 | `diverges` | 598/600 | 5 | yes | `interrupt` @ `25351` | Phase + stale `.sav` |
 | A Nightmare on Elm Street (USA) | 7 | 600 | `blip_only` | 599/600 | 518 | yes | — | Match (`identical`/`stack`/`blip`) |
 
-## 4. All-games boot sweep (round 2: 1,702 ROMs across 16 supported mappers)
+## 4. All-games boot sweep (round 2: 1,702 ROMs across 16 supported mappers; historical, superseded by Section 0.11)
 
 > Counts only — no commercial game names, filenames, hashes, or internals appear in this
 > section. Private per-game JSONL results live under `~/.cache/ratnes/work/sweep2/`.

@@ -72,12 +72,14 @@ def load_supported_roms(index_path: str, zips_dir: str) -> List[dict]:
             lp = os.path.join(zips_dir, zn)
             if not os.path.exists(lp):
                 continue
+            member = row.get("file", "")
+            suffix = f":{member}" if member else ""
             rows.append({
                 "id": make_slug(zn, m, row["sha1_file"]),
                 "mapper": int(m),
                 "zip": zn,
-                "local_rom": lp,
-                "builder_rom": "/games/nes-zips/" + zn,
+                "local_rom": lp + suffix,
+                "builder_rom": "/games/nes-zips/" + zn + suffix,
                 "prg_kib": int(row["prg_kib"]),
                 "chr_kib": int(row["chr_kib"]),
                 "header": row["header"],

@@ -433,6 +433,38 @@ eliminate this extra proposal. The earlier path remains available.
 `motion.arc_trials`, `motion.sound_vetoes` and the `ordered_edges` field
 of an accepted edit describe this search.
 
+### A sprint can hide an earlier mistake
+
+Two paths at full speed can have the same screen coordinates for
+hundreds of updates. If their positions differ by a fraction of a pixel,
+they may reach the flag differently. Moving just the last jump can fix
+its height but spoil the measured countdown.
+
+With pose labels and a jump sound, Sentar checks for a final jump where
+the takeoff differs from the sound by at least 0.65 updates and two or
+more strong sightings miss the expected height by at least three pixels.
+It can revisit the last slowdown, trying different directions while
+keeping the A schedule there. It saves the best approach in each
+fractional position and speed group. This uses ideas from
+[MAP-Elites](https://arxiv.org/abs/1504.04909) and
+[ancestor sampling](https://arxiv.org/abs/1401.0604) in a deterministic
+search. The grouping only selects paths to try. It cannot prove that a
+discarded path has the same future.
+
+For up to 32 approaches the search keeps the intervening sprint inputs
+unchanged. On that stretch, the simulated sprite list, HUD fields,
+camera, mode and sound request must match the prior replay on every
+update, even between recorded pictures. Each measured projectile
+position is checked again. Sightings in a window where controls would
+change exclude the proposal. The new jump must reach the same flag
+award on the same update, hit the measured bonus and scroll, lower
+the motion cost and rejoin the entire lift before the next room. See
+`sprints` in the refinement report for the number of distinct arrivals,
+the costs and any accepted change. The rest of the replay still needs
+verification from power-on.
+
+### Underwater refinement
+
 When swim audio and enough image patches are available, the same pass
 also tries both states of A throughout the swim. It keeps the other
 buttons fixed. A change must improve the combined cost, preserve or

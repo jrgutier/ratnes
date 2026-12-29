@@ -964,6 +964,91 @@ class TestTimeBonus(unittest.TestCase):
         self.assertNotIn("rejoined", self.reports[0]["countdown"])
 
 
+class SprintLift:
+    """An early turn leaves a hidden fraction until the next flag."""
+    reset = bytes(2070)
+
+    def __init__(self, sticky=False, shot=False, ghost=False):
+        self.sticky, self.shot, self.ghost = sticky, shot, ghost
+
+    def step(self, state, pad):
+        c = bytearray(state)
+        t = c[0] = state[0]+1
+        c[14], c[0x770] = 8 if t < 114 else 4 if t < 120 else 5, 1
+        if t == 40:
+            c[0x400] = 16 if pad == 130 else 0
+        if t == 73 and c[0x400]:
+            if self.shot:
+                c[15], c[22], c[30], c[207], c[88] = 1, 51, 1, 104, 2
+            if self.ghost:
+                c[0x2ff] = 1
+        if t < 114 and not c[-1] and pad & 1:
+            c[-1], c[0x1d], c[0x9f] = t, 1, 251
+        c[0x217], c[0x214] = 60, 144
+        if c[-1] and t < 114:
+            c[0x214] -= 5*(t-c[-1]+1)
+        on_time = c[-1]+bool(c[0x400]) == 101
+        bonus = int(t >= 136 or (t == 135 and on_time))
+        c[0x7de:0x7e3] = bytes([0, 0, 1, 0, 5*bonus])
+        c[0x7f9], c[0x7fa] = divmod(20-bonus, 10)
+        if t == 150 and not self.sticky:
+            c[-1] = c[0x400] = 0
+        return bytes(c)
+
+
+class TestSprint(unittest.TestCase):
+    def setUp(self):
+        self.path = bytes([130]*39+[2]+[130]*60+[131]*5+[130]*9+[0]*66)
+        self.rooms = [dict(level=11, accepted=120, origin=1, base=0,
+                           countdown=dict(target=135, scroll=0)), dict(origin=170)]
+        self.observations = [[i, t, 60, 145, 0, 0, 1000, 20, 950, 0]
+                             for i, t in enumerate(range(1, 145, 3))]
+        for row in self.observations:
+            if 100 <= row[1] < 114:
+                row[3] -= 5*(row[1]-99)
+        self.track = dict(rooms=[dict(level=11, goal="flag", score=1000, timer=20, coins=0,
+                                      size=len(self.observations))],
+                          width=16, signals=[[100.1, .9]], marks=[[73, 2, 112, 0]])
+
+    def solve(self, lift, settle=172):
+        from tools.sentar.smb_sprint import refine
+        return refine(lift, lift.reset, self.path, (self.track, self.observations), self.rooms,
+                      {v[1]: v for v in self.observations}, settle)
+
+    def test_cross_a_long_sprint_and_recheck_each_observed_projectile(self):
+        lift = SprintLift()
+        before = deepcopy((self.track, self.rooms, self.observations))
+        revised, attempts = self.solve(lift)
+        self.assertEqual((self.track, self.rooms, self.observations), before)
+        self.assertEqual(len(revised), len(self.path))
+        self.assertEqual(revised[39], 130)
+        self.assertEqual(revised[40:93], self.path[40:93])
+        self.assertTrue(revised[99] & 1)
+        self.assertEqual(advance(lift, lift.reset, revised), advance(lift, lift.reset, self.path))
+        info, = attempts
+        self.assertGreaterEqual(info["positions"], 2)
+        self.assertEqual((info["takeoff"], info["rejoined"], info["projectiles"]), (100, 150, 1))
+        self.assertLess(info["after"], info["before"])
+
+    def test_do_not_lose_any_sighting_or_change_hidden_suffix(self):
+        for lift in (SprintLift(shot=True), SprintLift(sticky=True), SprintLift(ghost=True)):
+            self.assertEqual(self.solve(lift)[0], self.path)
+        self.assertEqual(self.solve(SprintLift(), 118)[0], self.path)
+        self.track["marks"][0][0] = 40
+        self.assertEqual(self.solve(SprintLift()), (self.path, []))
+
+    def test_need_detections_and_sound(self):
+        self.track["signals"] = []
+        self.assertEqual(self.solve(SprintLift()), (self.path, []))
+        self.track["signals"] = [[100.9, .9]]
+        self.assertEqual(self.solve(SprintLift()), (self.path, []))
+        self.track["signals"] = [[100.1, .9]]
+        for r in self.observations:
+            if r[1] != 103:
+                r[8] = -1
+        self.assertEqual(self.solve(SprintLift()), (self.path, []))
+
+
 class TestHudAudit(unittest.TestCase):
     def test_three_comparisons_separate_missing_evidence(self):
         from unittest.mock import patch

@@ -239,6 +239,28 @@ def stage(lift, initial, seed, prefix, job, targets, signals=()):
     return clip(lift, seed, prefix, job)
 
 
+def refine_motion(lift, initial, path, track, rooms, job, measurements, stats):
+    """Compare long approaches and swim strokes using the same pose loss."""
+    from .smb_sprint import refine as sprint
+    from .smb_swim import refine as swim
+
+    targets = motion_targets(job, measurements)
+    settle = job.get("settle", 360)
+    gain = 0.
+    if job.get("poses"):
+        path, trials = sprint(lift, initial, path, track, rooms, targets, settle)
+        if trials:
+            stats["sprints"] = trials
+            gain += sum(s["before"]-s["after"] for s in trials if "rejoined" in s)
+    path, checks = swim(lift, initial, path, track[0], rooms, targets, settle)
+    if checks:
+        stats["swim"] = checks
+        gain += sum(s["before"]["motion"]-s["after"]["motion"] for s in checks if "after" in s)
+    stats["loss"] = round(stats["loss"]-gain, 4)
+    validate(path)
+    return path
+
+
 class Route:
     """A replayable prefix. Only search methods can extend it."""
 
@@ -287,15 +309,8 @@ class Route:
         if self.track and method in ("retime", "start"):
             from .smb_follow import recheck
             if method == "retime" and job.get("motion"):
-                from .smb_swim import refine as swim
-                result.history, checks = swim(lift, result.initial, result.history, self.track[0],
-                                              self.reports[0]["rooms"], motion_targets(job, targets),
-                                              job.get("settle", 360))
-                if checks:
-                    stats["swim"] = checks
-                    gain = sum(s["before"]["motion"]-s["after"]["motion"] for s in checks if "after" in s)
-                    stats["loss"] = round(stats["loss"]-gain, 4)
-                    validate(result.history)
+                result.history = refine_motion(lift, result.initial, result.history, self.track,
+                                               self.reports[0]["rooms"], job, targets, stats)
             stats["recheck"] = recheck(lift, result.initial, result.delay, result.history,
                                        self.track, self.reports[0])
         result.current = advance(lift, result.initial, result.history)

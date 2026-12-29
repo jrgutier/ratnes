@@ -136,10 +136,11 @@ def first_frame(opts):
     return width, height, data[match.end():]
 
 
-def locate(bank, w, h, pixels):
+def locate(bank, w, h, pixels, quiet=False):
     reference = base64.b64decode(bank.pop("opening"), validate=True)
     cmd = ["node", str(Path(__file__).with_name("smb_camera.js")), str(w), str(h)]
-    data = subprocess.check_output(cmd, input=reference + pixels)
+    data = subprocess.check_output(cmd, input=reference + pixels,
+                                   stderr=subprocess.PIPE if quiet else None)
     estimate = json.loads(data)
     check_camera(estimate["crt"])
     return estimate
@@ -184,10 +185,19 @@ def measure(opts, folder, ratnes):
     if "crt" in guide and opts.locate_screen:
         raise ValueError("--locate-screen replaces a precomputed CRT calibration")
     bank = calibrate(opts, ratnes)
+    selection = None
     if not automatic:
         bank.pop("projectile", None)
     if opts.locate_screen:
-        estimate = locate(bank, *first_frame(opts))
+        if getattr(opts, "find_attempt", False):
+            from .smb_attempt import find
+            estimate, selection = find(opts, bank)
+            bank.pop("opening")
+            opts.skip = selection["first"]
+            opts.frames = selection["last"]-opts.skip+1
+            guide.update(origin=opts.skip, frames=opts.frames)
+        else:
+            estimate = locate(bank, *first_frame(opts))
         guide["crt"] = estimate["crt"]
         dump(folder / "camera.json", estimate)
         if not opts.quiet:
@@ -211,6 +221,8 @@ def measure(opts, folder, ratnes):
         opts.frames = len(rows)
         scenes = survey(rows)
         meta.update(mode="automatic", rooms=[g["level"] for g in scenes])
+        if selection:
+            meta["selection"] = selection
         if eligible(scenes) and sink.origin is not None and not opts.raw:
             from .smb_cues import measure as sound_cues
             meta["sound_cues"] = sound_cues(scenes, opts.video, sink.origin)

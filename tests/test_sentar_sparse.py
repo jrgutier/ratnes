@@ -378,3 +378,60 @@ class TestLocalSearch(unittest.TestCase):
         self.assertEqual(rejoin_limit(run), 150)
         run["stages"][0]["rooms"] = [dict(accepted=50), dict(origin=85)]
         self.assertEqual(rejoin_limit(run), 85)
+
+
+class TestAttemptSelection(unittest.TestCase):
+    def test_sky_proposals_skip_flash_and_require_a_stable_interval(self):
+        from tools.sentar.smb_attempt import rises
+        areas = [0]*32+[3020]+[1700]*38+[0]*35+[3020]+[2510]*47
+        self.assertEqual(list(rises(areas)), [33, 107])
+        self.assertEqual(list(rises([2500]*20)), [0])
+        self.assertEqual(list(rises([0, 0, 0, 1950]*30)), [])
+        self.assertEqual(list(rises([10]*42)), [])
+
+    def test_amend_camera_only_after_repeated_timer_readings(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from tools.sentar import smb_attempt, smb_screen
+        def digit(k):
+            return [980 if j == k else 40 for j in range(10)]
+        screen = dict(hud=dict(w=[digit(1), digit(1)], t=[digit(i) for i in (4, 0, 0)]))
+        blank = dict(hud=dict(w=[digit(1), digit(1)], t=[digit(i) for i in (3, 2, 1)]))
+        opts = SimpleNamespace(skip=0, video="demo")
+        with (patch.object(smb_attempt, "propose", return_value=[2, 40]),
+              patch.object(smb_screen, "first_frame", return_value=()),
+              patch.object(smb_screen, "locate", return_value={}),
+              patch.object(smb_attempt, "probe", side_effect=[[screen, blank], [screen]*8])):
+            i, _, result = smb_attempt.opening(opts, {})
+        self.assertEqual((i, opts.skip, result["opening_hits"]), (40, 0, 8))
+        self.assertEqual(result["tried"], [2, 40])
+
+    def test_end_requires_final_timer_hold_and_subsequent_camera_movement(self):
+        from tools.sentar.smb_attempt import ending
+        rows = [[i, 3*i, min(i, 65)+147, 126, 500+max(i-100, 0),
+                 6, 50, max(300, 310-i//6), 950, 0] for i in range(180)]
+        timer = [[i*6, 310-i] for i in range(11)]
+        scene = dict(level=84, points=rows, events=dict(timer=timer))
+        # Move several pixels per picture until the hold.
+        for p in rows[:65]:
+            p[3] += 4*(65-p[0])
+        self.assertEqual(ending(scene)["last"], 65)
+        with self.assertRaisesRegex(ValueError, "held pose"):
+            ending(dict(scene, points=rows[:96]))
+        with self.assertRaisesRegex(ValueError, "countdown"):
+            ending(dict(scene, events=dict(timer=timer[-4:])))
+        with self.assertRaisesRegex(ValueError, "countdown"):
+            ending(dict(scene, level=81))
+
+    def test_automatic_selection_never_overrides_clip_options(self):
+        import contextlib
+        import io
+        from tempfile import TemporaryDirectory
+        from tools.sentar import route
+        with TemporaryDirectory() as temp:
+            base = ["rom", "--video", "capture", "--find-attempt", "-o", temp+"/out"]
+            self.assertTrue(route.options(base+["--auto"]).locate_screen)
+            for extra in ([], ["--auto", "--frames", "300"], ["--auto", "--raw"],
+                          ["--auto", "--skip", "15"], ["--auto", "--fps", "30"]):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    route.options(base+extra)

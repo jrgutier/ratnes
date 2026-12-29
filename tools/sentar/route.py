@@ -27,6 +27,8 @@ def options(argv):
     parser.add_argument("--guide", type=Path, help="visual annotations for --video (requires Node)")
     parser.add_argument("--auto", action="store_true",
                         help="infer the SMB two-warp route from a complete attempt clip (requires Node)")
+    parser.add_argument("--find-attempt", action="store_true",
+                        help="look for the first 1-1 and the 8-4 finish in a fixed-camera upload")
     parser.add_argument("--locate-screen", action="store_true",
                         help="fit a fixed camera on the first 400 in 1-1 (requires Node)")
     parser.add_argument("--measure-only", action="store_true", help="save measurements without searching")
@@ -59,6 +61,9 @@ def validate_options(parser, opts):
             parser.error("--auto requires --video and cannot take --plan, --guide or opening settings")
         if not (opts.raw or opts.crop or opts.corners or opts.overscan or opts.scale_filter != "area"):
             opts.locate_screen = True
+    if opts.find_attempt and (not opts.auto or opts.frames or opts.skip or not opts.locate_screen
+                              or opts.fps is not None):
+        parser.error("--find-attempt requires --auto with a full video, automatic screen and timestamps")
     if opts.locate_screen and (not opts.video or opts.raw or opts.crop or opts.corners
                                or opts.overscan or opts.scale_filter != "area"):
         parser.error("--locate-screen requires a video without a crop, corners, overscan or filter")

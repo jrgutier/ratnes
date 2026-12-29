@@ -28,6 +28,27 @@ uses presentation timestamps. Add `--fps 30` only for a known constant
 sandbox to do the searches there. The video host needs Node.js and FFmpeg.
 No npm packages or additional runs are needed.
 
+For a full fixed-camera upload that includes a title and an ending, let
+Sentar estimate the interval with an extra pass.
+
+```sh
+python3 tools/sentar route game.nes --auto --find-attempt \
+  --video upload.mkv --pictures --lift-probe 6 -o attempt
+```
+
+This option looks at up to 1,800 pictures for the first likely opening,
+tries at most eight screen fits and requires repeated readings of 1-1
+with 400. It surveys up to eight minutes or 30,000 pictures from there.
+It requires the expected two-warp sequence, a stopped timer in 8-4, a
+held pose and subsequent camera movement. This estimates the last
+picture to include. The emulator still has to reach the axe.
+
+Use `--measure-only` to inspect `selection` in `source.json` without
+searching. Check the first and last picture indices, both inclusive.
+For a long stream, a failed attempt before the relevant run, a cropped
+view or a clip that stops at the axe, select the interval explicitly
+with `--skip` and `--frames` and omit `--find-attempt`.
+
 The command locates a fixed TV in the opening picture. An explicit crop,
 corners or raw RGB input bypasses that fit. Inspect the fit and the room
 sequence quickly with `--measure-only` in place of the replay options.

@@ -199,6 +199,46 @@ def observations(lift, active, origin, end, targets):
     return rows
 
 
+def consistent_poses(rows):
+    """Keep a maximum-weight subsequence consistent across missed pictures.
+
+    An occluded detector can jump to a row of bricks for several pictures.
+    Compare world positions, not screen positions. Search across any gap,
+    using the best prefix score to stop when no earlier link can win.
+    """
+    # Use the same threshold as the pose cost in smb_beam.error.
+    # A weak match below moving()'s threshold can still affect pruning.
+    hits = [v for v in rows if v[8] >= 500 and v[3] <= 198]
+    previous, scores, best = [], [], [0]
+    for i, p in enumerate(hits):
+        # Cap one confident but wrong match. These velocity gates only
+        # guide a rescue attempt, never decide which inputs are legal.
+        weight = min(1200, p[8])
+        prior, parent = 0, -1
+        for k in range(i-1, -1, -1):
+            if best[k+1] <= prior:
+                break
+            if scores[k] <= prior:
+                continue
+            q = hits[k]
+            dt = p[1]-q[1]
+            dx = (p[4]+p[2]-q[4]-q[2]+512) % 1024-512
+            if abs(dx) <= 2.7*dt+4 and abs(p[3]-q[3]) <= 5.5*dt+5:
+                prior, parent = scores[k], k
+        scores.append(prior+weight)
+        previous.append(parent)
+        best.append(max(best[-1], scores[-1]))
+    j = max(range(len(scores)), key=scores.__getitem__, default=-1)
+    discarded = []
+    for i in range(len(hits)-1, -1, -1):
+        if j == i:
+            j = previous[j]
+        else:
+            hits[i][8] = -1
+            discarded.append(hits[i][0])
+    return discarded[::-1]
+
+
 def continue_run(travel, rows, end):
     """An abrupt stop can be forced by the terrain, without braking."""
     for a, b in zip(rows, rows[1:]):
@@ -515,6 +555,38 @@ class Beam:
         return next((pair for pair in reversed(self.saved) if pair[0] <= cut),
                     self.saved[0] if self.saved else self.first)
 
+    def occluded(self):
+        """Retry a broken pose track while keeping all scroll and HUD evidence."""
+        rows = [v[:] for v in self.rows]
+        masked = consistent_poses(rows)
+        if not masked:
+            return []
+        other = Beam(self.lift, self.first[1][0][1], self.start, self.job, rows)
+        result = other.run(other.first, "occlusion")
+        self.work += other.work
+        self.trials.extend(other.trials)
+        for path, stats in result:
+            stats["masked_pictures"] = masked
+            # Rank against other entrances on the original measurements.
+            # Otherwise hiding a few poses can make a weak branch win.
+            penalty = self.restore_poses(path, set(masked))
+            stats["loss"] = round(stats["loss"]+penalty, 5)
+        return sorted(result, key=lambda pair: pair[1]["loss"])
+
+    def restore_poses(self, path, masked):
+        state = self.first[1][0][1]
+        omitted = 0.
+        for tick, pad in enumerate(path, self.start):
+            state = self.lift.step(state, pad)
+            if tick >= self.origin and tick in self.pictures:
+                obs, later = self.pictures[tick]
+                if obs[0] in masked:
+                    hidden = obs[:]
+                    hidden[8] = -1
+                    omitted += score(state, obs, self.job["mode"], later)
+                    omitted -= score(state, hidden, self.job["mode"], later)
+        return omitted
+
     def solve(self, until):
         result = self.run(self.first, "observe", until)
         if until is not None:
@@ -543,6 +615,8 @@ class Beam:
                     cost = score_sound(self.lift, seed, self.start, keys, self.audio, self.water)
                     stats["loss"] = round(stats["loss"]+cost, 5)
                 result.sort(key=lambda pair: pair[1]["loss"])
+        if not result:
+            result = self.occluded()
         if not result:
             stopped(self.end_front, self.job, self.finish)
         return [(keys, dict(stats, expanded=self.work, trials=self.trials, recovered=failed))

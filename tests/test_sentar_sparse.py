@@ -790,6 +790,89 @@ class TestLandingAndSwimming(unittest.TestCase):
                 self.assertEqual(records[0]["after"]["motion"], 0.)
 
 
+class TestOcclusionRecovery(unittest.TestCase):
+    def test_weight_and_link_pruning_match_exhaustive_subsequences(self):
+        import random
+        randomizer = random.Random(392)
+
+        def feasible(track):
+            for a, b in zip(track, track[1:]):
+                dt = 3*(b[0]-a[0])
+                if abs((a[2]+a[4])-(b[2]+b[4])) > 2.7*dt+4:
+                    return False
+                if abs(a[3]-b[3]) > 5.5*dt+5:
+                    return False
+            return True
+
+        def weight(track):
+            return sum(min(1200, row[8]) for row in track)
+
+        for _ in range(30):
+            rows = [[i, 3*i, 80+randomizer.randrange(64), 55+randomizer.randrange(90),
+                     7*i, 0, 0, 0, randomizer.randrange(500, 1600), 0] for i in range(9)]
+            tracks = ([p for j, p in enumerate(rows) if k >> j & 1] for k in range(1 << len(rows)))
+            optimum = max(weight(t) for t in tracks if feasible(t))
+            smb_track.consistent_poses(rows)
+            result = [row for row in rows if row[8] >= 0]
+            self.assertTrue(feasible(result))
+            self.assertEqual(weight(result), optimum)
+
+    def test_keep_links_across_gaps_in_world_coordinates(self):
+        rows = [[i, 3*i, 112, 44, 7*i, 4, 200, 340, 940, 0] for i in range(18)]
+        rows[5][8] = rows[10][8] = -1
+        for n in range(6, 10):
+            # A stationary part of the background is a plausible track
+            # in isolation. It cannot connect to either neighbour.
+            rows[n][2:4] = [144-7*n, 180]
+            rows[n][8] = 9999
+        before = deepcopy(rows)
+        self.assertEqual(smb_track.consistent_poses(rows), [6, 7, 8, 9])
+        for p, q in zip(rows, before):
+            self.assertEqual(p[:8], q[:8])
+            self.assertEqual(p[8], -1 if 5 <= p[0] <= 10 else q[8])
+        self.assertEqual(smb_track.consistent_poses(rows), [])
+        self.assertEqual(smb_track.consistent_poses([]), [])
+        # A coherent track across an alias boundary, then a long gap.
+        points = [[i, t, 20, y, x, 0, 0, 0, 900, 0]
+                  for i, (t, x, y) in enumerate([(3, 1022, 60), (6, 6, 54), (100, 120, 180)])]
+        self.assertEqual(smb_track.consistent_poses(points), [])
+
+    def test_full_recovery_after_hidden_state_was_pruned(self):
+        class Distraction(TwoExits):
+            def step(self, state, pad):
+                if not state[0x770]:
+                    return super().step(state, pad)
+                c = bytearray(state)
+                c[9] += 1
+                t = c[9]
+                if t == 10:
+                    c[12] = pad & 1
+                c[0x71c] = 5*t//2
+                c[0x6d], c[0x86] = divmod(60+c[0x71c], 256)
+                c[14], c[0x217] = 8, 60
+                c[0x214] = 168 if c[12] and t <= 12 else 64
+                if t == 27 and not c[12]:
+                    c[14], c[0x7e2] = 5, 1
+                return bytes(c)
+
+        lift = Distraction()
+        seed, _ = start_game(lift, 0)
+        job = dict(mode="score", level=11, width=1, goal="flag", end=35, score=10,
+                   coins=0, timer=300, signals=[])
+        rows = [[i, i, 60, 169 if 10 <= i <= 12 else 65, 5*i//2, 0, 0, 300, 920, 0]
+                for i in range(1, 28)]
+        original = deepcopy(rows)
+        (keys, info), = smb_track.track(lift, seed, 1, job, rows)
+        self.assertEqual(info["strategy"], "occlusion")
+        self.assertEqual(info["masked_pictures"], [10, 11, 12])
+        self.assertEqual(rows, original)
+        self.assertEqual(keys[9] & 1, 0)
+        self.assertTrue(smb_track.valid(advance(lift, seed, keys), job))
+        # Masking helped the proposal, but the original cost still
+        # includes all three false detections.
+        self.assertGreaterEqual(info["loss"], 3*23*1.42)
+
+
 class TestPipeMotion(unittest.TestCase):
     class Slide:
         def step(self, state, pad):

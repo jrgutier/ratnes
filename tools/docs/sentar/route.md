@@ -166,6 +166,8 @@ other releases may need a different model.
    [beam search with backtracking](https://m.aaai.org/Papers/ICAPS/2005/ICAPS05-010.pdf)
    and [diverse beam search](https://arxiv.org/abs/1610.02424).
    The search is bounded and can miss a valid path.
+   If all ordinary room searches fail, Sentar can reconsider a sequence
+   of inconsistent sprite detections. See [Occluded jumps](#occluded-jumps).
 5. When launcher tracks are available, the search tests the title
    waits on an early subset and checks the winning phase against all
    the sightings. A new wait requires replay from reset and rechecking
@@ -210,6 +212,25 @@ the consequences of the generated sequence. It cannot establish which
 pad the runner held between pictures, rule out edits, or determine
 whether a human played the run. A failed search can also reflect a
 bad detection, a timing assumption or a pruned branch.
+
+### Occluded jumps
+
+When a jump takes Mario above the screen, a detector can follow nearby
+scenery until he returns. Each picture may look convincing in isolation.
+After the regular beam and its recovery attempts have failed, Sentar
+tries linking detections across gaps using dynamic programming. This
+adapts the path formulation of [tracking by detection](https://vision.ics.uci.edu/papers/PirsiavashRF_CVPR_2011/PirsiavashRF_CVPR_2011.pdf)
+to one player. It accounts for camera motion and caps the weight of an
+individual detection. Any two compatible detections can be linked across
+missing pictures. The speed bounds guide this fallback and do not change
+the game simulation.
+
+The recovery search keeps the original room entry, soundtrack, counters
+and scrolling. Only the pose terms outside the best chain are temporarily
+ignored. A candidate must reach the same room goal. The solver adds back
+the cost of every ignored pose it passed before comparing candidates.
+Look for strategy `occlusion` and the source indices in
+`masked_pictures`. The final audit always uses the original recording.
 
 ### Swim timing
 

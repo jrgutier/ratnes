@@ -17,7 +17,7 @@ from .smb_search import signed
 from .smb_warp import lower, upper
 
 OPTIONAL = {
-    "track": "",
+    "track": "pipe_delays",
     "beam": "offset mode pool windows expect goals coin_after coins points_after points_stop points "
             "turn dest destination facing register",
     "pole": "reach timer contact",

@@ -131,6 +131,41 @@ class TestWeakSignals(unittest.TestCase):
         self.assertEqual(tracks[-1], [27, -24, 176, 165])
         self.assertEqual(smb_launchers.weak_tracks(shots[:6], rows), [])
 
+    def test_motion_recovers_mirrored_low_contrast_launcher(self):
+        rows = readings()[:14]
+        shots = []
+        for i, p in enumerate(rows):
+            # An object moves left. Even the clearest individual match
+            # faces right. Omit a picture in the middle of the flight.
+            if i != 6:
+                x = 200 - (p[1]*3//2) - p[4]
+                shots.append([i, x, 160, 540, 240, 0])
+                shots.append([i, x+1, 160, 514, 25, 0])
+        tracks = smb_launchers.weak_tracks(shots, rows)
+        self.assertEqual(tracks, [[p[1], -24, 160, 200-p[1]*3//2] for i, p in enumerate(rows)
+                                  if i != 6])
+        # Five distinct instants, even with two hypotheses each, cannot
+        # establish a trajectory without corroboration from facing.
+        self.assertEqual(smb_launchers.weak_tracks(shots[:10], rows), [])
+
+    def test_reject_disconnected_launcher_pairs(self):
+        rows = readings()[:14]
+        shots = [[i, 210-rows[i][1]*3//2-rows[i][4], 176, 680, -160, 0]
+                 for i in (0, 1, 12, 13)]
+        self.assertEqual(smb_launchers.weak_tracks(shots, rows), [])
+
+    def test_reject_sparse_lines_and_prefer_existing_oriented_hits(self):
+        rows = readings()[:18]
+        shots = [[i, 70+rows[i][1]*3//2-rows[i][4], 192, 520, 0, 0]
+                 for i in (0, 3, 6, 9, 12, 15)]
+        self.assertEqual(smb_launchers.weak_tracks(shots, rows), [])
+        strong = [[i, 70+rows[i][1]*3//2-rows[i][4], 192, 600, 110, 0]
+                  for i in range(3, 8)]
+        shifted = [[i, 74+rows[i][1]*3//2-rows[i][4], 192, 535, -185, 0]
+                   for i in range(9)]
+        self.assertEqual(smb_launchers.weak_tracks(shifted+strong, rows),
+                         [[rows[i][1], 24, 192, 70+rows[i][1]*3//2] for i in range(3, 8)])
+
     def test_chain_crosses_missing_pictures_but_ignores_static_decoys(self):
         rows = [dict(pose=[[200, 90, 0, 750, 1]]) for _ in range(14)]
         poses = [[80, 135, 1, 950, 0]]+[None]*13
@@ -1047,6 +1082,128 @@ class TestSprint(unittest.TestCase):
             if r[1] != 103:
                 r[8] = -1
         self.assertEqual(self.solve(SprintLift()), (self.path, []))
+
+
+class TestPipeSounds(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "relative audio measurement needs Node")
+    def test_delayed_noisy_pulses_and_repeated_decoys(self):
+        import random
+        import struct
+        from tools.sentar.smb_pipe_sound import intervals
+
+        rng = random.Random(124)
+        pulse = [rng.randint(-5000, 5000) for _ in range(760)]
+        tape = [rng.randint(-150, 150) for _ in range(32000)]
+        centers = [3000, 8700, 16100, 21900, 29400]
+
+        def add(at, gain):
+            for i, value in enumerate(pulse):
+                tape[at+i] += value*gain
+
+        def measure():
+            return list(intervals(struct.pack("<%dh" % len(tape), *tape), centers))
+
+        self.assertFalse(measure())
+        add(3100, 1)
+        add(8913, 2)
+        # The last landmark has two equally convincing alignments.
+        add(28900, 1)
+        add(29800, 1)
+        (i, j, dt, quality), = measure()
+        self.assertEqual((i, j), (0, 1))
+        self.assertAlmostEqual(dt, (8913-3100)/8000)
+        self.assertGreater(quality, .9)
+        self.assertFalse(list(intervals(bytes(len(tape)*2), centers)))
+
+    def test_delay_conversion_and_validation(self):
+        from types import SimpleNamespace
+        clock = SimpleNamespace(stride=3, breaks=[], offset=21)
+        parts = [(0, dict(pipe_delays=[[2, 42, .76], [1, 3, .5]])), (1, {}), (2, {})]
+        rooms = [dict(goal="pipe", end=25), dict(goal="flag", end=38),
+                 dict(goal="pipe", end=65)]
+        links = smb_sparse.pipe_delays(clock, parts, rooms, (7, 11), (27, 71))
+        self.assertEqual(links, [[0, 2, 40, .76]])
+        smb_sparse.check_delays(links, rooms)
+        for bad in [[], links*2, [[0, 1, 6, .6]], [[2, 0, 4, .5]], [[0, 2, 8, .3]],
+                    [[0, 2, 0, .9]], [[0, 2, float("nan"), .8]], [[0, 7, 20, .4]]]:
+            with self.assertRaises(ValueError):
+                smb_sparse.check_delays(bad, rooms)
+
+    def test_leave_one_out_and_outlier_threshold(self):
+        from tools.sentar.smb_pipe_timing import predictions
+        rooms = [dict(accepted=t) for t in (12, 42, 76, 93, 123, 150)]
+        links = [[0, j, r["accepted"]-11, .9] for j, r in enumerate(rooms) if j]
+        links[-1][2] += 7
+        self.assertFalse(list(predictions(links[1:], rooms)))
+        predicted = [(0, dict(estimate=11, support=4, pairs=5))]
+        self.assertEqual(list(predictions(links, rooms)), predicted)
+        rooms[0]["accepted"] += 1
+        self.assertEqual(list(predictions(links, rooms)), predicted)
+
+    class PipeLift:
+        def __init__(self, defect=""):
+            self.defect = defect
+
+        def step(self, state, pad):
+            c = bytearray(state)
+            c[0] = t = state[0]+1
+            c[0xff] = 0
+            if t in (11, 12) and pad & 32 and not c[50]:
+                c[50], c[0xff] = t, 16
+            if t == 49 and pad & 32:
+                c[0xff] = 16
+            c[14] = 3 if c[50] and t < 35 or t >= 49 else 8
+            c[0x71c] = int(13 <= t < 33 and c[50] == 12)
+            if c[50] == 11:
+                if self.defect == "silent" and t == 11:
+                    c[0xff] = 0
+                if self.defect == "scroll" and t == 40:
+                    c[0x71c] = 1
+                if self.defect == "jump" and t == 40:
+                    c[0xff] = 128
+                if self.defect == "early" and t == 48:
+                    c[0xff], c[14] = 16, 3
+            if t == 55 and self.defect != "memory":
+                c[50] = 0
+            return bytes(c)
+
+    def search(self, defect="", marks=()):
+        from tools.sentar.smb_pipe_timing import refine
+        from unittest.mock import patch
+        seed = bytearray(2070)
+        seed[14], seed[0x770], seed[0x772] = 8, 1, 3
+        seed[0x214], seed[0x217] = 144, 60
+        pads = bytes([130]*11+[34]+[0]*22+[130]*14+[34]+[0]*26)
+        rooms = [dict(origin=o, accepted=t, base=0, goal="pipe")
+                 for o, t in [(1, 12), (35, 49), (70, 71), (72, 73), (74, 75)]]
+        rooms[0]["pipe_scroll"] = dict(loss=90)
+        parts = [(dict(goal="pipe", mode="score", end=end, timer=0, coins=0, score=0, level=11),
+                  [[t, t, 60, 145, 0, 0, 0, 0, 980, 0] for t in range(origin, end+1)])
+                 for origin, end in [(1, 32), (35, 54)]]
+        delays = [[0, j, room["accepted"]-11, .9] for j, room in enumerate(rooms) if j]
+        lift = self.PipeLift(defect)
+        with patch("tools.sentar.smb_pipe_timing.track", return_value=[]):
+            result = refine(lift, bytes(seed), pads, parts, rooms, marks, delays)
+        self.assertEqual(advance(lift, seed, result), advance(lift, seed, pads))
+        self.assertEqual(rooms[1]["accepted"], 49)
+        return result, pads, rooms[0]
+
+    def test_retime_by_playing_both_rooms_and_rejoining(self):
+        after, before, room = self.search()
+        self.assertEqual(after[10:12], bytes([34, 0]))
+        self.assertEqual(after[12:], before[12:])
+        self.assertEqual(room["accepted"], 11)
+        self.assertEqual(room["pipe_sound"]["rejoined"], 55)
+        self.assertEqual(room["pipe_scroll"]["loss"], 0)
+
+    def test_refuse_downstream_drift_and_protected_evidence(self):
+        for fault in ("scroll", "jump", "early", "memory", "silent", "projectile"):
+            with self.subTest(fault=fault):
+                marks = [(43, 0, 0, 0)] if fault == "projectile" else ()
+                after, before, room = self.search(fault, marks)
+                self.assertEqual(after, before)
+                self.assertEqual(room["accepted"], 12)
+                self.assertNotIn("selected", room["pipe_sound"])
 
 
 class TestHudAudit(unittest.TestCase):

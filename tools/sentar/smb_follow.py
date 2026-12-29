@@ -212,6 +212,7 @@ class Search:
         self.lift = lift
         self.parts = split(job, targets)
         self.marks = job["marks"]
+        self.delays = job.get("pipe_delays", [])
         self.visits = Counter()
         self.rejected = []
         self.comparisons = []
@@ -227,6 +228,9 @@ class Search:
         delay, path, reports, phase = result
         seed, _ = start_game(self.lift, delay)
         final = replay(self.lift, seed, path, self.parts, reports)
+        if self.delays:
+            from .smb_pipe_timing import refine as pipe_time
+            path = pipe_time(self.lift, seed, path, self.parts, reports, self.marks, self.delays)
         path = smb_countdown.refine(self.lift, seed, path, self.parts, reports, self.marks)
         if replay(self.lift, seed, path, self.parts, reports) != final:
             raise Miss("flag refinement changed the terminal state")

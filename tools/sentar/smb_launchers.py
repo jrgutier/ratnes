@@ -10,30 +10,77 @@ from .smb_tempo import anchor, drift, trough
 
 
 def weak_tracks(shots, rows):
-    """Accumulate weak hits *along* possible projectile trajectories.
+    """Fit projectile velocity in world space before using single-frame facing.
 
-    The launcher, nearby brickwork and a missile can all match the mask.
-    Reject repeated hits at the same world pixel, then require four distinct
-    pictures on one line in space-time. Positions are in scrolled pixels.
+    A blurred missile can match the mirrored template a few pixels to
+    one side. A dense line through six pictures can recover the direction
+    even when none of those individual poses were decisive.
     """
     from collections import Counter, defaultdict
     by_pic = {p[0]: p for p in rows}
     support = Counter()
     dots = defaultdict(list)
     for i, x, y, weight, face, _ in shots:
-        if i not in by_pic or abs(face) < 65:
+        if i not in by_pic:
             continue
         tick, scroll = by_pic[i][1], by_pic[i][4]
         wx = x + scroll
         support.update((wx+d, y) for d in (-1, 0, 1))
-        speed = 24 if face > 0 else -24
-        dots[speed, y].append((tick, wx, weight))
+        dots[y].append((tick, wx, weight, face))
     result = []
-    for (speed, y), points in dots.items():
-        moving = [v for v in sorted(points) if support[v[1], y] <= 3]
-        for run in segments(moving, speed):
-            result.extend([t, speed, y, x] for t, x, _ in run)
+    for y, points in dots.items():
+        moving = [p for p in sorted(points) if support[p[1], y] <= 3]
+        for speed in (-24, 24):
+            oriented = [p[:3] for p in moving if p[3]*(speed//24) >= 65]
+            strong = [run for run in segments(oriented, speed) if dense(run)]
+            result.extend([t, speed, y, x] for run in strong for t, x, _ in run)
+            for run in motion_lines(moving, speed):
+                if not any(nearby(run, other, speed) for other in strong):
+                    result.extend([t, speed, y, x] for t, x, _ in run)
     return sorted(result)
+
+
+def dense(run):
+    # Reject two pairs separated by a long gap. A single unrelated pair
+    # on a second piece of masonry can complete such a line by chance.
+    ticks = sorted(t for t, *_ in run)
+    return any(b-a <= 12 and c-b <= 12 for a, b, c in zip(ticks, ticks[1:], ticks[2:]))
+
+
+def nearby(a, b, speed):
+    """Prefer the facing-supported measurements of the same flight."""
+    def intercept(run):
+        return median(x-t*speed/16 for t, x, *_ in run)
+
+    return (a[0][0] <= b[-1][0]+6 and b[0][0] <= a[-1][0]+6 and
+            abs(intercept(a)-intercept(b)) <= 8)
+
+
+def motion_lines(points, speed):
+    """Hough votes in half-pixel intercept bins. Limit each picture to one vote."""
+    from collections import defaultdict
+    bins = defaultdict(dict)
+    for t, x, q, _ in points:
+        h = 2*x-speed*t//8
+        for k in range(h-2, h+3):
+            if t not in bins[k] or bins[k][t][2] < q:
+                bins[k][t] = (t, x, q)
+    lines = sorted((list(v.values()) for v in bins.values() if len(v) >= 6),
+                   key=lambda run: (-len(run), -sum(p[2] for p in run)))
+    chosen = []
+    for line in lines:
+        for run in contiguous(line):
+            if len(run) >= 6 and not any(nearby(run, other, speed) for other in chosen):
+                chosen.append(run)
+                yield run
+
+
+def contiguous(line):
+    begin = 0
+    for j in range(1, len(line)+1):
+        if j == len(line) or line[j][0]-line[j-1][0] > 8:
+            yield line[begin:j]
+            begin = j
 
 
 def segments(points, speed):

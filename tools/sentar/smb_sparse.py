@@ -85,8 +85,10 @@ def prepare(planner, scenes):
                                for t, strength in scene["strokes"]]
         targets.extend(rows)
         rooms.append(room)
+    delays = pipe_delays(clock, groups, rooms, first, last)
+    extra = {"pipe_delays": delays} if delays else {}
     planner.add("track", "Sparse motion", targets, width=64, rooms=rooms,
-                marks=marks, signals=signals)
+                marks=marks, signals=signals, **extra)
     # Preserve absolute positions for subsequent alignment/retiming. The
     # solver always re-bases each slice against the actual room entrance.
     offset = 0
@@ -94,6 +96,35 @@ def prepare(planner, scenes):
         for p in targets[offset:offset+room["size"]]:
             p[4] += stats["base"]
         offset += room["size"]
+
+
+def pipe_delays(clock, groups, rooms, first, last):
+    """Convert a relative recording delay to the same clock as both room exits."""
+    which = {n: k for k, (n, _) in enumerate(groups) if rooms[k]["goal"] == "pipe"}
+    offset = sound(clock, 0., first, last)
+    result = []
+    for i, scene in groups:
+        for j, length, strength in scene.get("pipe_delays", []):
+            if i in which and j in which:
+                dt = sound(clock, length, first, last)-offset-(j-i)
+                result.append([which[i], which[j], round(dt, 4), strength])
+    return result
+
+
+def check_delays(delays, rooms):
+    from .smb_route import integer, numbers
+    if not isinstance(delays, list) or not 1 <= len(delays) <= 120:
+        raise ValueError("invalid pipe sound intervals")
+    seen = set()
+    for item in delays:
+        if not numbers(item, 4):
+            raise ValueError("invalid pipe sound measurement")
+        i, j, dt, strength = item
+        if (not integer(i, 0, len(rooms)-1) or not integer(j, i+1, len(rooms)-1)
+                or rooms[i]["goal"] != "pipe" or rooms[j]["goal"] != "pipe"
+                or (i, j) in seen or not 0 < dt < rooms[j]["end"] or not .33 <= strength <= 1):
+            raise ValueError("invalid or duplicate pipe sound interval")
+        seen.add((i, j))
 
 
 def check_room(room):
@@ -138,6 +169,8 @@ def check_track(job, rows):
         i, last = stop, end
     if i != len(rows):
         raise ValueError("unassigned pictures in sparse route")
+    if "pipe_delays" in job:
+        check_delays(job["pipe_delays"], rooms)
     for key, count in (("marks", 4), ("signals", 2)):
         events = job[key]
         if (not isinstance(events, list) or len(events) > len(rows)

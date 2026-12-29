@@ -217,6 +217,20 @@ other releases may need a different model.
    Search exhaustion cannot establish that a different wait was impossible.
    With no track, the start remains provisional.
 
+   A blurry missile can look like its mirror image. To infer direction
+   from motion, Sentar adapts [Hough track initiation](https://pubmed.ncbi.nlm.nih.gov/20539606/).
+   It adds the camera position to each sighting and tests both velocities.
+   For each velocity, sightings vote for a shared starting position in
+   half-pixel bins with one pixel of tolerance. Each picture gets at
+   most one vote per bin. A flight without clear facing evidence needs
+   at least six different pictures with gaps of at most eight updates.
+   A nearby track with consistent facing takes precedence. A shorter
+   track supported by facing still needs at least four observations,
+   including three in sequence with gaps of at most twelve updates.
+   This rejects two isolated pairs that happen to lie on one line.
+   Several sightings can describe a single projectile. Treat the
+   counts as position checks, not independent estimates of the wait.
+
    The default wait can also cause a collision before the first useful
    launcher. If a common path cannot propose a wait or all its proposals
    fail the room or confirmation, Sentar generates separate paths for the
@@ -344,6 +358,45 @@ by [annealed particle filtering](https://www.robots.ox.ac.uk/~lav/Papers/deutsch
 Sentar uses a deterministic beam. A silent recording can still be
 searched. Look for the reason in `metadata.json` under `sound_cues`
 when the optional decoder finds no usable audio.
+
+### Relative pipe timing
+
+The soundtrack can help distinguish two otherwise similar entries. A
+single sound has unknown delay relative to the picture. The interval
+between repetitions cancels a constant delay. Sentar uses a separate
+version of [noisy signal alignment](https://www.nist.gov/publications/alignment-noisy-signals)
+when the sparse survey has usable audio.
+
+Sentar looks near fades with time left on the HUD. It compares the
+first differences of 8 kHz samples in five overlapping windows, in both
+directions. It searches up to 160 ms either way, rejects competing
+peaks and requires at least two consistent windows. This produces
+relative offsets in `pipe_delays`. Overlapping windows are correlated.
+They count as one measurement per pair of scenes. No reference audio
+or controller file is needed.
+
+Once there is a playable route, the other exits predict an entry time
+for the pipe under test. At least four other exits and 70% of the
+available offsets must agree within 0.32 updates of the median. A
+prediction close to an integer one or two steps away can trigger a
+search when the background is still misaligned. Sentar tries up to
+three disjoint pairs of pipe rooms. It varies braking and acceleration
+over the approach, preserves jump sounds, tests the descent and plays
+through the next exit. A changed entry can require a new search of the
+following room. Sentar can also improve the approach at the original
+entry time if the proposed timing fails.
+
+A candidate must match at least five descent observations without
+scroll error. It must improve the outgoing scroll, preserve or improve
+the next room's scroll and stay within a small pose tolerance. The
+next pipe must still start on its original update. Before the next
+room beyond that, every byte of the lift must agree again. Windows
+with tracked projectiles are excluded. The `pipe_sound` field records
+the prediction, number of supporting pairs, attempts, original and
+selected times and any state rejoin. Room ranking costs describe the
+earlier beam search. Inspect the two-room measurements in `attempts`
+for the decision. A recurring music pattern, speed changes or an error
+shared by several exits can still mislead this test.
 
 ### Swim timing
 

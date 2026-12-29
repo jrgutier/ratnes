@@ -16,6 +16,13 @@ from .smb_cues import RATE
 HZ = 8000
 
 
+def pcm16(path, first, duration):
+    args = ["ffmpeg", "-v", "error", "-nostdin", "-ss", str(first),
+            "-i", str(Path(path).resolve()), "-t", str(duration), "-map", "0:a:0",
+            "-ar", str(HZ), "-ac", "1", "-f", "s16le", "pipe:1"]
+    return subprocess.check_output(args, stderr=subprocess.PIPE)
+
+
 def landings(scenes):
     """Screen-space reversals after a fall. Exclude audible ordinary jumps."""
     for scene in scenes:
@@ -81,10 +88,7 @@ def measure(scenes, path, origin):
         return round((t/RATE+origin-first)*HZ)
 
     try:
-        args = ["ffmpeg", "-v", "error", "-nostdin", "-ss", str(first),
-                "-i", str(Path(path).resolve()), "-t", str(duration), "-map", "0:a:0",
-                "-ar", str(HZ), "-ac", "1", "-f", "s16le", "pipe:1"]
-        pcm = subprocess.check_output(args, stderr=subprocess.PIPE)
+        pcm = pcm16(path, first, duration)
     except subprocess.CalledProcessError:
         return dict(report, reason="no decodable soundtrack")
     stats = correlate(pcm, [sample(t) for t in seeds], sample(rows[0][1]), sample(rows[-1][1]))

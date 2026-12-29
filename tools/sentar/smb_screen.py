@@ -231,8 +231,10 @@ def measure(opts, folder, ratnes):
             from .smb_cues import measure as sound_cues
             meta["sound_cues"] = sound_cues(scenes, opts.video, sink.origin)
             if meta["sound_cues"].get("peaks"):
+                from .smb_pipe_sound import measure as pipe_sounds
                 from .smb_strokes import measure as strokes
                 meta["swim_sound"] = strokes(scenes, opts.video, sink.origin)
+                meta["pipe_sound"] = pipe_sounds(scenes, opts.video, sink.origin)
         if samples is not None:
             meta["_digits"] = bank["glyphs"][:10]
         dump(folder / "scenes.json", scenes)

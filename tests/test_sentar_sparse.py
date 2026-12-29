@@ -2197,3 +2197,146 @@ class TestExitRollouts(unittest.TestCase):
         with patch.object(smb_follow, "preview", side_effect=smb_track.Miss()):
             self.assertEqual(self.search.rank(self.children, 1), self.children)
         self.assertEqual(self.search.rollouts[-1]["losses"], [None]*4)
+
+
+class TestOrderedSwim(unittest.TestCase):
+    """A synthetic pool. No game data or reference controller file."""
+
+    class Pool:
+        def __init__(self, fault):
+            self.fault = fault
+
+        def step(self, state, pad):
+            c = bytearray(state)
+            t = c[0] = state[0]+1
+            c[1] = pad
+            rise = pad & 1 and not state[1] & 1
+            # To stroke at 7 the swimmer must ease off Right at 6.
+            c[14] = 11 if rise and t == 7 and state[1] & 128 else 8
+            c[0x214] = 99 if rise else 108
+            c[255] = 4 if rise else 0
+            if t == 6 and not pad & 128:
+                c[-1] = 1
+                if self.fault == "unrelated":
+                    c[255] = 16
+            if t == 16 and c[-1] and self.fault == "late":
+                c[255] = 32
+            if t >= 17 and self.fault != "sticky":
+                c[-1] = 0
+            return bytes(c)
+
+    def window(self, fault="", strength=.9):
+        from tools.sentar.smb_swim import Water
+        model = self.Pool(fault)
+        original = bytearray([130]*20)
+        original[5] |= 1
+        states = [bytes(2070)]
+        for p in original:
+            states.append(model.step(states[-1], p))
+        obs = {t: [t, t, 0, 100 if t == 7 else 109, 0, 0, 0, 0, 900, 0] for t in range(2, 16)}
+        return Water(model, original, states, obs, 2, 15, 18, [[7., strength]])
+
+    def test_later_stroke_needs_earlier_direction_change(self):
+        w = self.window()
+        original = bytes(w.pads)
+        q = w.refine()
+        self.assertTrue(q["ordered"])
+        self.assertEqual(q["rejoined"], 17)
+        self.assertEqual(q["before"]["presses"], [6])
+        self.assertEqual(q["after"]["presses"], [7])
+        self.assertEqual(q["after"]["requests"], [7])
+        self.assertLess(q["after"]["sound"], q["before"]["sound"])
+        self.assertLess(q["after"]["motion"], q["before"]["motion"])
+        self.assertFalse(w.pads[5] & 128)
+        self.assertEqual(w.pads[:1]+w.pads[15:], original[:1]+original[15:])
+        self.assertEqual(advance(w.lift, w.states[0], w.pads), w.states[-1])
+
+    def test_cannot_trade_hidden_state_or_other_sound_for_pose(self):
+        for fault in ("sticky", "unrelated", "late"):
+            with self.subTest(fault=fault):
+                w = self.window(fault)
+                original = bytes(w.pads)
+                q = w.refine()
+                self.assertNotIn("after", q)
+                self.assertFalse(q["ordered"])
+                self.assertEqual(w.pads, original)
+
+    def test_weak_peak_cannot_retime_ordered_attack(self):
+        w = self.window(strength=.3)
+        original = bytes(w.pads)
+        trial = dict(before=w.measure(w.pads[w.start-1:w.end]))
+        w.retry(trial)
+        self.assertFalse(trial["ordered"])
+        self.assertNotIn("after", trial)
+        self.assertEqual(w.pads, original)
+
+    def test_free_pass_can_skip_an_unconvincing_sound(self):
+        w = self.window(strength=.3)
+        result = w.refine()
+        self.assertNotIn("ordered", result)
+        self.assertEqual(result["after"]["presses"], [])
+        self.assertLess(result["after"]["motion"], result["before"]["motion"])
+        self.assertLess(result["after"]["sound"], result["before"]["sound"])
+        self.assertEqual(w.states[-1], advance(w.lift, w.states[0], w.pads))
+
+    def test_windows_keep_silent_attacks_and_spacing(self):
+        from tools.sentar.smb_swim import windows
+        peaks = smb_track.strokes([[8., .9], [14., .9], [20., .9]])
+        slots = windows([7, 9, 13, 21], [7, 13, 21], peaks, 7, 21)
+        self.assertEqual(slots[7], (7, 7, True))
+        self.assertNotIn(8, slots)
+        self.assertEqual(slots[9], (9, 9, False))
+        self.assertEqual(slots[14], (13, 15, True))
+        self.assertEqual(slots[20], (19, 21, True))
+        self.assertFalse(windows([8], [7], peaks, 1, 21))
+        self.assertFalse(windows([8], [], peaks, 1, 21))
+
+    def test_press_occurs_exactly_once_even_on_three_update_window(self):
+        from tools.sentar.smb_swim import attacks
+        nodes = [(0, -100, [])]
+        for t in (4, 5, 6):
+            nodes = [(pad, t if hit else recent, marks+([t] if hit else []))
+                     for prev, recent, marks in nodes
+                     for pad, hit in attacks((4, 6, True), t, prev, recent)]
+        self.assertEqual({tuple(m) for _, _, m in nodes}, {(4,), (5,), (6,)})
+        self.assertFalse(list(attacks((6, 6, True), 6, 1, -100)))
+
+    def test_guide_keeps_fractional_motion_without_charging_it(self):
+        from tools.sentar.smb_swim import guide
+        base = bytes(2070)
+        shifted = bytearray(base)
+        shifted[0x400] = 220
+        opts = {i: (float(i), base if i == 8 else bytes(shifted), bytes([i]), 0)
+                for i in range(9)}
+        kept = guide(opts, base, 6)
+        self.assertEqual(len(kept), 6)
+        self.assertIn(opts[8], kept)
+        self.assertIn(opts[0], kept)
+        self.assertEqual(sorted(k[0] for k in kept), [k[0] for k in kept])
+
+    def test_optional_direction_search_stays_on_horizontal_controls(self):
+        from tools.sentar.smb_swim import steering
+        self.assertEqual(steering(163, True), (162,))
+        self.assertEqual(steering(131, False), (130,))
+        self.assertEqual(steering(1, True), (0,))
+        self.assertEqual(set(steering(131, True)), {130, 2, 66})
+
+    def test_smoothing_keeps_the_a_bit(self):
+        w = self.window()
+        keys = bytearray(w.pads[w.start-1:w.end])
+        keys[4] = 67
+        # The harness remembers the brake until 17. With the initial full
+        # path a shorter rejoin is possible, but this comparison is to 17.
+        revised, changes = w.smooth(bytes(keys), 17)
+        self.assertTrue(changes)
+        self.assertNotIn(67, revised)
+        self.assertEqual([p & 1 for p in revised], [p & 1 for p in keys])
+        self.assertEqual(w.states[-1], advance(w.lift, w.states[0], w.pads[:1]+revised+w.pads[15:]))
+
+    def test_no_coasting_over_a_different_sound(self):
+        w = self.window("unrelated")
+        keys = bytearray(w.pads[w.start-1:w.end])
+        keys[4] = 67
+        revised, changes = w.smooth(bytes(keys), 15)
+        self.assertFalse(changes)
+        self.assertEqual(revised, keys)

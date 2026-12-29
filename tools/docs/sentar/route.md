@@ -557,13 +557,36 @@ verification from power-on.
 
 ### Underwater refinement
 
-When swim audio and enough image patches are available, the same pass
-also tries both states of A throughout the swim. It keeps the other
-buttons fixed. A change must improve the combined cost, preserve or
-improve both the picture and sound scores, and rejoin the full lifted
-state before the next room. See `swim` in the refinement stage for
-the A presses, game sound requests, costs and rejoin update. A button
-edge and a sound request are different events.
+Sentar first tries both states of A throughout the swim, with other
+buttons fixed. This can add or remove a press. A press and a game
+sound request are separate events. They can disagree even when the
+replay matches the recording well.
+
+If the first search finds no improvement, a second search can use the
+order of the existing presses. It runs only when the replay has stroke
+sounds and each one corresponds to an A press. Each press gets one
+slot. A strong sound allows a small timing shift within its slot.
+Silent presses and those with weak cues keep their original times.
+This follows ideas from [aligning an ordered list of actions to
+video](https://arxiv.org/abs/1610.02237) and [constrained beam
+search](https://aclanthology.org/P17-1141.pdf). The order comes from the
+first replay and may itself be wrong.
+
+Near a stroke the second search can change horizontal direction or
+coast while holding B. It keeps the original path available and
+reserves some candidates for similar speed and fractional position.
+These preferences guide pruning. They do not count as image evidence.
+A final check tries removing a new isolated reversal or replacing it
+with a brief release of Right while preserving the sound requests.
+
+Both passes need enough image patches. A change must lower the combined
+cost, make neither motion nor sound worse and rejoin the complete
+lifted state before the next room. In the `swim` report, `exhausted`
+marks where the first search ran out of paths. If present, `ordered`
+says whether the second search accepted a change. Each `coasts` entry
+gives the original reversal update, first coast update and length
+(zero for no coast). Compare presses, requests, costs and `rejoined`
+against a fresh replay.
 
 The first replay guides the primary patch search within ±10 horizontal
 and ±14 vertical pixels. Its alignment and pose labels can be wrong. Correlation

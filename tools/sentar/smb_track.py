@@ -87,11 +87,18 @@ def controls(c, travel, entering):
     return LAND + extra
 
 
+def scroll_error(c, obs):
+    # A reliably tracked floor moves an exact integer number of pixels.
+    return abs((camera(c)-obs[4]+512)%1024-512)
+
+
+def scroll_loss(delta):
+    return 4.5 * min(4, delta)
+
+
 def score(c, obs, mode, later):
     cost = error(c, obs, mode) + 3*facing(c, obs)
-    # A reliably tracked floor moves an exact integer number of pixels.
-    dx = (camera(c)-obs[4]+512)%1024-512
-    cost += 4.5 * min(4, abs(dx))
+    cost += scroll_loss(scroll_error(c, obs))
     for key, value, penalty in ((5, coins(c), 13), (6, points(c), 16), (7, timer(c), 3)):
         # The HUD can trail a change by more than a single update.
         if obs[key] >= 0 and obs[key] != value and later[key] != value:
@@ -357,14 +364,40 @@ def prune(candidates, width, guide, turning, wide, visual):
     return [(q, c, h, t) for _, c, h, q, t in keep(ranked, (3 if visual else 4)*width)]
 
 
-def collect(lift, ends, variants, job, t):
-    for loss, c, path in nsmallest(5, ends.values(), key=lambda v: v[0]):
+def pipe_scroll(lift, state, t, end, pictures):
+    """The player disappears but the background can keep moving.
+
+    Score only the remainder of the outgoing scene. In the pipe the
+    control policy is neutral. Discard these trial steps, just as for
+    the forecast of the next room.
+    """
+    changes = []
+    for i in range(t+1, min(end, t+64)+1):
+        state = lift.step(state, 0)
+        if state[14] not in (2, 3) or state[0x770] != 1:
+            break
+        if i in pictures:
+            changes.append(scroll_error(state, pictures[i][0]))
+    return dict(pictures=len(changes), worst=max(changes, default=0),
+                loss=sum(scroll_loss(dx) for dx in changes))
+
+
+def collect(lift, ends, variants, job, t, pictures):
+    # Check the tail before merging exits with the same time and phase.
+    # They may have different scroll speeds even if both enter the pipe.
+    count = 16 if job["goal"] == "pipe" else 5
+    for loss, c, path in nsmallest(count, ends.values(), key=lambda v: v[0]):
         look = landing(lift, c, t, job)
         if look is None:
             continue
+        extra = {}
+        if job["goal"] == "pipe":
+            tail = pipe_scroll(lift, c, t, job["end"], pictures)
+            loss += tail["loss"]
+            extra["pipe_scroll"] = tail
         key = t, c[9]
         if key not in variants or variants[key][0] > loss+look:
-            variants[key] = loss+look, path, t, look if "future" in job else 0.
+            variants[key] = loss+look, path, t, look if "future" in job else 0., extra
 
 
 def stopped(front, job, t):
@@ -434,7 +467,7 @@ class Beam:
                                             None if visual else self.water)
             self.work += work
             if ends:
-                collect(self.lift, ends, variants, self.job, t)
+                collect(self.lift, ends, variants, self.job, t, self.pictures)
                 if variants and first is None:
                     first = t
             if (first is not None and t >= first+6) or not candidates:
@@ -450,8 +483,8 @@ class Beam:
         if until is not None:
             stopped(front, self.job, t)
         return [(path, dict(loss=round(q, 5), forecast=round(look, 5),
-                            origin=self.origin, accepted=t, strategy=strategy))
-                for q, path, t, look in sorted(variants.values(), key=lambda v: v[0])]
+                            origin=self.origin, accepted=t, strategy=strategy, **extra))
+                for q, path, t, look, extra in sorted(variants.values(), key=lambda v: v[0])]
 
     def conflict(self, path, counters=False):
         """Locate a sustained discrepancy, ignoring isolated outliers."""
@@ -463,7 +496,7 @@ class Beam:
                 continue
             p = self.pictures[t][0]
             x, y = sprite(state)
-            delta = abs((camera(state)-p[4]+512)%1024-512)
+            delta = scroll_error(state, p)
             poor = moving(p) and max(abs(x-p[2]), abs(y-p[3])) > 4
             wrong = counters and ((p[5] >= 0 and p[5] != coins(state)) or
                                   (p[6] >= 0 and p[6] != points(state)))

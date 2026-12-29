@@ -790,6 +790,45 @@ class TestLandingAndSwimming(unittest.TestCase):
                 self.assertEqual(records[0]["after"]["motion"], 0.)
 
 
+class TestPipeMotion(unittest.TestCase):
+    class Slide:
+        def step(self, state, pad):
+            assert pad == 0
+            c = bytearray(state)
+            c[9] += 1
+            c[0x71c] += c[0x57]
+            if c[9] >= 9:
+                c[14] = 0
+            return bytes(c)
+
+    @staticmethod
+    def at(speed):
+        c = bytearray(2070)
+        c[9], c[14], c[0x770], c[0x57] = 2, 3, 1, speed
+        return bytes(c)
+
+    def test_background_distinguishes_same_tick_same_destination(self):
+        # The cheaper entrance goes down the right pipe but its
+        # background moves twice as fast. No visible sprite is needed.
+        frames = {i: ([0, i, -1, -1, i-2], None) for i in (2, 5, 8)}
+        ends = {1: (1., self.at(2), b"a"), 2: (4., self.at(1), b"b")}
+        candidates = {}
+        smb_track.collect(self.Slide(), ends, candidates, dict(goal="pipe", end=10), 2, frames)
+        self.assertEqual(len(candidates), 1)
+        loss, path, t, forecast, extra = candidates[2, 2]
+        self.assertEqual((loss, path, t, forecast), (4., b"b", 2, 0.))
+        self.assertEqual(extra["pipe_scroll"], dict(loss=0, pictures=2, worst=0))
+
+    def test_no_double_count_or_comparison_after_transition(self):
+        frames = {i: ([0, i, -1, -1, x], None)
+                  for i, x in [(2, 50), (4, 1026), (6, 5), (8, 99), (9, 101)]}
+        score = smb_track.pipe_scroll(self.Slide(), self.at(1), 2, 10, frames)
+        self.assertEqual(score, dict(loss=22.5, pictures=3, worst=93))
+        partial = smb_track.pipe_scroll(self.Slide(), self.at(1), 2, 6, frames)
+        self.assertEqual(partial, dict(loss=4.5, pictures=2, worst=1))
+        self.assertEqual(smb_track.pipe_scroll(self.Slide(), self.at(1), 2, 10, {})["loss"], 0.)
+
+
 class TestExitRollouts(unittest.TestCase):
     def setUp(self):
         class Positions:

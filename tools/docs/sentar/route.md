@@ -155,6 +155,12 @@ other releases may need a different model.
    loss. A Down press can work on the update that lands on a pipe.
    The search tests those presses while still in the air, retaining
    them only if the simulated game actually enters the pipe.
+   After entry the sprite can disappear while the background keeps
+   moving. Before merging exits, Sentar simulates neutral input for
+   up to 64 more updates of the pipe animation and scores the observed
+   scroll. The cost belongs to the outgoing room. It survives replacement
+   of the next room's forecast. This lets a later camera movement
+   distinguish equally playable exits even when Mario is hidden.
    A later failure can reject a provisional exit up to two rooms earlier.
    These heuristics draw on [limited discrepancy beam search](https://ijcai.org/proceedings/2005/50),
    [beam search with backtracking](https://m.aaai.org/Papers/ICAPS/2005/ICAPS05-010.pdf)
@@ -183,6 +189,10 @@ phase residuals. `rollouts` gives exit times, the common comparison
 horizon, trial costs and the preferred index. A null cost means the
 narrow beam failed. Each entry in `comparisons` lists the two exit times,
 combined costs and preferred index before further backtracking.
+The `pipe_scroll` record for each pipe gives the number of subsequent
+pictures scored, the largest horizontal error in pixels and their
+combined cost in that search. The first picture scored is strictly
+after entry. The provisional animation steps are discarded.
 For flags with timing evidence, `countdown` includes the predicted
 `target`, original `before`, and `votes` out of `samples`. Different
 times with no `rejoined` entry mean the mismatch remains. A successful

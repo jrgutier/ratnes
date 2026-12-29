@@ -40,6 +40,101 @@ def cheapest(paths, costs):
     return min(prices, default=None)
 
 
+def enumerate_entries(edges, requests, region, limits):
+    """Enumerate (label, remaining credit) states, including reentries."""
+    def walk(todo, allowed):
+        seen = set()
+        while todo:
+            u, n = todo.pop()
+            if (u, n) in seen:
+                continue
+            seen.add((u, n))
+            if u in allowed:
+                todo.extend((v, n - c) for v, c in edges[u] if c < n)
+        return seen
+
+    def loss(u, n):
+        return max([0] + [m - limits[v] for v, m in walk([(u, n)], region) if v in limits])
+
+    rows, exits, starts, upstream = {}, {}, {}, {}
+    for u, n in requests.items():
+        if u in region and loss(u, n):
+            starts[u] = loss(u, n)
+    for u, n in walk(list(requests.items()), edges):
+        if u in region:
+            short = loss(u, n)
+            if short:
+                rows[u] = max(rows.get(u, 0), short)
+            continue
+        for j, (v, c) in enumerate(edges.get(u, ())):
+            if v in region and c < n:
+                short = loss(v, n - c)
+                if short:
+                    exits[u, j] = max(exits.get((u, j), 0), short)
+                    upstream[u] = min(upstream.get(u, n), n - short)
+    return separator.Entries(rows, exits, starts, upstream)
+
+
+class LastEntries(unittest.TestCase):
+    def test_reentry_and_parallel_exits(self):
+        g = routing({A: [(B, 0), (C, 9)], B: [(C, 1), (C, 4), (C, 6)],
+                     C: [(A, 0), (4, 1)]})
+        trace = separator.Trace(g, {A: 9, C: 4})
+        got = trace.last_entries({A, C}, {4: 2})
+        self.assertEqual(got.rows, {C: 5})
+        self.assertEqual(got.starts, {C: 1})
+        self.assertEqual(got.exits, {(B, 0): 5, (B, 1): 2})
+        self.assertEqual(got.upstream, {B: 4})
+        self.assertEqual(trace.last_entries({B}, got.upstream).exits, {(A, 0): 5})
+
+    def test_explicit_limits_and_starts(self):
+        g = routing({A: [(B, 0), (4, 0)], B: [(C, 0)], C: [(B, 0)]})
+        trace = separator.Trace(g, {A: 10, B: 0, C: 1})
+        self.assertEqual(trace.last_entries([B, C], {C: 2}),
+                         separator.Entries({B: 8, C: 8}, {(A, 0): 8}, {}, {A: 2}))
+        for region, limits in [([], {4: 0}), ([A], {C: 0}), ([A, B], {C: 10}), ([A], {})]:
+            self.assertEqual(trace.last_entries(region, limits), ({}, {}, {}, {}))
+        self.assertEqual(trace.last_entries(g.dest, {4: 0, C: 0}).starts, {A: 10, C: 1})
+
+    def test_against_finite_walk_enumeration(self):
+        rng = random.Random(38161)
+        labels = [A, B, C, D, E, F]
+        for _ in range(250):
+            edges = {u: [(rng.choice(labels + [4]), rng.randrange(4))
+                         for _ in range(rng.randrange(5))] for u in labels}
+            g = routing(edges)
+            requests = {u: rng.randrange(9) for u in rng.sample(labels, 2)}
+            trace = separator.Trace(g, requests)
+            for _ in range(2):
+                limits = {u: rng.randrange(5) for u in labels if rng.randrange(3) == 0}
+                limits.update({u: rng.randrange(4) for u in g.members})
+                region = {u for u in labels if rng.randrange(2)}
+                self.assertEqual(trace.last_entries(region, limits),
+                                 enumerate_entries(edges, requests, region, limits))
+
+    def test_long_zero_cost_cycle(self):
+        n = 5000
+        edges = {A + j: [(A + (j + 1) % n, 0)] for j in range(n)}
+        trace = separator.Trace(routing(edges), {A: 1 << 80})
+        result = trace.last_entries(range(A + 1, A + n), {A: 7})
+        self.assertEqual(result.exits, {(A, 0): (1 << 80) - 7})
+        self.assertEqual(result.upstream, {A: 7})
+        self.assertEqual(len(result.rows), n - 1)
+
+    def test_refuse_ambiguous_or_invalid_queries(self):
+        g = routing({A: [(4, 1)]})
+        alt = horizon.Routing({A: [4]}, {A: [1]}, [(A, 0, 5, 2)])
+        with self.assertRaises(ValueError):
+            separator.Trace(alt, {A: 4})
+        for goals in [{}, {B: 1}, {A: -1}, {A: True}, {4: 1}]:
+            with self.assertRaises(ValueError):
+                separator.Trace(g, goals)
+        for region, limits in [([B], {}), ([4], {}), ([], {B: 2}), ([A], {4: -1}),
+                               ([A], {A: True})]:
+            with self.assertRaises(ValueError):
+                separator.Trace(g, {A: 4}).last_entries(region, limits)
+
+
 class Separator(unittest.TestCase):
     def test_shared_suffix_or_two_changes(self):
         g = routing({A: [(B, 2), (C, 3)], B: [(D, 1)], C: [(D, 1)], D: [(4, 2)]})

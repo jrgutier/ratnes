@@ -865,6 +865,52 @@ The planner makes up to `--retries` additional searches for witnesses
 Optimality here concerns the choice of rows in the supplied graph.
 The replacement contracts still have to be constructed and checked.
 
+### Which transitions enter the last part of a short walk?
+
+Suppose a short walk ends with a timer counting down. Many earlier
+transitions may have entered the same timer mode and left it again.
+To see which entrances matter at the end, mark the rows in that mode
+and give explicit upper limits on the credit available at the selected
+destinations.
+
+```python
+from tools.liftcheck import separator
+
+trace = separator.Trace(routing, requests)
+last = trace.last_entries(timer_rows, limits)
+prior = trace.last_entries(movement_rows, last.upstream)
+```
+
+Use a fixed `horizon.Routing` and a map from starting row to requested
+extra credit. The forward pass keeps the greatest demand reaching each
+row. Each query works backward from the supplied limits and visits
+predecessors only inside the selected region. A final exit may reach a
+limit outside the region. There is no implicit limit at other members.
+
+`last.exits` maps each incoming `(source, exit)` to its largest deficit.
+`last.starts` covers walks whose final run begins at the starting row.
+`last.rows` reports the deficits inside that run. All three maps omit
+zero deficits. The prefix may contain cycles or earlier visits to the
+region. To see why these numbers are exact for the supplied graph, take
+the most demanding prefix to an outside source and subtract the exit
+margin and the cheapest permitted suffix including its limit. A positive
+difference gives a short walk by concatenation. No other prefix or
+suffix at that exit can increase it.
+
+For a preceding region, `last.upstream` takes the minimum of exit margin
+plus suffix limit at each outside source. Passing these **limits** to the
+next query accounts for the first region's margins once. Keep
+the original routing and requests fixed across queries. Separate runs
+that share rows are alternatives to investigate. Their deficits cannot
+be added together. A graph walk can combine incompatible machine states,
+so the result identifies where to try a finer partition. The checker
+still has to verify every replacement and its connections.
+
+This is a specialized use of the transition cuts studied by
+[Pommerening, Büchner and Keller (ICAPS 2024)](https://ai.dmi.unibas.ch/papers/pommerening-et-al-icaps2024.pdf).
+It uses the existing margins and two graph traversals. It needs no
+linear programming solver.
+
 ### Looking for an existing continuation
 
 Before generating a new suffix, try the receiver entries already on disk.

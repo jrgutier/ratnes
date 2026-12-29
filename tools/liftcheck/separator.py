@@ -5,6 +5,7 @@ A row chosen for replacement must take the full demand reaching it. This
 prices search work only. No replacement or proof is checked here.
 """
 import argparse
+from collections import namedtuple
 import csv
 from heapq import heapify, heappop, heappush
 import json
@@ -36,6 +37,72 @@ def _demand(graph, requests, stops):
                 parent[v] = u
                 heappush(queue, (-n, v))
     return need, parent
+
+
+Entries = namedtuple("Entries", "rows exits starts upstream")
+
+
+class Trace:
+    """Reuse one forward search for many questions about a fixed routing."""
+
+    def __init__(self, graph, requests):
+        if graph.menu:
+            raise ValueError("choose a fixed receiver for each exit first")
+        if not requests or any(horizon.natural(u) not in graph.dest for u in requests):
+            raise ValueError("request at least one indexed row")
+        self.graph = graph
+        self.requests = {u: horizon.natural(n) for u, n in requests.items()}
+        self.need, _ = _demand(graph, self.requests, ())
+
+    def last_entries(self, region, limits):
+        """Find deficient walks ending with a nonempty run of rows in region.
+
+        The run may end at a limit in the region or take one final exit
+        to a limit outside. Only explicitly supplied limits are used.
+        The prefix may have left and reentered the region any number of
+        times. Parallel exits keep their separate indices.
+
+        rows, exits and starts report maximum deficits on that final run,
+        at its incoming (source, exit) pairs and at roots starting it.
+        upstream maps the outside sources to the tightest bound implied
+        by those exits. Use it as limits for a prior region.
+        """
+        g = self.graph
+        inside = {horizon.natural(u) for u in region}
+        if not inside <= g.dest.keys():
+            raise ValueError("region contains an unknown row")
+        cost = {}
+        for u, n in limits.items():
+            if horizon.natural(u) not in g.dest and u not in g.members:
+                raise ValueError("limit on an unknown label")
+            if horizon.natural(n) < self.need.get(u, 0):
+                cost[u] = n
+        queue = [(n, u) for u, n in cost.items()]
+        heapify(queue)
+        rows, exits, starts, upstream = {}, {}, {}, {}
+        while queue:
+            n, u = heappop(queue)
+            if n != cost[u]:
+                continue
+            if u in inside:
+                rows[u] = self.need[u] - n
+                if self.requests.get(u, 0) > n:
+                    starts[u] = self.requests[u] - n
+            for key in g.back.get(u, ()):
+                v, j = key >> 16, key & 65535
+                price = n + g.spare[v][j]
+                # A prefix with too little demand cannot participate.
+                # Even the most demanding one has need[u] >= need[v] - spare.
+                if price >= self.need.get(v, 0):
+                    continue
+                if v in inside:
+                    if price < cost.get(v, self.need[v]):
+                        cost[v] = price
+                        heappush(queue, (price, v))
+                elif u in inside:
+                    exits[v, j] = self.need[v] - price
+                    upstream[v] = min(upstream.get(v, price), price)
+        return Entries(rows, exits, starts, upstream)
 
 
 def _miss(graph, requests, limits, stops):

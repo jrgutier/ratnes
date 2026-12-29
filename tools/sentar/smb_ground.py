@@ -83,6 +83,28 @@ def transitions(row, i, shifts):
     return costs
 
 
+def sparse(rows, times, positions):
+    """Resolve half-tile aliases in a three-update sprint.
+
+    A repeating eight-pixel floor can turn alternating seven/eight pixel
+    strides into seven/zero. Require motion on both sides and preserve
+    exact repeated pictures even in a sprint. A longer advance needs
+    corroboration from both image strips.
+    """
+    delta = [0] + [b-a for a, b in zip(positions, positions[1:])]
+    out, extra = [], 0
+    for i, (row, x) in enumerate(zip(rows, positions)):
+        if (0 < i < len(rows)-1 and abs(times[i]-times[i-1]-3) < .18
+                and not row.get("repeat") and delta[i-1] == 7):
+            low, mid = row["bottom"], row["main"]
+            if delta[i] == 0 and delta[i+1] == 7 and low[10]-low[2] < 400:
+                extra += 8
+            elif delta[i] == 5 and best_shift(row) == 13 and mid.index(min(mid)) == 15:
+                extra += 8
+        out.append(x+extra)
+    return out
+
+
 def scroll(rows):
     """Keep one path for each floor phase, tracing the final path back to zero."""
     if not rows:

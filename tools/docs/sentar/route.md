@@ -82,6 +82,64 @@ ends at its last searched action, which may precede a fade or time bonus.
   controls and local alternatives, and play back the alternate movies
   to see whole sequences producing identical emulator pictures and sound.
 
+### Sparse recordings
+
+The same command has a second solver for a common problem with older
+uploads. At about 20 pictures per second the game usually updates three
+times between pictures. A fast player moves seven or eight pixels in
+that interval. A repeating eight-pixel floor can look stationary.
+
+Sentar selects this solver from the picture timestamps and measured
+motion. It needs regular sampling at roughly three to five NTSC display
+frames per picture and a sustained run. It uses the two-warp scene
+order above. This is a search for a plausible movie for that specific
+cartridge and route. Irregular handheld footage, warpless runs and
+other releases may need a different model.
+
+1. Two horizontal image strips and the motion on either side can resolve
+   an apparent stop. Repeated long strides can establish a common
+   sampling period through fades. The search estimates the first phase
+   by simulating the opening acceleration. It assumes one lag row per
+   scene change initially. The replay measures actual completed updates.
+2. The detector links weak poses across short gaps and discounts
+   stationary scenery. It looks for swimming poses separately. In 8-2
+   it looks for multiple weak sightings on a plausible projectile path
+   and rejects stationary hits. This follows the idea of accumulating
+   evidence along a track in
+   [track-before-detect](https://arxiv.org/abs/2108.00501).
+3. On a recording with sound, visible takeoffs provide examples of a
+   recurring sound. A contrast and consistency check decides whether
+   to use it. Peaks change the cost of jump timings. The search can
+   ignore a peak or jump without one. Raw RGB and silent recordings
+   use the visual search. See `sound_cues` in the source metadata.
+4. Each branch is a sequence of legal controller updates simulated by
+   the lift. A short motion forecast helps retain approaches to a turn.
+   If the fit breaks down, Sentar can revisit a generated frontier with
+   a wider beam and reserve places for different motions. A room exit
+   also has to explain the start of the next room. A later failure can
+   reject a provisional exit up to two rooms earlier. These heuristics
+   borrow from [limited discrepancy beam search](https://ijcai.org/proceedings/2005/50)
+   and [diverse beam search](https://arxiv.org/abs/1610.02424).
+   The search is bounded and can miss a valid path.
+5. When launcher tracks are available, the search tests the title
+   waits on an early subset and checks the winning phase against all
+   the sightings. A new wait requires replay from reset and rechecking
+   every preceding exit. With no track, the start remains provisional.
+
+In `report.json` inspect the `track` stage for the chosen exits, number
+of expanded transitions, local trials, rejected branches and title
+phase residuals. The corresponding plan contains grouped observations
+and room goals. Replaying it repeats the search, including backtracking.
+The audit can shift the display clock by one **constant** offset when
+scrolling pictures agree. The report records this as `display_offset`.
+Local disagreements remain in `alignment.csv`.
+
+Input ambiguity is substantial at this rate. A successful replay tests
+the consequences of the generated sequence. It cannot establish which
+pad the runner held between pictures, rule out edits, or determine
+whether a human played the run. A failed search can also reflect a
+bad detection, a timing assumption or a pruned branch.
+
 ### Check the fit to the recording
 
 Open `alignment.csv` alongside `rows.csv`. The former has **one line per

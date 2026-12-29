@@ -6,6 +6,7 @@ import gzip
 import json
 from math import log1p
 from pathlib import Path
+from statistics import median
 import subprocess
 import tempfile
 
@@ -189,6 +190,31 @@ def save(file, rows):
                 rgb_pose=summary(paired, "rgb_pose_error"), pose=summary(paired, "pose_error"))
 
 
+def registration(rgb, times, scenes, skip):
+    """Fit one display offset from moving backgrounds, without using the HUD.
+
+    Sparse capture can straddle the first visible digit by several rows.
+    A single consensus across the attempt preserves local timing residuals.
+    """
+    offsets = []
+    for scene in scenes:
+        rows = scene["points"]
+        for a, b in zip(rows, rows[1:]):
+            if b[4]-a[4] < 3:
+                continue
+            i = b[0]-skip
+            row = rgb["rows"][i]
+            choices = row["scores"]
+            if choices:
+                offsets.append(row["root"]+choices.index(min(choices))-times[i])
+    if len(offsets) < 30:
+        return 0
+    center = round(median(offsets))
+    if abs(center) > 5 or sum(abs(v-center) <= 1 for v in offsets) < .65*len(offsets):
+        return 0
+    return center
+
+
 def audit(folder, packet, scenes, glyphs, skip, samples, radius=10, initial=False, titles=()):
     if not samples.is_file():
         raise ValueError("missing screen samples for recording comparison")
@@ -200,14 +226,26 @@ def audit(folder, packet, scenes, glyphs, skip, samples, radius=10, initial=Fals
                 if displayed[j]["t"] == 400 and displayed[j]["w"] == 11), None)
     if cue is None:
         raise ValueError("no opening 400 in the replay")
+    from .smb_sparse import eligible
+    sparse = eligible(scenes)
+    if sparse:
+        from .smb_cadence import Display
+        display = Display(scenes)
+        # Preserve the same dropped-picture phase through fades. The
+        # comparison still selects actual display rows by RGB and HUD.
+        times = [display.row(i+skip) for i in range(len(times))]
     times = [t+cue for t in times]
     rgb = compare(packet, scenes, samples, times, skip, radius, titles)
+    offset = registration(rgb, times, scenes, skip) if sparse else 0
+    times = [t+offset for t in times]
     points = {p[0]: p for g in scenes for p in g["points"]}
     ram = decode(packet["trace"]["ram"])
     states = [ram[i:i+2048] for i in range(0, len(ram), 2048)]
     rows = list(records(rgb, times, repeats, displayed, states, points, source, skip))
     report = save(folder / ("initial-alignment.csv" if initial else "alignment.csv"), rows)
     report.update(shift=rgb["shifts"], samples=rgb["pixels"], radius=radius, cue=cue)
+    if sparse:
+        report["display_offset"] = offset
     if initial:
         report["opening"] = sorted(rgb["ranking"], key=lambda r: (r["error"], r["delay"]))
     return report, rows

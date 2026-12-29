@@ -4,7 +4,7 @@
 
 const fs = require('node:fs');
 const Hud = require('./smb_hud.js');
-const {survey, bullets} = require('./smb_survey.js');
+const {survey, bullets, swimming} = require('./smb_survey.js');
 const {sample} = require('./smb_sample.js');
 const {poses, glyphs, windows, origin, frames, projectile} = JSON.parse(fs.readFileSync(process.argv[2]));
 const launchers = projectile && bullets(projectile);
@@ -122,6 +122,7 @@ function otherRegions(row) {
   if (world[0] === 4 && world[1] === 2 && row.light[1] > 400) {
     views.push([12, 150, 126, 210], [153, 13, 226, 154], [10, 50, 180, 151]);
   }
+  if (world[0] === 8 && world[1] === 4 && row.light[1] > 400) row.swim = swimming(data);
   const extra = [];
   for (const view of views) {
     for (const p of detect(view)) {

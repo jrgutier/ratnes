@@ -106,7 +106,9 @@ def bonus(planner, group):
     start, rows = planner.room(group)
     i, total = group["events"]["coins"][-1]
     target = next(v[1] for v in rows if v[0] == i)
-    entrance = [v[1] for v in rows if v[1] > target and v[8] > 940 and v[2] >= 192]
+    # Subtracting a fractional registration bias can turn the exit pixel
+    # into 191.5. The actual gate is still checked by mode and coin count.
+    entrance = [v[1] for v in rows if v[1] > target and v[8] > 940 and round(v[2]) >= 192]
     if not entrance:
         raise ValueError("cannot locate bonus room side exit")
     # Once the player moves behind the wall, the strongest response may
@@ -290,11 +292,13 @@ ORDER = (11, 11, 11, 12, 12, 41, 42, 42, 42, 81, 82, 83, 84, 84, 84, 84, 84)
 
 def solve(planner, scenes):
     """A bounded search for the two-warp route. Allow complete early splits."""
-    from . import smb_castle, smb_launchers
+    from . import smb_castle, smb_launchers, smb_sparse
 
     observed = tuple(g["level"] for g in scenes)
     if len(observed) not in (3, 5, 6, 9, 10, 11, 12, 17) or observed != ORDER[:len(observed)]:
         raise ValueError(f"unsupported scene order {observed}, expected two-warp SMB route")
+    if smb_sparse.eligible(scenes):
+        return smb_sparse.prepare(planner, scenes)
     steps = [opening, bonus, flag, None, underground, flag, None, climb, platforms, slide,
              smb_launchers.finish, battlements, smb_castle.first, smb_castle.wall,
              smb_castle.turn, smb_castle.swim, smb_castle.bridge]

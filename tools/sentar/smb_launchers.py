@@ -9,6 +9,52 @@ from .smb_beam import camera, points
 from .smb_tempo import anchor, drift, trough
 
 
+def weak_tracks(shots, rows):
+    """Accumulate weak hits *along* possible projectile trajectories.
+
+    The launcher, nearby brickwork and a missile can all match the mask.
+    Reject repeated hits at the same world pixel, then require four distinct
+    pictures on one line in space-time. Positions are in scrolled pixels.
+    """
+    from collections import Counter, defaultdict
+    by_pic = {p[0]: p for p in rows}
+    support = Counter()
+    dots = defaultdict(list)
+    for i, x, y, weight, face, _ in shots:
+        if i not in by_pic or abs(face) < 65:
+            continue
+        tick, scroll = by_pic[i][1], by_pic[i][4]
+        wx = x + scroll
+        support.update((wx+d, y) for d in (-1, 0, 1))
+        speed = 24 if face > 0 else -24
+        dots[speed, y].append((tick, wx, weight))
+    result = []
+    for (speed, y), points in dots.items():
+        moving = [v for v in sorted(points) if support[v[1], y] <= 3]
+        for run in segments(moving, speed):
+            result.extend([t, speed, y, x] for t, x, _ in run)
+    return sorted(result)
+
+
+def segments(points, speed):
+    """Extract nonoverlapping tracks, keeping at most one hit per picture."""
+    i = 0
+    while i < len(points):
+        first, start, _ = points[i]
+        track = {}
+        for j in range(i, len(points)):
+            t, x, q = points[j]
+            if t-first >= 40:
+                break
+            if abs(x-start-speed*(t-first)/16) <= 2.5 and (t not in track or q > track[t][2]):
+                track[t] = t, x, q
+        i += 1
+        if len(track) >= 4 and max(t[2] for t in track.values()) >= 560:
+            yield list(track.values())
+            while i < len(points) and points[i][0] <= max(track):
+                i += 1
+
+
 def tracks(group, rows):
     """Cluster by direction and height, rejecting outliers in world coordinates."""
     by_time = {p[0]: p for p in rows}

@@ -82,4 +82,44 @@ function bullets(tile) {
     return peaks;
   };
 }
-module.exports = {survey, bullets};
+
+// The swimming poses are absent from the bank obtained in 1-1.
+// On a blue background measure the centroid of compact yellow-red patches.
+// Return a weak observation and no facing vote. Fire bars can also match.
+function swimming(data) {
+  const sums = new Uint16Array(256*240);
+  const hits = [];
+  for (let y = 36; y < 223; y++) {
+    let n = 0;
+    for (let x = 0, i = 256*y; x < 256; x++, i++) {
+      const r = data[3*i], g = data[3*i+1], b = data[3*i+2];
+      if (r > 48 && r-b > 25 && g-b > 10 && r > .87*g) {
+        n++;
+        hits.push([x,y]);
+        if (hits.length > 1500) return [];
+      }
+      sums[i] = n + sums[i-256];
+    }
+  }
+  const seen = [];
+  for (let j = 0; j < 4; j++) {
+    let count = 12, cx, cy;
+    for (const [x,y] of hits) {
+      if (x < 9 || x > 247 || y < 46 || y > 211 ||
+          seen.some(v => Math.abs(x-v[0]) < 16 && Math.abs(y-v[1]) < 16)) continue;
+      const i = (y-9)*256+x-9;
+      const edge = i + 16*256;
+      const k = sums[i] + sums[edge+16] - sums[i+16] - sums[edge];
+      if (k > count) { count = k; cx = x; cy = y; }
+    }
+    if (!cx) break;
+    for (let k = 0; k < 2; k++) {
+      const close = hits.filter(([x,y]) => Math.abs(x-cx) <= 10 && Math.abs(y-cy) <= 9);
+      cx = close.reduce((a,v) => a+v[0],0)/close.length;
+      cy = close.reduce((a,v) => a+v[1],0)/close.length;
+    }
+    seen.push([cx,cy,count]);
+  }
+  return seen.map(([x,y,n]) => [Math.round(x-7.5), Math.round(y-7.5), -1, Math.min(990, 810+5*n), 0]);
+}
+module.exports = {survey, bullets, swimming};

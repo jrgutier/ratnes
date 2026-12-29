@@ -17,6 +17,7 @@ from .smb_search import signed
 from .smb_warp import lower, upper
 
 OPTIONAL = {
+    "track": "",
     "beam": "offset mode pool windows expect goals coin_after coins points_after points_stop points "
             "turn dest destination facing register",
     "pole": "reach timer contact",
@@ -31,6 +32,7 @@ OPTIONAL = {
     "short": "",
 }
 NEEDED = {
+    "track": "rooms width observations marks signals",
     "beam": "width end observations",
     "pole": "score observations",
     "landing": "score contact observations second end",
@@ -146,6 +148,9 @@ def check_job(job, observations):
                 raise ValueError(f"invalid {key} interval")
     if method == "beam":
         check_beam(job)
+    if method == "track":
+        from .smb_sparse import check_track
+        check_track(job, observations[job["observations"]])
     if method == "clip":
         if "screen_x" in job and not integer(job["screen_x"], 0, 255):
             raise ValueError("invalid clip screen position")
@@ -233,7 +238,13 @@ class Route:
         if through > len(self.history):
             raise ValueError(f'{job["name"]} starts beyond the previous search')
         prefix = self.history[:through]
-        if method in ("phase", "start"):
+        if method == "track":
+            if self.history or self.reports:
+                raise ValueError("sparse tracking must start at power-on")
+            from .smb_follow import Search
+            result.delay, result.history, stats = Search(lift, job, targets).solve(self.delay)
+            result.initial, result.title = start_game(lift, result.delay)
+        elif method in ("phase", "start"):
             if method == "phase":
                 result.delay, stats = phase(lift, prefix, job)
             else:

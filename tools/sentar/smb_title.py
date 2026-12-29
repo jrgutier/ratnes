@@ -50,7 +50,9 @@ def render(lift, command, rom, prefix, history):
 def candidates(lift, command, rom, result):
     selected = result["boot"]
     path = result["pads"]
-    stop = min(len(path), result["stages"][0]["steps"] + 16)
+    stage = result["stages"][0]
+    first = stage["rooms"][0]["accepted"] if stage.get("rooms") else stage["steps"]
+    stop = min(len(path), first + 16)
     choices = []
     for delay, title in alternatives(lift, selected, path, stop):
         candidate = render(lift, command, rom, title, path[:stop])

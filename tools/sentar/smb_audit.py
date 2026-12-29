@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 import gzip
 import json
-from math import log1p
+from math import floor, log1p
 from pathlib import Path
 from statistics import median
 import subprocess
@@ -163,12 +163,34 @@ def records(rgb, times, repeats, displayed, ram, points, source, skip):
             row.update(metric(i, rgb, times, source, p, displayed, ram, prior[i][0], path[i]))
             row.update(zip(("replay_x", "replay_y"), sprite(ram[j-1])))
             row.update({"replay_"+k: v for k, v in displayed[j].items()})
+            row.update({"rgb_replay_"+k: v for k, v in displayed[prior[i][0]].items()})
         else:
             row.update(flags="outside")
+        # Same rounding as the centre in smb_compare.js. Do not clamp
+        # missing pictures to the first or last state in the movie.
+        fixed = floor(times[i]+.5)
+        if 0 <= fixed < len(displayed):
+            row.update(fixed_row=fixed, fixed_hud_diff="".join(mismatches(hud, displayed[fixed])))
+            row.update({"fixed_replay_"+k: v for k, v in displayed[fixed].items()})
+            if fixed:
+                row.update(fixed_pose_error=confidence(pose(p, ram[fixed-1])))
         if p and p[8] > 0:
             row.update(x=p[2], y=p[3], position_strength=p[8], facing=p[9])
         row.update({"source_"+k: v for k, v in hud.items()})
         yield row
+
+
+def hud_check(rows, prefix):
+    """Count only legible pairs. Report missing pictures and digits separately."""
+    paired = [r for r in rows if prefix+"row" in r]
+    counts = {}
+    for k in FIELDS:
+        pairs = [(r["source_"+k], r[prefix+"replay_"+k]) for r in paired if r["source_"+k] >= 0]
+        counts[k] = dict(both_readable=sum(b >= 0 for _, b in pairs),
+                         different=sum(b >= 0 and a != b for a, b in pairs),
+                         replay_unreadable=sum(b < 0 for _, b in pairs))
+    totals = {name: sum(c[name] for c in counts.values()) for name in counts["w"]}
+    return dict(pictures=len(paired), outside=len(rows)-len(paired), fields=counts, **totals)
 
 
 def save(file, rows):
@@ -184,9 +206,12 @@ def save(file, rows):
         fields[k] = dict(readable=len(visible), differences=sum(k in r["hud_diff"] for r in visible),
                          rgb_differences=sum(k in r["rgb_hud_diff"] for r in visible),
                          replay_unreadable=sum(r["replay_"+k] < 0 for r in visible))
+    checks = {name: hud_check(rows, prefix) for name, prefix in
+              (("aligned", ""), ("colour", "rgb_"), ("fixed", "fixed_"))}
     return dict(pictures=len(rows), compared=len(paired), repeats=sum(r["repeat"] for r in rows),
                 ambiguous_rows=sum(" " in r["candidates"] for r in paired),
-                first=paired[0]["row"], last=paired[-1]["row"], hud=fields,
+                first=paired[0]["row"], last=paired[-1]["row"], hud=fields, hud_checks=checks,
+                fixed_pose=summary(rows, "fixed_pose_error"),
                 rgb_pose=summary(paired, "rgb_pose_error"), pose=summary(paired, "pose_error"))
 
 

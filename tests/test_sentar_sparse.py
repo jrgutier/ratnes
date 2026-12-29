@@ -458,6 +458,16 @@ class TestLocalSearch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "boolean"):
             smb_route.check(plan)
 
+    def test_flag_refinement_preserves_the_exact_camera(self):
+        from tools.sentar.smb_repair import compatible
+        for mode in (4, 5):
+            previous = bytearray(2070)
+            previous[14] = mode
+            changed = bytearray(previous)
+            self.assertTrue(compatible(changed, previous))
+            changed[0x71c] = 1
+            self.assertFalse(compatible(changed, previous))
+
     def test_start_candidates_can_rejoin_during_the_pipe(self):
         from tools.sentar.smb_title import rejoin_limit
         run = dict(pads=[0]*150, stages=[dict(steps=150)])
@@ -521,3 +531,109 @@ class TestAttemptSelection(unittest.TestCase):
                           ["--auto", "--skip", "15"], ["--auto", "--fps", "30"]):
                 with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                     route.options(base+extra)
+
+
+class CounterLift:
+    """A jump changes the bonus timing. Two paths may share visible RAM forever."""
+    reset = bytes(2070)
+
+    def __init__(self, sticky=False):
+        self.sticky = sticky
+
+    def step(self, state, key):
+        c = bytearray(state)
+        tick = c[0] = c[0]+1
+        c[14] = 8 if tick < 22 else 4 if tick < 26 else 5
+        if not c[-1] and key & 1 and tick < 22:
+            c[-1] = tick
+            c[0x1d], c[0x9f] = 1, 252
+        first = 39 if c[-1] == 12 else 40
+        n = min(20, max(0, tick-first+1))
+        if tick >= 60 and not self.sticky:
+            c[-1] = 0
+        c[0x7de:0x7e3] = bytes(map(int, str(100+5*n).zfill(5)))
+        c[0x7f9], c[0x7fa] = divmod(20-n, 10)
+        c[0x770] = 2 if tick == 70 else 1
+        return bytes(c)
+
+
+class TestTimeBonus(unittest.TestCase):
+    def setUp(self):
+        self.rows = [[i, 39+3*i, 0., 0., 0, 0, 1050+150*i, 19-3*i, -1, 0] for i in range(7)]
+        self.flag = dict(goal="flag", score=1000, timer=20, coins=0, signals=[], level=11)
+        axe = dict(goal="axe", score=2000, timer=0, coins=0, level=84)
+        self.parts = [(self.flag, self.rows), (axe, self.rows)]
+        self.reports = [dict(accepted=26, origin=1, base=0), dict(accepted=70, origin=70, base=0)]
+        self.path = bytes([130]*12+[131]*4+[130]*6+[0]*48)
+
+    def test_require_several_distinct_consistent_decrements(self):
+        from tools.sentar.smb_countdown import anchor
+        rows = self.rows
+        self.assertIsNone(anchor(self.flag, rows[:5]*4))
+        self.assertIsNone(anchor(dict(self.flag, coins=3), rows))
+        rows[0][6] += 10
+        self.assertEqual(anchor(self.flag, rows)["votes"], 6)
+        rows[1][4] += 1
+        self.assertIsNone(anchor(self.flag, rows))
+        rows[0][6] -= 10
+        self.assertEqual(anchor(self.flag, rows)["target"], 39)
+        rows[2][1] += 1
+        self.assertIsNone(anchor(self.flag, rows))
+
+    def search(self, lift, marks=()):
+        from tools.sentar.smb_countdown import refine
+        p = refine(lift, lift.reset, self.path, self.parts, self.reports, marks)
+        self.assertEqual(len(p), len(self.path))
+        self.assertEqual(smb_follow.replay(lift, lift.reset, p, self.parts, self.reports),
+                         advance(lift, lift.reset, self.path))
+        return p
+
+    def test_change_a_real_press_rejoin_and_enforce_during_recheck(self):
+        lift = CounterLift()
+        out = self.search(lift)
+        stat = self.reports[0]["countdown"]
+        self.assertEqual((stat["target"], stat["before"], stat["rejoined"]), (39, 40, 60))
+        self.assertEqual(stat["takeoff"], [13, 12])
+        self.assertTrue(out[11] & 1)
+        self.assertEqual(out[39:], self.path[39:])
+        with self.assertRaisesRegex(smb_track.Miss, "lost time bonus"):
+            smb_follow.replay(lift, lift.reset, self.path, self.parts, self.reports)
+        self.path = out
+        self.assertEqual(self.search(lift), out)
+        self.assertNotIn("tested", self.reports[0]["countdown"])
+
+    def test_identical_visible_state_cannot_hide_a_permanent_change(self):
+        self.assertEqual(self.search(CounterLift(sticky=True)), self.path)
+        hint = self.reports[0]["countdown"]
+        self.assertGreater(hint["tested"], 0)
+        self.assertNotIn("rejoined", hint)
+
+    def test_keep_prior_projectile_and_later_room_intact(self):
+        self.assertEqual(self.search(CounterLift(), [[11, 0]]), self.path)
+        self.assertEqual(self.search(CounterLift(), [[55, 0]]), self.path)
+        self.reports[1]["origin"] = 60
+        self.assertEqual(self.search(CounterLift()), self.path)
+        self.assertNotIn("rejoined", self.reports[0]["countdown"])
+
+
+class TestHudAudit(unittest.TestCase):
+    def test_three_comparisons_separate_missing_evidence(self):
+        from unittest.mock import patch
+        hud = dict(s=100, c=-1, w=11, t=30)
+        displayed = [dict(hud, s=70), dict(hud, s=90, t=-1), hud]
+        rgb = dict(pixels=1, rows=[dict(root=1, scores=[4, 8])]*2)
+        aligned = [(2, [2], 1)]*2
+        colour = [(1, [1], 1)]*2
+        with patch.object(smb_audit, "match", return_value=(colour, aligned)):
+            rows = list(smb_audit.records(rgb, [0., 2.5], set(), displayed,
+                                          [bytes(2048)]*3, {}, [hud]*2, 0))
+        self.assertEqual(rows[0]["fixed_row"], 0)
+        self.assertNotIn("fixed_row", rows[1])
+        self.assertEqual(rows[0]["fixed_hud_diff"], "s")
+        self.assertEqual(rows[0]["rgb_hud_diff"], "st")
+        self.assertEqual(rows[0]["hud_diff"], "")
+        self.assertEqual(smb_audit.hud_check(rows, "")["both_readable"], 6)
+        check = smb_audit.hud_check(rows, "rgb_")
+        self.assertEqual((check["both_readable"], check["different"], check["replay_unreadable"]), (4, 2, 2))
+        fixed = smb_audit.hud_check(rows, "fixed_")
+        self.assertEqual((fixed["both_readable"], fixed["different"], fixed["outside"]), (3, 1, 1))

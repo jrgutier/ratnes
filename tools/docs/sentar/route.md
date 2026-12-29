@@ -153,11 +153,29 @@ other releases may need a different model.
    waits on an early subset and checks the winning phase against all
    the sightings. A new wait requires replay from reset and rechecking
    every preceding exit. With no track, the start remains provisional.
+6. A stationary background offers little timing information while the
+   game converts the remaining time to points. For every readable pair
+   with the expected coin count and 50 points per unit of time, subtract
+   the number of conversions since the first from the observed update.
+   At least six distinct updates and 80% of qualifying observations must
+   agree on the first conversion and scroll. If the replay is within five
+   updates, Sentar can try nearby jump presses, releases and directions
+   on the approach to the pole. If necessary it can revisit the preceding
+   slowdown and keep different subpixel positions. A correction must hit
+   the measured bonus, preserve earlier launcher evidence and rejoin
+   every byte of the original lifted state before the next room starts.
+   It changes controller inputs and leaves the picture clock alone.
 
 In `report.json` inspect the `track` stage for the chosen exits, number
 of expanded transitions, local trials, rejected branches and title
 phase residuals. Each entry in `comparisons` lists the two exit times,
 combined costs and preferred index before further backtracking.
+For flags with timing evidence, `countdown` includes the predicted
+`target`, original `before`, and `votes` out of `samples`. Different
+times with no `rejoined` entry mean the mismatch remains. A successful
+correction records the first tested input of the winning window, both
+takeoff times, the prior award time and the rejoin update. Motion and
+title refinement recheck the first conversion on matched countdowns.
 The corresponding plan contains grouped observations
 and room goals. Replaying it repeats the search, including backtracking.
 The audit can shift the display clock by one **constant** offset when
@@ -189,7 +207,8 @@ remaining inputs unchanged. This adapts an idea from
 [large neighborhood search](https://ijcai.org/proceedings/2021/568) to
 a single sequence. A proposed repair must preserve the transitions,
 avoid changing scroll during an automatic pipe descent by more than a
-pixel and rejoin the complete prior lift before the search limit. Look
+pixel, keep the scroll exact on a flag and rejoin the complete prior
+lift before the search limit. Look
 for `motion.edits` in the stage report. It lists the changed windows
 and exact rejoin points. The solver checks the earlier exits and
 projectile agreement again after refining motion or the opening wait.
@@ -213,11 +232,13 @@ The picture can reflect earlier input.
 | --- | --- |
 | `picture`, `nominal`, `offset` | Input index, expected replay row on the recording clock and selected row minus that prediction. The first displayed 400 in 1-1 anchors the clock. |
 | `row`, `rgb_row`, `local_best` | Two monotone fits and a local check. The first uses colour, HUD and pose. The second omits HUD and pose. The third picks the cheapest colour match without regard to neighbouring times. |
+| `fixed_row`, `fixed_pose_error` | Rounded recording clock after the global fit. No local search. A missing row stays blank outside the movie. |
 | `error`, `repeat` | Mean colour difference per channel at the selected row, capped at 320 per RGB triplet. A repeat means the entire rectified RGB picture was identical to the previous one. |
 | `candidates`, `gap` | Replay rows within 0.6 cost units of the best complete path if forced at this picture. The gap gives the extra cost of the cheapest path that changes this pairing. Blank if no such path exists. |
 | `x`, `y`, `replay_x`, `replay_y` | Screen coordinates in NES pixels. The replay uses sprite memory prepared in the preceding frame. |
 | `dx`, `dy`, `pose_error`, `rgb_pose_error` | Signed replay minus observed position, then the larger absolute error on each alignment. Only strong detections during normal play count. Blank means unscored. |
 | `source_*`, `replay_*`, `hud_diff`, `rgb_hud_diff` | World and level (`w`), coins (`c`), score (`s`) and timer (`t`). The replay reads the displayed tiles. −1 means unreadable. Differences include a legible source value with an unreadable replay. |
+| `rgb_replay_*`, `fixed_replay_*`, `fixed_hud_diff` | The same replay readings with colour-only alignment and with no local alignment. |
 | `flags` | Position error above four pixels, disagreement on facing or counters, a clock offset of at least six frames, or a picture outside the replay. |
 
 The comparison samples 4,440 playfield pixels per picture, fitting a
@@ -227,6 +248,17 @@ rows with a cadence penalty. The costs are heuristic. Near ties are
 timing alternatives, distinct from interchangeable buttons. Neither
 the registration nor the four-pixel count is an independent test of
 accuracy. Both the route and the clock use evidence from this clip.
+
+An alignment that rewards matching counters can hide an early or late
+event. Compare all three entries in `hud_checks` under each alignment
+report. `aligned` uses all cues, `colour` omits explicit counters and
+poses when selecting nearby rows, and `fixed` makes no local timing
+adjustments. Each reports `different` out of `both_readable` fields,
+including a breakdown by field. An unreadable replay given a readable
+source counts under `replay_unreadable`. `outside` counts pictures
+without a corresponding row. These are fit diagnostics on the same
+evidence that guided the search. None estimates the fraction of button
+presses recovered.
 
 Compare `initial-alignment.csv` with the final CSV. In `report.json`,
 `source.initial` and `source.alignment` give the corresponding coverage,

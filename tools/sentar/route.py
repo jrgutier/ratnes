@@ -216,6 +216,9 @@ def route_main(argv):
         if stats["pose"]["comparable"]:
             print("Clear gameplay poses within 4 px after alignment",
                   stats["pose"]["within_four"], "/", stats["pose"]["comparable"])
+        for mode, check in stats.get("hud_checks", {}).items():
+            print("Different readable HUD fields", mode, check["different"], "/", check["both_readable"],
+                  "unreadable in replay", check["replay_unreadable"], "outside movie", check["outside"])
     for alt in report["alternatives"]:
         print(alt["name"], "changes", alt["changes"], "rows with identical Ratnes picture and sound.")
     print(report["scope"])

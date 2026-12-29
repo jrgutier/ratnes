@@ -82,6 +82,10 @@ def compatible(c, expected):
         return False
     if c[14] == 8:
         return True
+    # A time bonus is anchored at an exact scroll. Discard an edit
+    # here instead of invalidating the entire route at final replay.
+    if c[14] in (4, 5) and camera(c) != camera(expected):
+        return False
     # A one-pixel change on the lip of a pipe can start a scroll that
     # lasts through the entire descent, even if the next room rejoins.
     return (abs(camera(c)-camera(expected)) <= 1

@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import NamedTuple
 
+from . import smb_countdown
 from .smb_beam import advance, camera, start_game
 from .smb_tempo import transition
 from .smb_track import Miss, track, valid
@@ -46,6 +47,13 @@ def replay(lift, seed, path, parts, reports):
             raise Miss(f"changed title phase missed {room['level']} exit at {at}")
         if room["goal"] == "axe" and abs(camera(state)-report["base"]-targets[-1][4]) > 4:
             raise Miss("ending scroll differs from the recording")
+        hint = report.get("countdown")
+        if hint and ("rejoined" in hint or hint["before"] == hint["target"]):
+            counted = advance(lift, state, path[at:hint["target"]])
+            if not smb_countdown.bonus(counted, room):
+                raise Miss(f"lost time bonus in {room['level']} at {hint['target']}")
+            if "rejoined" in hint and camera(counted) != hint["scroll"]:
+                raise Miss(f"changed scroll during time bonus in {room['level']}")
         prev = at
     if prev != len(path):
         raise Miss("incomplete power-on path")
@@ -141,7 +149,10 @@ class Search:
                              f"{last['reason']}")
         delay, path, reports, phase = result
         seed, _ = start_game(self.lift, delay)
-        replay(self.lift, seed, path, self.parts, reports)
+        final = replay(self.lift, seed, path, self.parts, reports)
+        path = smb_countdown.refine(self.lift, seed, path, self.parts, reports, self.marks)
+        if replay(self.lift, seed, path, self.parts, reports) != final:
+            raise Miss("flag refinement changed the terminal state")
         stats = dict(rooms=reports, rejected=self.rejected, phase=phase, comparisons=self.comparisons,
                      visits=[self.visits[i] for i in range(len(self.parts))])
         return delay, path, stats

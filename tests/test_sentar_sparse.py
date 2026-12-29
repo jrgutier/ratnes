@@ -637,3 +637,201 @@ class TestHudAudit(unittest.TestCase):
         self.assertEqual((check["both_readable"], check["different"], check["replay_unreadable"]), (4, 2, 2))
         fixed = smb_audit.hud_check(rows, "fixed_")
         self.assertEqual((fixed["both_readable"], fixed["different"], fixed["outside"]), (3, 1, 1))
+
+
+class TestLandingAndSwimming(unittest.TestCase):
+    def test_pipe_can_accept_down_during_landing(self):
+        from tools.sentar.smb_search import DOWN, RUN
+
+        class Landing:
+            def step(self, before, mask):
+                c = bytearray(before)
+                c[0x1d] = 0
+                if before[0x1d] and mask & DOWN:
+                    c[14] = 3
+                return bytes(c)
+
+        c = bytearray(2070)
+        c[14], c[0x770], c[0x1d] = 8, 1, 1
+        job = dict(mode="score", goal="pipe", end=9, score=0, coins=0, timer=0)
+        front = [(0., bytes(c), bytes([RUN]), -100)]
+        live, exits, _ = smb_track.expand(Landing(), front, job, 3, (True, False), None, {}, True, False)
+        self.assertTrue(exits)
+        self.assertTrue(all(item[2][-1] & DOWN for item in exits.values()))
+        self.assertEqual({item[2][-1] for item in live.values()}, {RUN, RUN | 1})
+        # A failed landing probe must not insert gratuitous Down presses.
+        c[0x1d] = 0
+        front[0] = (0., bytes(c), b"", -100)
+        _, exits, _ = smb_track.expand(Landing(), front, job, 3, (True, False), None, {}, True, False)
+        self.assertFalse(exits)
+
+    def test_swim_scores_actual_sound_not_just_the_button(self):
+        class Sound:
+            def step(self, before, mask):
+                c = bytearray(before)
+                c[0xff] = 4 if mask == 131 else 0
+                return bytes(c)
+        costs = smb_track.strokes([[51.25, .9], [58., .3]])
+        def loss(keys):
+            return smb_track.score_sound(Sound(), bytes(2048), 50, keys, {}, costs)
+        self.assertLess(loss([130, 131, 130]), loss([130, 130, 131]))
+        self.assertLess(loss([130, 130, 131]), loss([130, 1, 130]))
+        self.assertLess(costs[58][0], costs[51][0])
+        self.assertLess(loss([130]*10), 100)
+        self.assertGreater(loss([131, 130, 131]), loss([131, 130, 130]))
+        rapid = smb_track.strokes([[51.1, .8], [53., .6]])
+        self.assertLess(rapid[51][2], rapid[53][1])
+        self.assertEqual(smb_track.score_sound(Sound(), bytes(2048), 50, [130]*5, {}, rapid), 36.)
+
+    def test_strokes_require_a_swim_and_ordered_correlation_measurements(self):
+        plan = two_rooms()
+        room = plan["stages"][0]["rooms"][0]
+        room["strokes"] = [[1, .6], [4, .8]]
+        with self.assertRaisesRegex(ValueError, "swim sounds"):
+            smb_route.check(plan)
+        room["mode"] = "swim"
+        smb_route.check(plan)
+        for invalid in ([], [[4, .4], [3, .9]], [[0, 1.1]], [[8, .8]], [[1, 0]], [[3, float("nan")]]):
+            room["strokes"] = invalid
+            with self.assertRaisesRegex(ValueError, "swim sounds"):
+                smb_route.check(plan)
+
+    def test_distinct_turns_and_abstention(self):
+        from tools.sentar import smb_strokes
+        self.assertEqual(smb_strokes.accept([[3, .8], [17, .5]], [2, 4, 16]), 2)
+        rows = [[i, i*3., 52, v, 0, 0, 0, 300, 900, 0] for i, v in enumerate((108, 110, 112, 104))]
+        self.assertEqual(list(smb_strokes.turns(rows)), [6])
+        rows[1][8] = -1
+        self.assertFalse(list(smb_strokes.turns(rows)))
+        group = dict(level=84, sky=600, points=rows)
+        report = smb_strokes.measure([group], None, 0)
+        self.assertIn("reason", report)
+        self.assertNotIn("strokes", group)
+
+    @unittest.skipUnless(shutil.which("node"), "waveform comparison needs Node")
+    def test_shifted_noisy_events_transfer_to_unseen_audio(self):
+        import random
+        import struct
+        from tools.sentar.smb_strokes import correlate
+        randomizer = random.Random(781)
+        samples = [randomizer.randrange(-240, 241) for _ in range(42000)]
+        effect = [randomizer.randrange(-5000, 5001) for _ in range(800)]
+        anchors = [1000+2000*i for i in range(12)]
+        held_out = [29500, 32600, 37000]
+        # Deliberately include two completely wrong visual proposals.
+        for n, time in enumerate(anchors[:-2]+held_out):
+            shift = 20*(n%5-2) if time in anchors else 0
+            for i, x in enumerate(effect):
+                samples[time+shift+160+i] += x
+        args = anchors, 27000, 40000
+        measured = correlate(struct.pack("<42000h", *samples), *args)
+        self.assertEqual([t for t, _ in measured["peaks"]], held_out)
+        self.assertGreaterEqual(measured["support"], 9)
+        self.assertIn("reason", correlate(bytes(84000), *args))
+        self.assertIn("reason", correlate(bytes(2000), *args))
+        self.assertIn("reason", correlate(b"", *args))
+        noise = [randomizer.randrange(-400, 401) for _ in range(42000)]
+        self.assertIn("reason", correlate(struct.pack("<42000h", *noise), *args))
+
+    def test_search_compares_a_swim_even_with_two_playable_branches(self):
+        from unittest.mock import patch
+        plan = two_rooms()
+        job = plan["stages"][0]
+        job["rooms"][1].update(mode="swim", strokes=[[9, .8]])
+        search = smb_follow.Search(TwoExits(), job, plan["observations"]["measured"])
+        seed, _ = start_game(search.lift, 0)
+
+        def children(state, delay, path, reports, phase):
+            if not path:
+                return [smb_follow.Branch(state, delay, bytes(t), [dict(loss=t)], {})
+                        for t in (5, 6)]
+            info = dict(loss=12 if len(path) == 5 else 2, recovered=False)
+            return [smb_follow.Branch(state, delay, path+b"X", reports+[info], {})]
+
+        with patch.object(search, "expand", side_effect=children) as expand:
+            self.assertEqual(search.walk(seed, 0, b"", [], {})[1], bytes(6)+b"X")
+        self.assertEqual(expand.call_count, 3)
+        self.assertEqual(search.comparisons[0]["losses"], [17, 8])
+
+    def test_swim_polish_requires_full_convergence(self):
+        from tools.sentar.smb_swim import refine
+
+        class Pool:
+            def __init__(self, sticky):
+                self.sticky = sticky
+
+            def step(self, state, pad):
+                c = bytearray(state)
+                c[0] += 1
+                c[14] = 8
+                if pad & 1:
+                    c[-1] = 1
+                if c[0] >= 17 and not self.sticky:
+                    c[-1] = 0
+                c[0xff] = 4 if pad & 1 else 0
+                c[0x214] = 99 if pad & 1 else 108
+                return bytes(c)
+
+        q, seed = bytes([130]*20), bytes(2070)
+        track = dict(rooms=[dict(strokes=[[6, .9]]), {}])
+        reports = [dict(origin=2, accepted=15), dict(origin=19, accepted=20)]
+        points = {t: [t, t, 0, 100 if t == 6 else 109, 0, 0, 0, 0, 900, 0] for t in range(2, 16)}
+        for sticky in (False, True):
+            model = Pool(sticky)
+            revised, records = refine(model, seed, q, track, reports, points, 10)
+            self.assertEqual(advance(model, seed, q), advance(model, seed, revised))
+            if sticky:
+                self.assertEqual(q, revised)
+                self.assertNotIn("rejoined", records[0])
+            else:
+                self.assertEqual(revised, q[:5]+bytes([131])+q[6:])
+                self.assertEqual(records[0]["rejoined"], 17)
+                self.assertEqual(records[0]["after"]["presses"], [6])
+                self.assertEqual(records[0]["after"]["motion"], 0.)
+
+
+class TestExitRollouts(unittest.TestCase):
+    def setUp(self):
+        class Positions:
+            def step(self, before, key):
+                c = bytearray(before)
+                c[0x770], c[0x772], c[14], c[0x7f8] = 1, 3, 8, 3
+                c[0x86] = c[0x217] = c[12]
+                c[0x214] = 144
+                return bytes(c)
+
+        plan = two_rooms()
+        job = plan["stages"][0]
+        rows = plan["observations"]["measured"][:2]
+        rows.extend([[j+2, 15+3*j, 60., 145., 0, 0, 0, 300, 950, 0] for j in range(34)])
+        job["rooms"][1].update(size=34, end=118, score=0)
+        self.search = smb_follow.Search(Positions(), job, rows)
+        self.children = []
+        for i, x in enumerate((66, 64, 63, 60)):
+            state = bytearray(2070)
+            state[12] = x
+            record = dict(accepted=i+5, loss=10+i)
+            branch = smb_follow.Branch(bytes(state), 0, bytes(i+5), [record], {})
+            self.children.append(branch)
+
+    def test_fourth_exit_wins_and_keeps_its_original_path(self):
+        ordered = self.search.rank(self.children, 1)
+        self.assertIs(ordered[0], self.children[3])
+        self.assertEqual(ordered[1:], self.children[:3])
+        history = self.search.rollouts[0]
+        self.assertEqual(history["preferred"], 3)
+        self.assertEqual(history["through"], 87)
+        self.assertEqual(history["exits"], [5, 6, 7, 8])
+        # With no motion the synthetic lift keeps the neutral branch.
+        # The ranking includes the idle cost of all 79 predicted steps.
+        self.assertEqual(history["losses"][3], 13 + .02*(87-8))
+        self.assertLess(history["losses"][3], history["losses"][0])
+
+    def test_preview_replaces_forecast_and_failed_previews_keep_alternatives(self):
+        from unittest.mock import patch
+        self.assertEqual(smb_follow.exit_cost(dict(loss=15, forecast=13)), 2)
+        with patch.object(smb_follow, "preview", side_effect=[15, smb_track.Miss(), 14, 12]):
+            self.assertEqual(self.search.rank(self.children, 1), self.children)
+        with patch.object(smb_follow, "preview", side_effect=smb_track.Miss()):
+            self.assertEqual(self.search.rank(self.children, 1), self.children)
+        self.assertEqual(self.search.rollouts[-1]["losses"], [None]*4)

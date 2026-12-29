@@ -267,6 +267,16 @@ class Route:
         validate(result.history)
         if self.track and method in ("retime", "start"):
             from .smb_follow import recheck
+            if method == "retime" and job.get("motion"):
+                from .smb_swim import refine as swim
+                result.history, checks = swim(lift, result.initial, result.history, self.track[0],
+                                              self.reports[0]["rooms"], {v[1]: v for v in targets},
+                                              job.get("settle", 360))
+                if checks:
+                    stats["swim"] = checks
+                    gain = sum(s["before"]["motion"]-s["after"]["motion"] for s in checks if "after" in s)
+                    stats["loss"] = round(stats["loss"]-gain, 4)
+                    validate(result.history)
             stats["recheck"] = recheck(lift, result.initial, result.delay, result.history,
                                        self.track, self.reports[0])
         result.current = advance(lift, result.initial, result.history)

@@ -10,8 +10,10 @@ from heapq import nsmallest
 from math import ceil, floor
 
 from .smb_beam import BRAKE, advance, bucket, camera, coins, error, facing, points, sprite, world_x
-from .smb_search import A, CHANGES, ENTER, LAND, RUN, choose, jump, signed
+from .smb_search import A, CHANGES, DOWN, ENTER, LAND, RUN, choose, jump, signed
 from .smb_tempo import transition
+
+DESCENT = tuple(p for p in ENTER if p & DOWN)
 
 
 class Miss(ValueError):
@@ -75,11 +77,14 @@ def controls(c, travel, entering):
         return (0,)
     if entering and c[0x1d] == 0:
         return ENTER
+    # The game may land and accept Down in the same update. Probe
+    # these presses as exits without crowding out normal airborne moves.
+    extra = DESCENT if entering else ()
     if travel[0]:
-        return (RUN, RUN | A)
+        return (RUN, RUN | A) + extra
     if travel[1]:
-        return (BRAKE, BRAKE | A)
-    return LAND
+        return (BRAKE, BRAKE | A) + extra
+    return LAND + extra
 
 
 def score(c, obs, mode, later):
@@ -225,23 +230,58 @@ def sound_loss(t, cue, launched, recent):
     return 4*cue[2]*(max(0., delta+1)**2-max(0., delta)**2)
 
 
-def score_sound(lift, state, start, path, audio):
+def strokes(peaks):
+    """Disjoint small windows, including adjacent strokes in rapid succession."""
+    nearest = {}
+    for t, strength in peaks:
+        # A correlation barely above threshold is particularly easy to
+        # confuse with the music. Weigh those detections less.
+        center = round(t)
+        weight = max(.08, min(1., (strength-.28)*6))
+        for i in range(center-1, center+2):
+            if i not in nearest or abs(i-t) < abs(i-nearest[i][0]):
+                nearest[i] = t, weight
+    windows = {}
+    for i, (t, weight) in nearest.items():
+        center = round(t)
+        lo = center - int(nearest.get(center-1) == (t, weight))
+        hi = center + int(nearest.get(center+1) == (t, weight))
+        windows[i] = weight, lo, hi, t
+    return windows
+
+
+def stroke_loss(cue, t, triggered, recent):
+    """Charge a missed sound only once, after the last plausible trigger."""
+    if not cue or recent >= cue[1]:
+        return 8. if triggered else 0.
+    weight, _, end, observed = cue
+    if triggered:
+        return min(8., 6*(t-observed)**2)
+    return 18*weight if t == end else 0.
+
+
+def score_sound(lift, state, start, path, audio, water=None):
     """Price a visual proposal on the same terms as other branches."""
     loss, recent = 0., -100
     for t, pad in enumerate(path, start):
         after = lift.step(state, pad)
-        launched = jump(state, after, pad)
-        loss += sound_loss(t, audio.get(t), launched, recent)
+        if water:
+            launched = after[0xff] == 4
+            loss += stroke_loss(water.get(t), t, launched, recent)
+        else:
+            launched = jump(state, after, pad)
+            loss += sound_loss(t, audio.get(t), launched, recent)
         if launched:
             recent = t
         state = after
     return loss
 
 
-def expand(lift, front, job, t, travel, picture, audio, active, wide):
+def expand(lift, front, job, t, travel, picture, audio, active, wide, water=None):
     """One completed handler. Score observations only once at their assigned tick."""
     mode = job["mode"]
-    cue = audio.get(t)
+    cue = water.get(t) if water else audio.get(t)
+    window = cue[1 if water else 0] if cue else None
     entering = mode != "swim" and job["goal"] == "pipe" and job["end"]-t < 75
     exits, candidates, work = {}, {}, 0
     for price, state, path, recent in front:
@@ -249,11 +289,18 @@ def expand(lift, front, job, t, travel, picture, audio, active, wide):
         for pad in controls(state, travel, entering):
             c = lift.step(state, pad)
             work += 1
+            if pad & DOWN and state[0x1d] != 0 and c[14] != 3:
+                continue
             if c[14] in (6, 11) or c[0x770] == 3:
                 continue
             loss = price + .25*CHANGES[pad ^ old] + .02*(pad != RUN)
             last = recent
-            if audio:
+            if water:
+                triggered = c[0xff] == 4
+                loss += stroke_loss(cue, t, triggered, recent)
+                if triggered:
+                    last = t
+            elif audio:
                 launched = jump(state, c, pad)
                 loss += sound_loss(t, cue, launched, recent)
                 if launched:
@@ -269,7 +316,7 @@ def expand(lift, front, job, t, travel, picture, audio, active, wide):
                     if key not in exits or loss < exits[key][0]:
                         exits[key] = loss, c, path+bytes([pad])
                 continue
-            key = make_key(c, pad, mode) + (bool(cue and last >= cue[0]),)
+            key = make_key(c, pad, mode) + (window is not None and last >= window,)
             if wide:
                 key += (c[0x400], c[0x705], c[0x707], c[0x416], pad)
             if key not in candidates or loss < candidates[key][0]:
@@ -317,7 +364,7 @@ def collect(lift, ends, variants, job, t):
             continue
         key = t, c[9]
         if key not in variants or variants[key][0] > loss+look:
-            variants[key] = loss+look, path, t
+            variants[key] = loss+look, path, t, look if "future" in job else 0.
 
 
 def stopped(front, job, t):
@@ -340,7 +387,8 @@ class Beam:
             self.width *= 5
             self.travel = {i: (True, False) for i in self.travel}
         self.pictures = {a[1]: (a, b) for a, b in zip(rows, rows[1:]+rows[-1:])}
-        self.audio = pulses(job["signals"])
+        self.water = strokes(job.get("strokes", []))
+        self.audio = {} if self.water else pulses(job["signals"])
         self.work, self.saved, self.trials = 0, [], []
 
     def remember(self, t, front):
@@ -382,7 +430,8 @@ class Beam:
                 self.remember(t, front)
             direction = travel.get(t, (True, False))
             candidates, ends, work = expand(self.lift, front, self.job, t, direction,
-                                            self.pictures.get(t), audio, t >= self.origin, wide)
+                                            self.pictures.get(t), audio, t >= self.origin, wide,
+                                            None if visual else self.water)
             self.work += work
             if ends:
                 collect(self.lift, ends, variants, self.job, t)
@@ -395,12 +444,14 @@ class Beam:
                 guide, turning = ahead(self.rows, t), return_path(self.rows, t)
             front = prune(candidates, width, guide, turning, wide, visual)
             if t == until:
+                self.prefix_loss = min(v[0] for v in front)
                 return front[0][2]
         self.end_front, self.finish = front, t
         if until is not None:
             stopped(front, self.job, t)
-        return [(path, dict(loss=round(q, 5), origin=self.origin, accepted=t, strategy=strategy))
-                for q, path, t in sorted(variants.values(), key=lambda v: v[0])]
+        return [(path, dict(loss=round(q, 5), forecast=round(look, 5),
+                            origin=self.origin, accepted=t, strategy=strategy))
+                for q, path, t, look in sorted(variants.values(), key=lambda v: v[0])]
 
     def conflict(self, path, counters=False):
         """Locate a sustained discrepancy, ignoring isolated outliers."""
@@ -453,10 +504,10 @@ class Beam:
             # unusable. First test a different allocation of the local
             # beam in case misleading sound or a missed start caused it.
             result = self.run(self.first, "visual")
-            if self.audio:
+            if self.audio or self.water:
                 seed = self.first[1][0][1]
                 for keys, stats in result:
-                    cost = score_sound(self.lift, seed, self.start, keys, self.audio)
+                    cost = score_sound(self.lift, seed, self.start, keys, self.audio, self.water)
                     stats["loss"] = round(stats["loss"]+cost, 5)
                 result.sort(key=lambda pair: pair[1]["loss"])
         if not result:

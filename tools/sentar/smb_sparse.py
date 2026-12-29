@@ -80,6 +80,9 @@ def prepare(planner, scenes):
         if room["mode"] != "swim":
             signals.extend([round(sound(clock, t, first, last)-n, 3), strength]
                            for t, strength in scene.get("cues", []))
+        elif scene.get("strokes"):
+            room["strokes"] = [[round(sound(clock, t, first, last)-n, 3), strength]
+                               for t, strength in scene["strokes"]]
         targets.extend(rows)
         rooms.append(room)
     planner.add("track", "Sparse motion", targets, width=64, rooms=rooms,
@@ -96,7 +99,7 @@ def prepare(planner, scenes):
 def check_room(room):
     from .smb_route import integer
     required = {"level", "size", "mode", "first", "goal", "end", "coins", "score", "timer"}
-    if set(room) - required - {"world", "destination"} or not required.issubset(room):
+    if set(room) - required - {"world", "destination", "strokes"} or not required.issubset(room):
         raise ValueError("missing or unknown sparse room fields")
     if room["mode"] not in ("swim", "castle", "score") or room["goal"] not in ("pipe", "flag", "axe"):
         raise ValueError("invalid sparse room goal or movement")
@@ -125,6 +128,13 @@ def check_track(job, rows):
         if (stop > len(rows) or not 1 <= end-last <= 12000
                 or not rows[i+room["first"]][1] < end <= rows[stop-1][1]+12):
             raise ValueError("invalid sparse room extent")
+        if "strokes" in room:
+            cues = room["strokes"]
+            if (room["mode"] != "swim" or not isinstance(cues, list) or not 1 <= len(cues) <= 200
+                    or not all(numbers(c, 2) and rows[i][1]-5 <= c[0] <= end and 0 < c[1] <= 1
+                               for c in cues)
+                    or any(b[0]-a[0] < 2 for a, b in zip(cues, cues[1:]))):
+                raise ValueError("invalid swim sounds")
         i, last = stop, end
     if i != len(rows):
         raise ValueError("unassigned pictures in sparse route")

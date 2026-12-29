@@ -12,7 +12,7 @@ from typing import NamedTuple
 from . import smb_countdown
 from .smb_beam import advance, camera, start_game
 from .smb_tempo import transition
-from .smb_track import Miss, track, valid
+from .smb_track import Beam, Miss, track, valid
 
 DELAYS = list(range(26, 490, 21))  # Same title-phase family as smb_launchers
 
@@ -130,6 +130,20 @@ class Branch(NamedTuple):
     phase: dict
 
 
+def exit_cost(report):
+    """Replace the cheap forecast when the actual next room is available."""
+    return report["loss"] - report.get("forecast", 0.)
+
+
+def preview(lift, child, room, targets, until):
+    """Score a short continuation. Never splice its presses into a full path."""
+    start = len(child.path)+1
+    rows, _ = register(lift, child.state, start, room, targets)
+    beam = Beam(lift, child.state, start, dict(room, width=min(12, room["width"])), rows)
+    beam.run(beam.first, "observe", until)
+    return round(exit_cost(child.reports[-1])+beam.prefix_loss, 5)
+
+
 class Search:
     """A bounded tree of generated prefixes, never a user supplied checkpoint."""
     def __init__(self, lift, job, targets):
@@ -139,6 +153,7 @@ class Search:
         self.visits = Counter()
         self.rejected = []
         self.comparisons = []
+        self.rollouts = []
 
     def solve(self, delay):
         seed, _ = start_game(self.lift, delay)
@@ -154,6 +169,7 @@ class Search:
         if replay(self.lift, seed, path, self.parts, reports) != final:
             raise Miss("flag refinement changed the terminal state")
         stats = dict(rooms=reports, rejected=self.rejected, phase=phase, comparisons=self.comparisons,
+                     rollouts=self.rollouts,
                      visits=[self.visits[i] for i in range(len(self.parts))])
         return delay, path, stats
 
@@ -191,6 +207,28 @@ class Search:
             children.append(Branch(current, delay, path+keys, reports+[report], phase))
         return children
 
+    def rank(self, children, depth):
+        """A narrow search can identify a promising exit far down the list."""
+        room, rows = self.parts[depth]
+        start = rows[room["first"]][1]
+        stop = min(start+72, room["end"]-16)
+        if stop-start < 36 or "future" not in self.parts[depth-1][0]:
+            return children
+        costs = []
+        for child in children[:8]:
+            try:
+                costs.append(preview(self.lift, child, room, rows, stop))
+            except Miss:
+                # A narrow search can fail even on a good entrance.
+                costs.append(None)
+        completed = [(v, i) for i, v in enumerate(costs) if v is not None]
+        chosen = min(completed)[1] if completed else 0
+        if costs[0] is not None and costs[0]-costs[chosen] < 8.:
+            chosen = 0
+        self.rollouts.append(dict(room=depth-1, through=stop, preferred=chosen, losses=costs,
+                                  exits=[len(c.path) for c in children[:len(costs)]]))
+        return [children[chosen], *children[:chosen], *children[chosen+1:]]
+
     def choices(self, children):
         """After a difficult recovery, check a competing entrance too.
 
@@ -198,17 +236,21 @@ class Search:
         Compare both rooms together before committing to the first path
         that reaches the next gate. Reuse the generated continuations.
         """
-        choices = [(child, None) for child in children]
         if len(children) < 2 or len(children[0].reports) == len(self.parts):
-            return choices
+            return [(child, None) for child in children]
+        depth = len(children[0].reports)
+        children = self.rank(children, depth)
+        choices = [(child, None) for child in children]
         first = self.expand(*children[0])
         choices[0] = children[0], first
-        if not first or not first[0].reports[-1]["recovered"]:
+        # A legal entrance can put the first possible stroke a tick too
+        # late. Use the whole measured swim to separate near-tied exits.
+        if not first or not (first[0].reports[-1]["recovered"] or self.parts[depth][0].get("strokes")):
             return choices
         second = self.expand(*children[1])
         choices[1] = children[1], second
         if second:
-            costs = [round(sum(v["loss"] for v in branch[0].reports[-2:]), 5)
+            costs = [round(exit_cost(branch[0].reports[-2])+branch[0].reports[-1]["loss"], 5)
                      for branch in (first, second)]
             winner = int(costs[1] < costs[0])
             self.comparisons.append(dict(room=len(children[0].reports)-1,

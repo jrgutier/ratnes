@@ -133,6 +133,8 @@ other releases may need a different model.
    to use it. Peaks change the cost of jump timings. The search can
    ignore a peak or jump without one. Raw RGB and silent recordings
    use the visual search. See `sound_cues` in the source metadata.
+   For swimming, Sentar can also learn a repeated sound from earlier
+   landings in this recording. See [Swim timing](#swim-timing).
 4. Each branch is a sequence of legal controller updates simulated by
    the lift. A short motion forecast helps retain approaches to a turn.
    If the fit breaks down, Sentar can revisit a generated frontier with
@@ -141,10 +143,19 @@ other releases may need a different model.
    spacing the older ones farther apart. On a failed path it looks for
    the first sustained disagreement in scroll, position, score or coins
    and backs up before it. A missed pickup can become fatal much later.
-   A room exit also has to explain the start of the next room. If the
-   next room needs a recovery, the solver can try a competing entrance
-   and rank both pairs of rooms by their combined loss. A later failure
-   can reject a provisional exit up to two rooms earlier.
+   A room exit also has to explain the start of the next room. Sentar
+   can rank up to eight generated pipe exits by running a narrow beam
+   up to 72 updates beyond the next room's first timer reading. This
+   [rollout](https://www.mit.edu/~dimitrib/rollout.pdf) replaces a
+   rough scroll forecast with the cost of the trial continuation.
+   A failed preview leaves the branch available for the full search.
+   The solver discards all preview inputs. If the
+   next room needs a recovery or has usable swim audio, the solver can
+   try a competing entrance and rank both pairs of rooms by their combined
+   loss. A Down press can work on the update that lands on a pipe.
+   The search tests those presses while still in the air, retaining
+   them only if the simulated game actually enters the pipe.
+   A later failure can reject a provisional exit up to two rooms earlier.
    These heuristics draw on [limited discrepancy beam search](https://ijcai.org/proceedings/2005/50),
    [beam search with backtracking](https://m.aaai.org/Papers/ICAPS/2005/ICAPS05-010.pdf)
    and [diverse beam search](https://arxiv.org/abs/1610.02424).
@@ -168,7 +179,9 @@ other releases may need a different model.
 
 In `report.json` inspect the `track` stage for the chosen exits, number
 of expanded transitions, local trials, rejected branches and title
-phase residuals. Each entry in `comparisons` lists the two exit times,
+phase residuals. `rollouts` gives exit times, the common comparison
+horizon, trial costs and the preferred index. A null cost means the
+narrow beam failed. Each entry in `comparisons` lists the two exit times,
 combined costs and preferred index before further backtracking.
 For flags with timing evidence, `countdown` includes the predicted
 `target`, original `before`, and `votes` out of `samples`. Different
@@ -187,6 +200,33 @@ the consequences of the generated sequence. It cannot establish which
 pad the runner held between pictures, rule out edits, or determine
 whether a human played the run. A failed search can also reflect a
 bad detection, a timing assumption or a pruned branch.
+
+### Swim timing
+
+A stroke can occur while the player is rising. Looking only for a change
+of vertical direction will miss these strokes. The game also uses the
+stroke sound for some bounces on land. Sentar looks for falls followed
+by a quick reversal, excluding ordinary jumps with an audible takeoff.
+It uses up to 32 such moments **before** the water scene to estimate a
+100 ms waveform from the same upload. No reference soundtrack is needed.
+
+This adapts the iterative template alignment described in
+[Alignment of Noisy Signals](https://www.nist.gov/publications/alignment-noisy-signals).
+Sentar compares changes in consecutive mono samples at 8 kHz. It tests
+shifts of up to 40 ms in each direction, selects a representative
+snippet, then realigns and averages the matching snippets four times.
+Each retained match is checked against an average of its peers. The
+waveform has to recur near at least four clear underwater reversals
+and cover at least 65% of those turns. If it falls short, the search
+uses motion alone in the water.
+
+Inspect `swim_sound` in the source metadata for proposal counts, support,
+the sample offset `lag` and the number of visual turns with a nearby
+peak. The swim room's `strokes` lists [update, correlation] observations.
+Each peak gets a short timing window. One sound request can satisfy at
+most one peak. Ignoring a peak or generating an inaudible stroke costs
+points but remains possible. A collision can mask a sound and the music
+can resemble it. A correlation is not a probability.
 
 ### Refinement on sparse recordings
 
@@ -212,6 +252,14 @@ lift before the search limit. Look
 for `motion.edits` in the stage report. It lists the changed windows
 and exact rejoin points. The solver checks the earlier exits and
 projectile agreement again after refining motion or the opening wait.
+
+When swim audio and enough image patches are available, the same pass
+also tries both states of A throughout the swim. It keeps the other
+buttons fixed. A change must improve the combined cost, preserve or
+improve both the picture and sound scores, and rejoin the full lifted
+state before the next room. See `swim` in the refinement stage for
+the A presses, game sound requests, costs and rejoin update. A button
+edge and a sound request are different events.
 
 The first replay guides the patch search within ±10 horizontal and ±14
 vertical pixels. Its alignment and pose labels can be wrong. Correlation

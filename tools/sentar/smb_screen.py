@@ -226,6 +226,9 @@ def measure(opts, folder, ratnes):
         if eligible(scenes) and sink.origin is not None and not opts.raw:
             from .smb_cues import measure as sound_cues
             meta["sound_cues"] = sound_cues(scenes, opts.video, sink.origin)
+            if meta["sound_cues"].get("peaks"):
+                from .smb_strokes import measure as strokes
+                meta["swim_sound"] = strokes(scenes, opts.video, sink.origin)
         if samples is not None:
             meta["_digits"] = bank["glyphs"][:10]
         dump(folder / "scenes.json", scenes)

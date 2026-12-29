@@ -10,7 +10,7 @@ from itertools import groupby
 from statistics import median
 
 from tools.video.presets import region_fps
-from .smb_ground import scroll, sparse
+from .smb_ground import scroll, sparse, unwrap
 from .smb_guide import number
 
 
@@ -179,11 +179,12 @@ def add_swimmers(row):
     return dict(row, extra=extra)
 
 
-def observations(rows, times, upper=False, warp=False, basement=False):
+def observations(rows, times, upper=False, warp=False, basement=False, track=None):
     low_rate = times[-1]-times[0] > 2.75*(len(times)-1)
-    camera = scroll(rows)
+    camera = scroll(rows) if track is None else track
     if low_rate:
-        camera = sparse(rows, times, camera)
+        if track is None:
+            camera = sparse(rows, times, camera)
         rows = [add_swimmers(r) for r in rows]
     poses = player(rows, times, camera, upper, warp and camera[-1] > 0, basement, low_rate)
     if low_rate:
@@ -207,7 +208,7 @@ def changes(points, column):
     return result
 
 
-def scene(rows, times):
+def scene(rows, times, track=None):
     worlds = Counter(number(r["hud"]["w"]) for r in rows)
     worlds.pop(-1, None)
     if not worlds:
@@ -217,7 +218,7 @@ def scene(rows, times):
         raise ValueError(f"inconsistent world at picture {rows[0]['i']}")
     sky = median(r["light"][1] for r in rows)
     points, offset = observations(rows, times, world == 42 and sky > 400, world == 12,
-                                  world == 42 and sky <= 400)
+                                  world == 42 and sky <= 400, track)
     events = {name: changes(points, i) for i, name in enumerate(("coins", "score", "timer"), 5)}
     # At low sampling rates a coherent track may never reach the usual
     # single-picture threshold. Keep the weaker hits only for that solver.
@@ -229,6 +230,41 @@ def scene(rows, times):
                 events=events, shots=shots, points=points)
 
 
+def periodic_motion(rows, times, groups):
+    """Look for hidden whole repeats of the floor after measuring the clock.
+
+    A long stride can look like a short one, which can also conceal
+    the next full stride. The global clock may still be recoverable
+    from other scenes. Re-track only affected scenes and refuse an
+    interpretation that changes the clock used to propose it.
+    """
+    from .smb_cadence import cadence, mark
+
+    def timing(scenes):
+        motion = cadence([g["points"] for g in scenes])
+        if not motion or motion[0] != 3:
+            return None
+        _, extra, hits = motion
+        gaps = mark(scenes[0]["span"][0], scenes[-1]["span"][1], hits)
+        if gaps:
+            return set(gaps), extra
+
+    clock = timing(groups)
+    if not clock:
+        return groups
+    updated = list(groups)
+    for i, g in enumerate(groups):
+        first, last = g["span"]
+        lo, hi = first-rows[0]["i"], last+1-rows[0]["i"]
+        camera = [p[4] for p in g["points"]]
+        track, changes = unwrap(rows[lo:hi], camera, *clock)
+        if changes:
+            updated[i] = dict(scene(rows[lo:hi], times[lo:hi], track), stride_repairs=changes)
+    if updated == groups or timing(updated) != clock:
+        return groups
+    return updated
+
+
 def survey(rows):
     if not rows or any(r["i"] != i for i, r in enumerate(rows, rows[0]["i"])):
         raise ValueError("missing or out-of-order video measurements")
@@ -236,4 +272,4 @@ def survey(rows):
     groups = [scene(rows[a:b+1], times[a:b+1]) for a, b in intervals(rows)]
     if not groups:
         raise ValueError("no sustained SMB scene with a legible HUD")
-    return groups
+    return periodic_motion(rows, times, groups)

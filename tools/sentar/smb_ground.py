@@ -122,6 +122,56 @@ def braking_alias(costs, following, sprint=False):
     return 0 < following < 7 and 4*costs[10] < 3*costs[2]
 
 
+def supports_stride(row, current, dx):
+    """A half-tile can hide a longer displacement. Require a second peak."""
+    if row.get("repeat") or dx-current != 8 or not 8 <= dx <= 15:
+        return False
+    low, mid = row["bottom"], row["main"]
+    j = dx+2
+    if low[j] >= min(low[j-1], low[j+1]) or low[j]-min(low) >= 400:
+        return False
+    return mid[j]-mid[current+2] < 400
+
+
+def stride_trial(rows, steps, center, extra, fraction):
+    """Test one of two half-pixel phases against a whole sprint.
+
+    Three undisturbed intervals must agree on each side. Only the
+    longer stride and its immediate neighbours can be ambiguous.
+    """
+    changes = []
+    for i in range(center-4, center+5):
+        ticks = 3 + (extra if i == center else 0)
+        dx, fraction = divmod(5*ticks+fraction, 2)
+        if steps[i] != dx:
+            if abs(i-center) > 1 or not supports_stride(rows[i], steps[i], dx):
+                return []
+            changes.append([rows[i]["i"], steps[i], dx])
+    return changes
+
+
+def unwrap(rows, camera, gaps, extra):
+    """Revisit half-tile aliases around independently predicted long strides."""
+    steps = [0]+[b-a for a, b in zip(camera, camera[1:])]
+    changes = []
+    for i in range(5, len(steps)-4):
+        if rows[i]["i"] not in gaps:
+            continue
+        for fraction in (0, 1):
+            proposal = stride_trial(rows, steps, i, extra, fraction)
+            if proposal:
+                changes.extend(proposal)
+                break
+    if not changes:
+        return camera, []
+    patches = {i: dx-old for i, old, dx in changes}
+    offset, result = 0, []
+    for row, x in zip(rows, camera):
+        offset += patches.get(row["i"], 0)
+        result.append(x+offset)
+    return result, changes
+
+
 def scroll(rows):
     """Keep one path for each floor phase, tracing the final path back to zero."""
     if not rows:

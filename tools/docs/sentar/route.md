@@ -132,6 +132,22 @@ other releases may need a different model.
    sampling period through fades. The search estimates the first phase
    by simulating the opening acceleration. It assumes one lag row per
    scene change initially. The replay measures actual completed updates.
+
+   At three display rows per picture, a longer gap can hide two
+   movements in a row. For example, 10 and 8 pixels can look like 2
+   and 0. When at least five longer strides support a regular clock,
+   Sentar checks a nine-interval window around each predicted gap.
+   Three ordinary sprint intervals on each side must agree on the
+   half-pixel phase. A change needs a second plausible match eight
+   pixels away in the floor strip, no strong contrary playfield
+   evidence and a distinct picture. Sentar tracks the player again
+   and discards the changes if the fitted clock moves. Affected
+   scenes record `stride_repairs` as triples of picture number,
+   original displacement and revised displacement. These entries
+   change estimated distances only. The source frames and the
+   controller clock stay intact. This use of motion on both sides
+   is related to [multi-frame optical flow](https://arxiv.org/abs/2303.08340).
+   Sentar directly tests the two sprint phases with the strip costs.
 2. The detector links weak poses across short gaps and discounts
    stationary scenery. It looks for swimming poses separately. In 8-2
    it looks for multiple weak sightings on a plausible projectile path

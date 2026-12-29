@@ -2340,3 +2340,82 @@ class TestOrderedSwim(unittest.TestCase):
         revised, changes = w.smooth(bytes(keys), 15)
         self.assertFalse(changes)
         self.assertEqual(revised, keys)
+
+
+class TestPeriodicFloor(unittest.TestCase):
+    def sprint(self, extra=1, phase=1, length=136):
+        # The timestamps are regular. A longer displacement is visible in
+        # most periods, but the floor repeats every eight pixels.
+        ideal, raw, rows, expected = [], [], [], []
+        for i in range(length):
+            ticks = 3*i+extra*((i+10)//20)
+            x = (ticks*5+phase)//2
+            dx = x-ideal[-1] if i else 0
+            old = dx-8 if abs(i-70) <= 1 and dx >= 8 else dx
+            if old != dx:
+                expected.append([23+i, old, dx])
+            costs = [800]*19
+            costs[dx+2] = 150
+            costs[old+2] = 20
+            digits = [[0, 900]]
+            hud = dict(w=digits*2, c=digits, s=digits, t=digits)
+            rows.append(dict(i=23+i, bottom=costs, main=costs[:], pose=[], hud=hud, light=[90, 700]))
+            ideal.append(x)
+            raw.append(old+(raw[-1] if i else 0))
+        return rows, ideal, raw, expected
+
+    def test_two_phases_and_three_lengths(self):
+        for extra in (1, 2, 3):
+            for fraction in (0, 1):
+                with self.subTest(extra=extra, fraction=fraction):
+                    rows, ideal, raw, expected = self.sprint(extra, fraction)
+                    result, changes = smb_ground.unwrap(rows, raw, {93}, extra)
+                    self.assertEqual(result, ideal)
+                    self.assertEqual(changes, expected)
+                    self.assertEqual(smb_ground.unwrap(rows, ideal, {93}, extra), (ideal, []))
+
+    def test_ambiguous_pair_requires_two_supported_alternatives(self):
+        rows, _, raw, expected = self.sprint()
+        self.assertEqual(expected, [[93, 2, 10], [94, 0, 8]])
+        for change in ("repeat", "weak", "flat", "main", "stop"):
+            with self.subTest(change=change):
+                sample, camera = deepcopy(rows), list(raw)
+                if change == "repeat":
+                    sample[71]["repeat"] = True
+                if change == "weak":
+                    sample[70]["bottom"][12] = 420
+                if change == "flat":
+                    sample[70]["bottom"][13] = sample[70]["bottom"][12]
+                if change == "main":
+                    sample[70]["main"][12] = 420
+                if change == "stop":
+                    camera[74] = camera[73]
+                self.assertEqual(smb_ground.unwrap(sample, camera, {93}, 1), (camera, []))
+
+    def test_clock_from_unaffected_strides_retracks_scene(self):
+        rows, ideal, raw, expected = self.sprint()
+        times = [3*i for i in range(len(rows))]
+        before = [smb_scenes.scene(rows, times, raw)]
+        saved = deepcopy(before)
+        result = smb_scenes.periodic_motion(rows, times, before)
+        self.assertEqual(before, saved)
+        after = dict(smb_scenes.scene(rows, times, ideal), stride_repairs=expected)
+        self.assertEqual(result, [after])
+        self.assertEqual(smb_cadence.Display(result).breaks, list(range(33, 155, 20)))
+
+    def test_too_few_long_strides_or_wrong_rate(self):
+        for rate, length in ((3, 85), (2, 136), (4, 136)):
+            rows, _, raw, _ = self.sprint(length=length)
+            times = [rate*i for i in range(len(rows))]
+            groups = [smb_scenes.scene(rows, times, raw)]
+            self.assertIs(smb_scenes.periodic_motion(rows, times, groups), groups)
+
+    def test_changing_clock_invalidates_repair(self):
+        from unittest.mock import patch
+
+        rows, _, raw, _ = self.sprint()
+        times = [3*i for i in range(len(rows))]
+        groups = [smb_scenes.scene(rows, times, raw)]
+        with patch.object(smb_cadence, "mark", side_effect=[[93], [94]]) as fit:
+            self.assertIs(smb_scenes.periodic_motion(rows, times, groups), groups)
+            self.assertEqual(fit.call_count, 2)

@@ -11,7 +11,7 @@ from .smb_flags import flag
 from .smb_jumps import refine
 from .smb_opening import register
 from .smb_pipes import clip, pipe, short
-from .smb_retime import retime
+from .smb_retime import motion_targets, retime
 from .smb_scroll import camera
 from .smb_search import signed
 from .smb_warp import lower, upper
@@ -27,7 +27,7 @@ OPTIONAL = {
     "warp": "",
     "upper": "",
     "clip": "screen_x backwards",
-    "retime": "reach settle motion",
+    "retime": "reach settle motion poses",
     "pipe": "timer",
     "short": "",
 }
@@ -126,6 +126,27 @@ def check_beam(job):
             raise ValueError("invalid turn window")
 
 
+def check_retime(job, rows):
+    if not integer(job.get("reach", 3), 1, 8) or not integer(job.get("settle", 360), 1, 2000):
+        raise ValueError("invalid jump timing or rejoin limit")
+    if type(job.get("motion", False)) is not bool:
+        raise ValueError("motion refinement requires a boolean")
+    if "poses" not in job:
+        return
+    if not job.get("motion") or not isinstance(job["poses"], list) or not job["poses"]:
+        raise ValueError("pose labels require a motion search")
+    known = {v[0] for v in rows if v[8] >= 680}
+    for item in job["poses"]:
+        if not isinstance(item, list) or len(item) != 2:
+            raise ValueError("invalid pose observation")
+        picture, tag = item
+        if (not integer(picture, 0, 10**9) or picture not in known
+                or not isinstance(tag, str) or len(tag) != 16
+                or any(c not in "0123456789abcdef" for c in tag)):
+            raise ValueError("invalid, repeated or unsupported pose label")
+        known.remove(picture)
+
+
 def check_job(job, observations):
     method = job["method"]
     if method not in NEEDED:
@@ -161,10 +182,7 @@ def check_job(job, observations):
     if method == "landing" and not integer(job.get("reach", 0), 0, 6):
         raise ValueError("invalid landing window")
     if method == "retime":
-        if not integer(job.get("reach", 3), 1, 8) or not integer(job.get("settle", 360), 1, 2000):
-            raise ValueError("invalid jump timing or rejoin limit")
-        if type(job.get("motion", False)) is not bool:
-            raise ValueError("motion refinement requires a boolean")
+        check_retime(job, observations[job["observations"]])
     if method == "phase":
         if not job["delays"] or not all(integer(x, 0, 10000) for x in job["delays"]):
             raise ValueError("missing or invalid title delays")
@@ -193,7 +211,7 @@ def check(plan):
         raise ValueError("malformed SMB observation plan") from exc
 
 
-def stage(lift, initial, seed, prefix, job, targets):
+def stage(lift, initial, seed, prefix, job, targets, signals=()):
     method = job["method"]
     if method == "beam":
         if job.get("register"):
@@ -210,7 +228,7 @@ def stage(lift, initial, seed, prefix, job, targets):
     if method == "landing":
         return refine(lift, seed, prefix, job, targets)
     if method == "retime":
-        return retime(lift, initial, prefix, job, targets)
+        return retime(lift, initial, prefix, job, targets, signals)
     if method == "pipe":
         return pipe(lift, initial, prefix, job)
     if method in ("warp", "upper"):
@@ -260,7 +278,8 @@ class Route:
             seed = self.current if through == len(self.history) else advance(lift, self.initial, prefix)
             memoize = method != "beam" and not job.get("motion")
             cache = Memo(lift) if memoize else lift
-            result.history, stats = stage(cache, self.initial, seed, prefix, job, targets)
+            signals = self.track[0].get("signals", ()) if self.track else ()
+            result.history, stats = stage(cache, self.initial, seed, prefix, job, targets, signals)
             if memoize:
                 stats["cached_steps"] = cache.step.cache_info().hits
                 cache.step.cache_clear()
@@ -270,7 +289,7 @@ class Route:
             if method == "retime" and job.get("motion"):
                 from .smb_swim import refine as swim
                 result.history, checks = swim(lift, result.initial, result.history, self.track[0],
-                                              self.reports[0]["rooms"], {v[1]: v for v in targets},
+                                              self.reports[0]["rooms"], motion_targets(job, targets),
                                               job.get("settle", 360))
                 if checks:
                     stats["swim"] = checks

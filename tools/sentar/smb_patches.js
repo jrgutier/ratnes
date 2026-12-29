@@ -56,24 +56,70 @@ function locate(data, k, ref) {
   return [bx, by, +best.toFixed(4), +prior.toFixed(4)];
 }
 
-function measure(data, labels) {
+// A late takeoff in a first replay can put the *wrong* pose at the center
+// of the search. Re-detect near the separate video track with every pose
+// from the same background and the opposite fold. No replay pixels here.
+function redetect(data, nearby, k, refs, delta, initial) {
+  if (!delta) return initial;
+  let best = -1, runner = -1, entry;
+  for (const [tag, ref] of refs) {
+    let score = -1, bx, by;
+    for (let y = -3; y <= 3; y++) {
+      for (let x = -3; x <= 3; x++) {
+        const offset = k*bytes+(y+centerY)*stride+3*(x+centerX);
+        const value = correlate(nearby, ref, offset);
+        if (value > score) { score = value; bx = x; by = y; }
+      }
+    }
+    if (score > best) {
+      runner = best;
+      best = score;
+      entry = [tag, ref, bx+delta[0], by+delta[1]];
+    } else runner = Math.max(runner, score);
+  }
+  if (best < .85) return initial;
+  const [tag, ref, x, y] = entry;
+  const recovered = !initial || initial[2] < .68 || best > initial[2]+.10;
+  if (recovered) {
+    const prior = correlate(data, ref, k*bytes+centerY*stride+3*centerX);
+    initial = [x, y, +best.toFixed(4), +prior.toFixed(4)];
+  }
+  const margin = best-runner;
+  const confident = refs.length >= 2 && margin >= .06 &&
+                    Math.abs(initial[0]-x) <= 1 && Math.abs(initial[1]-y) <= 1;
+  if (!confident && !recovered) return initial;
+  return [...initial, confident ? tag : null, +margin.toFixed(4), recovered];
+}
+
+function measure(data, labels, nearby) {
   if (data.length !== labels.length*bytes) throw Error('incomplete pose samples');
+  if (nearby && nearby.length !== data.length) throw Error('incomplete detection samples');
   const bank = new Map(), results = labels.map(() => null);
   for (const [k, [label, fold]] of labels.entries()) {
     if (!bank.has(label)) bank.set(label, [[], []]);
     bank.get(label)[fold].push(k);
   }
-  for (const groups of bank.values()) {
+  const atlas = new Map();
+  for (const [label, groups] of bank) {
+    const kind = label.slice(0, -16);
+    if (!atlas.has(kind)) atlas.set(kind, [[], []]);
     for (const fold of [0, 1]) {
       const ref = reference(data, groups[1-fold]);
-      if (ref) for (const k of groups[fold]) results[k] = locate(data, k, ref);
+      if (!ref) continue;
+      atlas.get(kind)[fold].push([label.slice(-16), ref]);
+      for (const k of groups[fold]) results[k] = locate(data, k, ref);
     }
+  }
+  if (nearby) for (const [k, [label, fold, delta]] of labels.entries()) {
+    const refs = atlas.get(label.slice(0,-16))[fold];
+    results[k] = redetect(data, nearby, k, refs, delta, results[k]);
   }
   return results;
 }
 
 if (require.main === module) {
   const labels = JSON.parse(fs.readFileSync(process.argv[2]));
-  process.stdout.write(JSON.stringify(measure(fs.readFileSync(process.argv[3]), labels)));
+  const nearby = process.argv[4] && fs.readFileSync(process.argv[4]);
+  process.stdout.write(JSON.stringify(measure(fs.readFileSync(process.argv[3]), labels, nearby)));
 }
 module.exports = {measure};

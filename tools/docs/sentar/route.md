@@ -310,6 +310,13 @@ mismatch plus this pattern triggers the same comparison. The original
 result wins unless the alternative has lower loss after restoring all
 the observations.
 
+At a room entrance there may be no earlier reliable pose. Sentar tests
+the height of the first detection against the simulated entrance. If it
+is too far away and at least six detections stay on that piece of scenery,
+the solver can try a second path without those poses. A persistent
+mismatch can trigger this comparison even for a playable flag approach.
+If that trial fails, the search also looks for later breaks in the track.
+
 The recovery search keeps the original room entry, soundtrack, counters
 and scrolling. Only the pose terms outside the best chain are temporarily
 ignored. If the first pass fails, a wider beam can also search the new
@@ -372,9 +379,34 @@ a hash over rectified pixels and timestamps. It groups small patches
 from the recording by the pose and background proposed by the replay.
 It learns the median appearance of each pose on alternating blocks of
 24 pictures and locates it on the other blocks. The comparison tolerates
-a change in brightness. `initial-patches.json` maps picture numbers to
-`[x, y, best_correlation, correlation_at_proposed_position]`. Weak matches
-are excluded. Too few usable patches disables this extra search.
+a change in brightness. Too few usable patches disables this extra search.
+
+An early or late jump can put the wrong pose at the center of that
+search. Following the idea of separate tracking and detection in
+[Tracking-Learning-Detection](https://pubmed.ncbi.nlm.nih.gov/22156098/)
+and the use of competing appearances in
+[i-Siam](https://openaccess.thecvf.com/content_ICCVW_2019/papers/VISDrone/Tan_i-Siam_Improving_Siamese_Tracker_with_Distractors_Suppression_and_Long-Term_Strategies_ICCVW_2019_paper.pdf),
+Sentar also searches within three pixels of a strong detection from the
+original video survey. It compares all available poses for this background
+from the opposite blocks. A new position needs correlation of at least
+0.85 and either a weak original match or an improvement over 0.10.
+Only a clear winner among at least two classes, within one pixel of the
+chosen location, contributes a pose penalty.
+
+`initial-patches.json` maps each measured picture to
+`[x, y, best_correlation, correlation_at_proposed_position]`. A replacement
+or confident classification appends `[pose_or_null, margin, replaced]`.
+The margin is between the best two classes when both are available.
+The label describes the four sprite tiles and attributes. It is inferred
+from appearance. An incorrect label incurs a small fixed cost and cannot
+make an otherwise legal path impossible.
+
+The refinement uses the nominal timing on regular captures with at least
+128 pictures, a constant spacing of three to five rows and agreement with
+the first alignment on at least 80% of pictures. This avoids fitting a delay
+in the first replay. Other recordings keep the local clock, including
+repeats and changes in cadence. See `patches.clock` in `initial-fit.json`.
+The final alignment audit still compares the recording independently.
 
 The `Local motion` stage first reconsiders jumps and then groups sustained
 position errors into short intervals. It tries directions, running and
@@ -390,6 +422,17 @@ for `motion.edits` in the stage report. It lists the changed windows
 and exact rejoin points. The solver checks the earlier exits and
 projectile agreement again after refining motion or the opening wait.
 
+With at least 24 classified poses, the automatic search also revisits up
+to eight intervals with repeated vertical errors of four pixels or more.
+An extra beam tracks how many A button changes have been used in order,
+an idea adapted from [constrained decoding](https://aclanthology.org/P17-1141/).
+It can move both presses and releases by up to eight updates. It requires
+exact scroll at measured points inside the window and rejects proposals
+that make the local jump sound score worse. A bad scroll reading can
+eliminate this extra proposal. The earlier path remains available.
+`motion.arc_trials`, `motion.sound_vetoes` and the `ordered_edges` field
+of an accepted edit describe this search.
+
 When swim audio and enough image patches are available, the same pass
 also tries both states of A throughout the swim. It keeps the other
 buttons fixed. A change must improve the combined cost, preserve or
@@ -398,8 +441,8 @@ state before the next room. See `swim` in the refinement stage for
 the A presses, game sound requests, costs and rejoin update. A button
 edge and a sound request are different events.
 
-The first replay guides the patch search within ±10 horizontal and ±14
-vertical pixels. Its alignment and pose labels can be wrong. Correlation
+The first replay guides the primary patch search within ±10 horizontal
+and ±14 vertical pixels. Its alignment and pose labels can be wrong. Correlation
 is a measure of fit to this video. A high value does not identify a
 unique input or provide a probability of accuracy.
 
@@ -746,12 +789,13 @@ search. A score in the table below is the displayed points value.
 | `phase` | Test title delays in `delays` using projectile `marks` of the form [tick, signed velocity, screen Y, world X]. Replay the generated prefix at the selected delay. |
 | `start` | Rank compatible waits from `scores` pairs [delay, opening colour error]. Require the same title duration and exact lifted-state convergence at tick `end`. |
 | `landing` | Begin just before a jump from rest. Search a second launch near tick `second` and require mode 5 at `contact` and `score` at `end`. Use `observations` to rank the surviving paths. |
-| `retime` | Reconsider each A press that caused a jump in the generated route. Use `observations`, optionally `reach` and `settle`. |
+| `retime` | Reconsider each A press that caused a jump in the generated route. Use `observations`, optionally `reach`, `settle` and `motion`. A motion search may include `poses` as unique [picture, 16 lowercase hex digits] pairs for supported measurements. |
 
 The optional `retime` pass works well after registering a first replay
 against the recording. Each start and release can move by up to `reach`
-ticks (default 3, maximum 8). The pass keeps nearby presses separate
-and leaves every other button unchanged. New paths compete on pose,
+ticks (default 3, maximum 8). The initial pass keeps nearby presses separate
+and leaves every other button unchanged. Setting `motion` to `true` then
+adds the joint repairs described above. New paths compete on pose,
 scroll, score and coins with a small penalty for changing timing. Each
 one must rejoin the original lifted state within `settle` ticks of the
 original launch (default 360, maximum 2000). Some improving candidates

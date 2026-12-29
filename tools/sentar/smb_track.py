@@ -212,6 +212,29 @@ def linked(q, p):
     return abs(dx) <= 2.7*dt+4 and abs(p[3]-q[3]) <= 5.5*dt+5
 
 
+def entrance_clutter(rows, origin, height):
+    """Find a stationary false track already present at the first detection.
+
+    There is no earlier video pose to link against. Use the simulated
+    entrance height for the first velocity test. Return picture numbers
+    for a second proposal only. A real, reachable stop remains usable.
+    """
+    if not 7 <= height <= 198:
+        return []
+    hits = [v for v in rows if v[1] >= origin and scored_pose(v)]
+    if not hits or abs(hits[0][3]-height) <= 5.5*(hits[0][1]-origin)+5:
+        return []
+    first = previous = hits[0]
+    result = [first[0]]
+    for p in hits[1:]:
+        dx = (p[2]+p[4]-first[2]-first[4]+512) % 1024-512
+        if p[1]-previous[1] > 10 or abs(dx) > 5 or abs(p[3]-first[3]) > 5:
+            break
+        result.append(p[0])
+        previous = p
+    return result if len(result) >= 6 else []
+
+
 def stationary_clutter(rows):
     """A fixed background response can outlast the disappearing player.
 
@@ -537,6 +560,7 @@ class Beam:
         self.first = (start, [(0., seed, b"", -100)])
         self.end = job["end"]
         self.rows = rows = observations(lift, active, self.origin, self.end, targets)
+        self.clutter = entrance_clutter(rows, self.origin, sprite(active)[1])
         self.travel = motion(rows, self.origin, self.end)
         self.width = job["width"]
         if job["mode"] == "swim":
@@ -656,7 +680,24 @@ class Beam:
 
     def occluded(self):
         """Retry a broken pose track while keeping all scroll and HUD evidence."""
-        rows, masked = clean_track(self.rows)
+        if self.clutter:
+            masked = self.clutter
+            rows = [v[:] for v in self.rows]
+            ignored = set(masked)
+            for row in rows:
+                if row[0] in ignored:
+                    row[8] = -1
+            result = self.occlusion_trial(rows, masked)
+            if result:
+                return result
+            # The entrance and a later false track can both need repair.
+            combined, extra = clean_track(rows)
+            if extra:
+                return self.occlusion_trial(combined, sorted(masked+extra))
+            return []
+        return self.occlusion_trial(*clean_track(self.rows))
+
+    def occlusion_trial(self, rows, masked):
         if not masked:
             return []
         other = Beam(self.lift, self.first[1][0][1], self.start, self.job, rows)
@@ -755,9 +796,11 @@ class Beam:
                 for keys, stats in result]
 
     def contested(self, result):
-        if self.job["goal"] != "pipe" or self.conflict(result[0][0], counters=True) is None:
+        if not self.clutter and self.job["goal"] != "pipe":
             return False
-        return bool(stationary_clutter([v[:] for v in self.rows]))
+        if self.conflict(result[0][0], counters=True) is None:
+            return False
+        return bool(self.clutter or stationary_clutter([v[:] for v in self.rows]))
 
 
 def track(lift, seed, start, job, targets, until=None):

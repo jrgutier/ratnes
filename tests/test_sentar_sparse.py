@@ -425,6 +425,99 @@ class TestCompetingExits(unittest.TestCase):
 
 class TestPlayerPatches(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "patch measurement needs Node")
+    def test_redetect_other_pose_at_separate_center_without_fold_leakage(self):
+        script = Path(smb_scenes.__file__).with_name("smb_patches.js")
+        a, b = "sky"+"01"*8, "sky"+"02"*8
+        labels = [[a, 0, None]]*5 + [[b, 0, None]]*5
+        labels += [[a, 1, [0, -25]], ["dark"+"01"*8, 1, [0, -25]]]
+        labels += [[a, 0, [0, -25]], [a, 1, None]]
+        images = bytearray([24, 35, 50])*36*44*len(labels)
+
+        def draw(buf, index, code):
+            for y in range(16):
+                for x in range(16):
+                    k = 3*((index*44+y+14)*36+x+10)
+                    level = (x*11+y*127+x*y*code*19) % 241
+                    buf[k:k+3] = bytes([level, 220 if code == 1 else 20, 255-level])
+
+        for i in range(10):
+            draw(images, i, 1 if i < 5 else 2)
+        nearby = bytearray(images)
+        for i in range(10, 14):
+            draw(nearby, i, 2)
+        js = ("const b=require('fs').readFileSync(0), n=b.length/2;"
+              "const measure=require(process.argv[1]).measure;"
+              "const labels=JSON.parse(process.argv[2]);"
+              "const result=measure(b.subarray(0,n), labels, b.subarray(n));"
+              "process.stdout.write(JSON.stringify(result));")
+        out = subprocess.check_output(["node", "-e", js, str(script), json.dumps(labels)],
+                                      input=images+nearby)
+        result = json.loads(out)
+        self.assertEqual(result[10][:3], [0, -25, 1])
+        self.assertEqual(result[10][4], "02"*8)
+        self.assertTrue(result[10][6])
+        self.assertIsNone(result[11])  # Different background.
+        self.assertIsNone(result[12])  # Insufficient data in the other fold.
+        self.assertLess(result[13][2], .68)  # No separate detection.
+
+    def test_regular_clock_stops_local_replay_delay_becoming_the_target(self):
+        from tools.sentar.smb_fit import stable_clock, local_time
+        rows = [dict(nominal=3*i, row=3*i, offset=0) for i in range(250)]
+        for i in range(80, 120):
+            rows[i].update(row=3*i-1, offset=-1)
+        self.assertEqual(local_time(rows, 100), 299)
+        self.assertTrue(stable_clock(rows))
+        self.assertFalse(stable_clock(rows[:120]))
+        self.assertFalse(stable_clock(rows[:155]))
+        rows[75]["nominal"] += 2
+        self.assertFalse(stable_clock(rows))
+
+    def test_regular_clock_uses_the_last_completed_update_before_nominal_picture(self):
+        from tools.sentar.smb_fit import targets
+        from tools.sentar.smb_trace import encode
+
+        observations = [[100, 0, 40, 145, 0, 0, 0, 0, 800, 0]]
+        plan = dict(stages=[dict(observations="v")], observations={"v": observations})
+        rows = [dict(picture=i, nominal=3*i, row=3*i, offset=0) for i in range(250)]
+        for i in range(80, 120):
+            rows[i].update(row=3*i-1, offset=-1)
+        frame = bytearray(2048)
+        frame[0x770], frame[14] = 1, 8
+        packet = dict(t0=0, rows=750, complete=list(range(750)),
+                      trace={"ram": encode(bytes(frame)*750)})
+        patches = {100: [41, 144, .9, .8]}
+        self.assertEqual(next(targets(plan, packet, rows, patches))[1:4], [299, 41, 144])
+        self.assertEqual(next(targets(plan, packet, rows[:125], patches))[1], 298)
+        packet["complete"].remove(299)
+        self.assertEqual(next(targets(plan, packet, rows, patches))[1], 298)
+        self.assertEqual(observations[0][1:4], [0, 40, 145])
+
+    def test_pose_label_requires_a_unique_supported_picture(self):
+        from tools.sentar.smb_repair import loss, wrong_pose
+        from tools.sentar.smb_retime import motion_targets
+        obs = [[i, i, 40, 140, 0, 0, 0, 0, 940 if i else 600, 0] for i in range(3)]
+        tag = "3023312200004040"
+        job = dict(method="retime", name="fine", observations="v", motion=True, poses=[[1, tag]])
+        smb_route.check_job(job, {"v": obs})
+        for bad in ([], [[0, tag]], [[1, tag], [1, tag]], [[1, "00"]], [[3, tag]],
+                    [[1, "z"*16]], [[1, 0]], [[1]], [2]):
+            with self.assertRaisesRegex(ValueError, "pose"):
+                smb_route.check_job(dict(job, poses=bad), {"v": obs})
+        with self.assertRaisesRegex(ValueError, "pose"):
+            smb_route.check_job(dict(job, motion=False), {"v": obs})
+        state = bytearray(2048)
+        state[0x215:0x224:4], state[0x216:0x224:4] = bytes.fromhex(tag[:8]), bytes.fromhex(tag[8:])
+        measured = obs[1]+[bytes.fromhex(tag)]
+        targets = motion_targets(job, obs)
+        self.assertEqual(targets[1], measured)
+        self.assertEqual(targets[2], obs[2])
+        self.assertEqual(len(obs[1]), 10)
+        self.assertFalse(wrong_pose(state, measured))
+        self.assertEqual(loss(state, measured), loss(state, obs[1]))
+        state[0x216] ^= 64
+        self.assertAlmostEqual(loss(state, measured)-loss(state, obs[1]), 4)
+
+    @unittest.skipUnless(shutil.which("node"), "patch measurement needs Node")
     def test_offset_across_blocks_and_no_training_on_the_same_picture(self):
         script = Path(smb_scenes.__file__).with_name("smb_patches.js")
         probe = ("const data=require('fs').readFileSync(0);"
@@ -506,6 +599,73 @@ class SideStep:
 
 
 class TestLocalSearch(unittest.TestCase):
+    def test_wider_arc_search_respects_sound_and_exact_rejoin(self):
+        from tools.sentar.smb_repair import Window
+
+        class Hop:
+            def step(self, state, pad):
+                c = bytearray(state)
+                c[9] += 1
+                c[0x1d] = pad & 1
+                c[0x9f] = 251 if pad & 1 else 0
+                c[255] = 128 if pad & 1 and not state[0x1d] else 0
+                c[0x214] = 104 if pad & 1 else 120
+                return bytes(c)
+
+        seed = bytearray(2070)
+        seed[14], seed[0x770], seed[0x214], seed[0x217] = 8, 1, 120, 40
+        original = bytearray(45)
+        original[7:9] = b"\1\1"
+        states, lift = [bytes(seed)], Hop()
+        for pad in original:
+            states.append(lift.step(states[-1], pad))
+        targets = {t: [t, t, 40, 105 if t in (5, 6) else 121, 0, 0, 0, 0, 950, 0]
+                   for t in range(2, 15)}
+        stats = dict(expanded=0, followed=0, rejoined=0, sound_vetoes=0, edits=[])
+        window = Window(lift, original, states, targets, [5, 6, 8, 9], 40, stats, 4)
+        gain, keys, end = window.search()
+        self.assertEqual([t for t, pad in enumerate(keys, window.first) if pad & 1], [5, 6])
+        window.audio = smb_track.pulses([(8, 1.)])
+        self.assertFalse(window.preserves_cues(keys, end))
+        self.assertEqual(stats["sound_vetoes"], 1)
+        window.audio = smb_track.pulses([(5, 1.)])
+        self.assertTrue(window.preserves_cues(keys, end))
+        final = states[-1]
+        window.apply(gain, keys, end)
+        self.assertEqual(advance(lift, bytes(seed), original), final)
+        self.assertEqual(stats["edits"][0]["ordered_edges"], 2)
+
+    def test_ordered_transitions_preserve_feasible_edges_and_boundary(self):
+        from itertools import combinations
+        from tools.sentar.smb_repair import transitions
+        stop = 10
+        for edges in ([], [2], [3, 4], [3, 5, 6, 9], [6, 8, 9, 10]):
+            paths = {()}
+            for t in range(2, stop+1):
+                after = set()
+                for path in paths:
+                    for edge, cost, used in transitions(edges, len(path), t, stop, 2):
+                        seq = path+(t,) if edge else path
+                        self.assertEqual(used, len(seq))
+                        self.assertAlmostEqual(cost, .35*abs(t-edges[used-1]) if edge else 0.)
+                        after.add(seq)
+                paths = after
+            expected = {p for p in combinations(range(2, stop+1), len(edges))
+                        if all(abs(t-u) <= 2 for t, u in zip(p, edges))}
+            self.assertEqual(paths, expected)
+
+    def test_entrance_clutter_moves_with_background_and_is_out_of_reach(self):
+        rows = [[i, 3*i+1, 52-i, 48+i%2, i, 0, 0, 0, 800, 0] for i in range(9)]
+        rows.append([9, 28, 70, 166, 0, 0, 0, 0, 800, 0])
+        copy = deepcopy(rows)
+        self.assertEqual(smb_track.entrance_clutter(rows, 1, 193), list(range(9)))
+        self.assertEqual(rows, copy)
+        self.assertEqual(smb_track.entrance_clutter(rows, 1, 48), [])
+        self.assertEqual(smb_track.entrance_clutter(rows[:5], 1, 193), [])
+        self.assertEqual(smb_track.entrance_clutter(rows, 1, 249), [])
+        rows[3][1] += 18
+        self.assertEqual(smb_track.entrance_clutter(rows, 1, 193), [])
+
     def test_move_in_a_window_requires_byte_exact_rejoin(self):
         from tools.sentar.smb_retime import retime
         seed = bytearray(2070)
@@ -1147,6 +1307,25 @@ class TestTiedPhases(unittest.TestCase):
 
 
 class TestOcclusionRecovery(unittest.TestCase):
+    def test_bad_track_at_a_flag_room_entrance_can_coexist_with_a_later_outlier(self):
+        from unittest.mock import patch
+        rows = [[i, 3*i, 60, 55 if i < 8 or i == 13 else 145, 0, 0, 0, 300, 950, 0]
+                for i in range(1, 22)]
+        lift = TwoExits()
+        seed, _ = start_game(lift, 0)
+        job = dict(mode="score", level=11, width=8, goal="flag", end=67, signals=[])
+        beam = smb_track.Beam(lift, seed, 1, job, rows)
+        original = deepcopy(beam.rows)
+        ordinary = [(bytes(60), dict(loss=85.))]
+        alternate = [(bytes(58), dict(loss=44.))]
+        with patch.object(beam, "run", return_value=ordinary), \
+                patch.object(beam, "occlusion_trial", side_effect=[[], alternate]) as attempt:
+            self.assertTrue(beam.contested(ordinary))
+            self.assertEqual(beam.solve(None)[0][0], bytes(58))
+            self.assertEqual(attempt.call_args_list[0][0][1], list(range(1, 8)))
+            self.assertEqual(attempt.call_args_list[1][0][1], list(range(1, 8))+[13])
+        self.assertEqual(beam.rows, original)
+
     def test_soft_search_leaves_counter_and_scroll_penalties_intact(self):
         state = bytes(2070)
         for strength in (499, 500, 548, 900):

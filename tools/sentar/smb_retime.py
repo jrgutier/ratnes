@@ -98,8 +98,15 @@ def best_change(lift, pads, states, scores, targets, start, job, stats, metric=l
     return chosen
 
 
-def retime(lift, seed, history, job, measurements):
-    targets = {o[1]: o for o in measurements}
+def motion_targets(job, measurements):
+    # Keep the plan's ten numerical measurement fields unchanged.
+    # Only the motion objective receives the predicted animation class.
+    poses = {i: bytes.fromhex(tag) for i, tag in job.get("poses", [])}
+    return {o[1]: o+[poses[o[0]]] if o[0] in poses else o for o in measurements}
+
+
+def retime(lift, seed, history, job, measurements, signals=()):
+    targets = motion_targets(job, measurements)
     if not history or not any(1 <= t <= len(history) for t in targets):
         raise ValueError("no jump measurements inside the searched route")
     pads, states = bytearray(history), [seed]
@@ -125,7 +132,9 @@ def retime(lift, seed, history, job, measurements):
             scores[i] = metric(states[i], targets.get(i))
         stats["edits"].append(event)
     if job.get("motion"):
-        stats["motion"] = smb_repair.improve(lift, pads, states, targets, job.get("settle", 360))
+        reach = job.get("reach", 3) if job.get("poses") else 0
+        stats["motion"] = smb_repair.improve(lift, pads, states, targets,
+                                              job.get("settle", 360), reach, signals)
         scores = [metric(c, targets.get(i)) for i, c in enumerate(states)]
     stats["loss"] = round(sum(scores), 4)
     return bytes(pads), stats

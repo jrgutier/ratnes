@@ -2,7 +2,7 @@
 
 Use a replay only to propose patch centers and pose classes. A class is
 trained on disjoint blocks of the *source*, then located on the opposite
-fold. Only coordinates and match quality belong in a measurement plan.
+fold. Independently re-detect the pose near the original video track.
 """
 from __future__ import annotations
 
@@ -41,13 +41,24 @@ def centers(packet, matches, scenes):
         yield i, x, y, classes[i]+tag.hex(), (i//24)%2
 
 
+def detections(scenes):
+    """Propose a second search center from the survey, independently of replay."""
+    result = {}
+    for scene in scenes:
+        for p in scene["points"]:
+            if p[8] >= 700 and 10 <= p[2] <= 230 and 14 <= p[3] <= 202:
+                result[p[0]] = round(p[2]), round(p[3])
+    return result
+
+
 class Chips:
     """Keep only 36 by 44 pixel neighbourhoods. Hash every complete picture."""
     preceding = False
     origin = None
 
-    def __init__(self, stream, skip, items):
+    def __init__(self, stream, skip, items, second=None, detected=None):
         self.stream, self.skip = stream, skip
+        self.second, self.detected = second, detected or {}
         self.signature = sha256()
         self.by_index = {i: (x, y) for i, x, y, _, _ in items}
         self.index = []
@@ -55,22 +66,35 @@ class Chips:
     def append(self, t, data):
         self.signature.update(struct.pack("<d", t))
         self.signature.update(data)
-        pos = self.by_index.get(self.skip+len(self.index))
+        i = self.skip+len(self.index)
+        pos = self.by_index.get(i)
         self.index.append(t)
         if pos:
-            x, y = pos
-            for v in range(y-14, y+30):
-                base = 3*(256*v + x-10)
-                self.stream.write(data[base:base+36*3])
+            self.write(self.stream, data, *pos)
+            if self.second is not None:
+                self.write(self.second, data, *self.detected.get(i, pos))
+
+    @staticmethod
+    def write(stream, data, x, y):
+        for v in range(y-14, y+30):
+            base = 3*(256*v + x-10)
+            stream.write(data[base:base+36*3])
 
 
-def extract(opts, folder, digest, items, temp):
+def extract(opts, folder, digest, items, temp, detected=None):
     locations = Path(temp, "labels.json")
-    labels = [[key, fold] for _, _, _, key, fold in items]
+    labels = []
+    for i, x, y, key, fold in items:
+        delta = None
+        if detected and i in detected:
+            a, b = detected[i]
+            delta = [a-x, b-y]
+        labels.append([key, fold, delta])
     locations.write_text(json.dumps(labels))
     samples = Path(temp, "pixels.rgb")
-    with samples.open("wb") as stream:
-        sink = Chips(stream, opts.skip, items)
+    nearby = Path(temp, "nearby.rgb")
+    with samples.open("wb") as stream, nearby.open("wb") as other:
+        sink = Chips(stream, opts.skip, items, other if detected else None, detected)
         if opts.locate_screen:
             crt = json.loads((folder/"camera.json").read_bytes())["crt"]
             rectify(sink, opts, crt, temp)
@@ -79,7 +103,10 @@ def extract(opts, folder, digest, items, temp):
     if sink.signature.hexdigest() != digest:
         raise ValueError("recording changed between the two searches")
     script = Path(__file__).with_suffix(".js")
-    output = subprocess.check_output(["node", str(script), str(locations), str(samples)])
+    args = ["node", str(script), str(locations), str(samples)]
+    if detected:
+        args.append(str(nearby))
+    output = subprocess.check_output(args)
     values = json.loads(output)
     if len(values) != len(items):
         raise ValueError("incomplete player measurements")
@@ -93,8 +120,8 @@ def measure(opts, folder, digest, packet, rows, scenes):
     if any(a[0] >= b[0] for a, b in zip(items, items[1:])):
         raise ValueError("player patch pictures are out of order")
     with tempfile.TemporaryDirectory(dir=folder.parent) as temp:
-        matches = extract(opts, folder, digest, items, temp)
-    return {i: [x+m[0], y+m[1], m[2], m[3]] for (i, x, y, _, _), m in zip(items, matches) if m}
+        matches = extract(opts, folder, digest, items, temp, detections(scenes))
+    return {i: [x+m[0], y+m[1], *m[2:]] for (i, x, y, _, _), m in zip(items, matches) if m}
 
 
 def survey(opts, folder, digest, packet, rows, scenes, report):
@@ -103,7 +130,12 @@ def survey(opts, folder, digest, packet, rows, scenes, report):
     count = sum(v[2] >= MIN_MATCH for v in matches.values())
     use = count >= max(24, len(matches)//4)
     report["patches"] = dict(located=len(matches), supported=count,
+                             redetected=sum(len(v) > 6 and v[6] for v in matches.values()),
+                             classified=sum(len(v) > 4 and v[4] is not None for v in matches.values()),
                              threshold=MIN_MATCH, used=use)
+    if use:
+        from .smb_fit import stable_clock
+        report["patches"]["clock"] = "regular" if stable_clock(rows) else "local"
     from .smb_export import dump
     dump(folder/"initial-patches.json", matches)
     return matches if use else None

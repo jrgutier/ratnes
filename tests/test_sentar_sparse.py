@@ -88,6 +88,19 @@ class TestSparseClock(unittest.TestCase):
         rows[2]["bottom"][10] = 500
         self.assertEqual(scroll(), [0, 7, 7, 11])
 
+    def test_sprint_to_a_full_stop_requires_a_clear_preference(self):
+        rows = [dict(bottom=[80]*19, main=[120]*19) for _ in range(6)]
+        times = [3*n for n in range(len(rows))]
+        x = [0, 7, 15, 22, 22, 22]
+        rows[4]["main"][10] = 60
+        self.assertEqual(smb_ground.sparse(rows, times, x), x)
+        rows[4]["main"][10] = 59
+        goal = [0, 7, 15, 22, 30, 30]
+        self.assertEqual(smb_ground.sparse(rows, times, x), goal)
+        self.assertEqual(smb_ground.sparse(rows, times, [0, 7, 7, 14, 14, 14]), goal)
+        rows[4]["repeat"] = True
+        self.assertEqual(smb_ground.sparse(rows, times, x), x)
+
 
 class TestWeakSignals(unittest.TestCase):
     def test_reject_static_background_and_accumulate_moving_hits(self):
@@ -220,6 +233,42 @@ class DelayedPickup(TwoExits):
 
 
 class TestDistantConflict(unittest.TestCase):
+    def test_forward_momentum_only_after_an_earlier_brake(self):
+        from tools.sentar.smb_search import RUN
+
+        class Wall(TwoExits):
+            def step(self, state, pad):
+                if not state[0x770]:
+                    return super().step(state, pad)
+                c = bytearray(state)
+                c[9] += 1
+                tick = c[9]
+                c[14], c[0x217], c[0x86], c[0x214] = 8, 114, 114, 144
+                if tick == 55 and pad & 128:
+                    c[14] = 6
+                if tick == 220:
+                    # The wall responds to Right+B regardless of A.
+                    c[12] = int(pad & RUN == RUN)
+                    if c[12]:
+                        c[0x217] = 140  # Costly for one picture
+                if tick >= 225 and not c[12]:
+                    c[0x217] = 104
+                if tick == 240 and c[12]:
+                    c[14], c[0x7e2] = 5, 1
+                return bytes(c)
+
+        lift = Wall()
+        seed, _ = start_game(lift, 0)
+        rows = [[i, i, 114., 145., 0, 0, 0, 300, 900, 0] for i in range(1, 241)]
+        job = dict(width=1, level=11, mode="score", goal="flag", end=248,
+                   score=10, coins=0, timer=300, signals=[])
+        (path, stats), = smb_track.track(lift, seed, 1, job, rows)
+        self.assertEqual(stats["strategy"], "momentum")
+        self.assertTrue(55 < stats["trials"][-1][0] < 220)
+        self.assertFalse(path[54] & 128)
+        self.assertEqual(path[219], RUN)
+        self.assertTrue(smb_track.valid(advance(lift, seed, path), job))
+
     def problem(self):
         model = DelayedPickup()
         rows = [[i, t, 60., 145., t*5//2, int(t >= 243), 10*int(t >= 243), 300, 900, 0]
@@ -622,6 +671,19 @@ class TestTimeBonus(unittest.TestCase):
         self.reports = [dict(accepted=26, origin=1, base=0), dict(accepted=70, origin=70, base=0)]
         self.path = bytes([130]*12+[131]*4+[130]*6+[0]*48)
 
+    def test_earlier_slowdown_in_a_long_sprint_respects_the_evidence_boundary(self):
+        from unittest.mock import patch
+        from tools.sentar.smb_countdown import Approach
+        from tools.sentar.smb_search import RUN
+        pads = bytes([RUN]*33+[2]+[RUN]*420)
+        a = Approach(None, pads, [], self.flag, [], {}, dict(target=470), 32, 510)
+        a.launch = 430
+        with patch.object(a, "prefix", return_value=(0., bytes(2070), b"")) as cost:
+            self.assertEqual([trial[0] for trial in a.prefixes()], [32])
+            self.assertGreater(cost.call_count, 0)
+            a.floor = 35
+            self.assertEqual(list(a.prefixes()), [])
+
     def test_require_several_distinct_consistent_decrements(self):
         from tools.sentar.smb_countdown import anchor
         rows = self.rows
@@ -658,11 +720,65 @@ class TestTimeBonus(unittest.TestCase):
         self.assertEqual(self.search(lift), out)
         self.assertNotIn("tested", self.reports[0]["countdown"])
 
+    def test_preview_can_change_the_next_entry_before_committing_a_suffix(self):
+        from unittest.mock import patch
+        from tools.sentar import smb_countdown
+        lift = CounterLift()
+        shift = 100
+        original = self.path[:26], dict(self.reports[0], accepted=126, origin=101)
+        rows = [p[:1]+[p[1]+shift]+p[2:] for p in self.rows]
+        following = dict(level=12, first=0), [[1, 171]]
+        args = lift, lift.reset, 101, original, self.flag, rows, following
+
+        def enter(lift, c, tick, level):
+            self.assertEqual((level, tick), (12, c[0]))
+            return (70 if c[-1] == 12 else 91), c
+
+        with patch.object(smb_countdown, "transition", side_effect=enter):
+            keys, stats = smb_countdown.forecast(*args, [])
+            self.assertIsNone(smb_countdown.forecast(*args, [[111, 0]]))
+            self.assertIsNone(smb_countdown.forecast(*args[:3], (keys, stats), *args[4:], []))
+        self.assertEqual(keys[:5], original[0][:5])
+        self.assertEqual(len(keys), stats["accepted"]-shift)
+        self.assertNotIn("flag_preview", original[1])
+        note = stats["flag_preview"]
+        self.assertEqual((note["before"], note["after"], note["expected"]), (191, 170, 171))
+        self.assertEqual((note["target"], note["takeoff"]), (139, 112))
+        self.assertTrue(smb_track.valid(advance(lift, lift.reset, keys), self.flag))
+        self.assertTrue(smb_countdown.bonus(advance(lift, lift.reset, keys+bytes(13)), self.flag))
+        with patch.object(smb_countdown, "transition", return_value=(91, b"")):
+            self.assertIsNone(smb_countdown.forecast(*args, []))
+
     def test_identical_visible_state_cannot_hide_a_permanent_change(self):
         self.assertEqual(self.search(CounterLift(sticky=True)), self.path)
         hint = self.reports[0]["countdown"]
         self.assertGreater(hint["tested"], 0)
         self.assertNotIn("rejoined", hint)
+
+    def test_countdown_can_distinguish_one_jump_from_two(self):
+        class Twice(CounterLift):
+            def step(self, state, key):
+                c = bytearray(super().step(state, key))
+                if c[0] == 17 or c[0] >= 22:
+                    c[0x1d] = 0
+                if 18 <= c[0] <= 21 and key & 1:
+                    c[0x1d], c[0x9f] = 1, 252
+                return bytes(c)
+
+        self.path = self.path[:18]+bytes([131])+self.path[19:]
+        reports = deepcopy(self.reports)
+        self.flag["signals"] = [[19.2, 1.]]
+        self.assertEqual(self.search(Twice()), self.path)
+        self.assertNotIn("removed_takeoff", self.reports[0]["countdown"])
+        self.reports = deepcopy(reports)
+        self.flag["signals"] = []
+        self.assertEqual(self.search(Twice(), [[11, 0]]), self.path)
+        self.reports = reports
+        out = self.search(Twice())
+        self.assertEqual(self.reports[0]["countdown"]["removed_takeoff"], 19)
+        self.assertTrue(out[11] & 1)
+        self.assertFalse(out[18] & 1)
+        self.assertEqual(out[39:], self.path[39:])
 
     def test_keep_prior_projectile_and_later_room_intact(self):
         self.assertEqual(self.search(CounterLift(), [[11, 0]]), self.path)
@@ -847,6 +963,87 @@ class TestLandingAndSwimming(unittest.TestCase):
 
 
 class TestTiedPhases(unittest.TestCase):
+    def test_independent_scout_discards_keys_and_requires_full_confirmation(self):
+        from unittest.mock import patch
+
+        class Wait(TwoExits):
+            def step(self, state, pad):
+                if not state[0x770] and not pad:
+                    return bytes([state[0]+1])+state[1:]
+                return super().step(state, pad)
+
+        plan = two_rooms()
+        job = plan["stages"][0]
+        job["width"] = 64
+        job["marks"] = [[i, 24, 32, 12] for i in range(1, 5)]
+        search = smb_follow.Search(Wait(), job, plan["observations"]["measured"])
+        search.parts[0][0]["level"] = 82
+        calls = []
+
+        def follow(lift, state, start, room, rows, until=None):
+            calls.append((state[0], room["width"], until))
+            if state[0] == 26:
+                raise smb_track.Miss("provisional path lost")
+            if until is not None:
+                return bytes([1])*until
+            return [(bytes(4)+bytes([32]), dict(loss=1., accepted=5))]
+
+        def score(lift, path, spec):
+            if spec["delays"] == [68]:
+                raise ValueError("no candidate produced a matching projectile")
+            self.assertEqual(path, bytes([1])*4 if len(path) == 4 else bytes(4)+bytes([32]))
+            delta = 7 if len(path) == 4 else 1
+            item = dict(boot=47, residuals=[delta]*4, loss=delta*4)
+            return 47, dict(trials=[item], best_loss=item["loss"])
+
+        with patch.object(smb_follow, "DELAYS", [26, 47, 68]), \
+                patch.object(smb_follow, "track", side_effect=follow), \
+                patch.object(smb_route, "phase", side_effect=score), \
+                patch.object(smb_follow, "register", return_value=(search.parts[0][1], 0)):
+            seed, _ = start_game(search.lift, 26)
+            winner, = search.expand(seed, 26, b"", [], {})
+            self.assertEqual(winner.delay, 47)
+            self.assertEqual(winner.path, bytes(4)+bytes([32]))
+            self.assertEqual(winner.phase["full"]["matched"], 4)
+            early = winner.phase["early"]
+            self.assertEqual([q["boot"] for q in early["scout"]["failed"]], [26, 68])
+            self.assertEqual(smb_follow.matches(early["trials"][0]), 0)
+            self.assertEqual(calls, [(26, 64, 4), (26, 12, 4), (47, 12, 4),
+                                     (68, 12, 4), (47, 64, None)])
+            with self.assertRaises(smb_track.Miss):
+                smb_follow.confirm(search.lift, 47, bytes([1])*4, job["marks"])
+            calls.clear()
+            with patch.object(smb_follow, "phase_probe", return_value=([26], dict(through=4))):
+                rescued, = search.expand(seed, 26, b"", [], {})
+            self.assertEqual(rescued.phase["early"]["common"]["contenders"], [26])
+            self.assertEqual(rescued.phase["early"]["scout"]["exhausted"], [26])
+            self.assertEqual(calls, [(26, 64, None), (47, 12, 4), (68, 12, 4),
+                                     (47, 64, None)])
+            search.marks[-1][0] = search.parts[0][0]["end"]
+            with self.assertRaisesRegex(smb_track.Miss, "outside"):
+                search.scout(b"", [], "bad marks")
+
+    def test_false_track_cannot_decide_between_failed_and_playable_phases(self):
+        from unittest.mock import patch
+        a = dict(boot=26, loss=2354, residuals=[-150, -153, 0, None, None, 1, 1, 1])
+        b = dict(boot=47, loss=4101, residuals=[None, None, -2, None, None, -1, -1, -1])
+        trial = dict(trials=[a, b], best_loss=a["loss"])
+        self.assertEqual(smb_follow.contenders(trial), [26, 47])
+        self.assertEqual(smb_follow.capped_loss(a), 103)
+        self.assertEqual(smb_follow.capped_loss(b), 107)
+        marks = [[1, -24, 32, 12]]*8
+        with patch.object(smb_route, "phase", side_effect=lambda *args: (26, deepcopy(trial))):
+            with self.assertRaises(smb_track.Miss):
+                smb_follow.confirm(None, 47, b"", marks)
+            report = smb_follow.confirm(None, 47, b"", marks, [26])
+            self.assertEqual(report["matched"], 4)
+            self.assertEqual(report["best_loss"], a["loss"])
+            self.assertEqual(report["fallback"], dict(exhausted=[26], loss=4101, capped=107, boot=47))
+            b["residuals"][-1] = -4
+            self.assertEqual(smb_follow.contenders(trial), [26])
+            with self.assertRaises(smb_track.Miss):
+                smb_follow.confirm(None, 47, b"", marks, [26])
+
     def test_candidates_are_bounded_and_require_agreement(self):
         trials = [dict(boot=i, loss=i, residuals=[0, 0, 0, i]) for i in range(7)]
         self.assertEqual(smb_follow.contenders(dict(trials=trials[::-1])), [0, 1, 2, 3])
@@ -904,6 +1101,54 @@ class TestTiedPhases(unittest.TestCase):
 
 
 class TestOcclusionRecovery(unittest.TestCase):
+    def test_reachable_pipe_can_still_be_a_poor_fit(self):
+        from unittest.mock import patch
+        # The fake lift keeps x=60, including at full speed. All
+        # proposals must pass the opening reachability filter first.
+        rows = [[i, 3*i, 60, 145-i, 0, 0, 0, 300, 1000, 0] for i in range(1, 9)]
+        rows.extend([[i, 3*i, 60, 86, 0, 0, 0, 300, 1000, 0] for i in range(9, 24)])
+        lift = TwoExits()
+        seed, _ = start_game(lift, 0)
+        job = dict(mode="score", level=11, width=8, goal="pipe", end=73, signals=[])
+        beam = smb_track.Beam(lift, seed, 1, job, rows)
+        original = deepcopy(beam.rows)
+        ordinary = [(bytes(42), dict(loss=80.))]
+        alternate = [(bytes(40), dict(loss=65.))]
+        with patch.object(beam, "run", return_value=ordinary), \
+                patch.object(beam, "occluded", return_value=alternate) as retry:
+            self.assertTrue(beam.contested(ordinary))
+            self.assertEqual(beam.solve(None)[0][0], bytes(40))
+            alternate[0][1]["loss"] = 87.
+            self.assertEqual(beam.solve(None)[0][0], bytes(42))
+            with patch.object(beam, "conflict", return_value=None):
+                self.assertFalse(beam.contested(ordinary))
+            self.assertEqual(retry.call_count, 2)
+        self.assertEqual(beam.rows, original)
+
+    def test_long_background_track_cannot_outvote_a_coherent_approach(self):
+        rows = [[i, 3*i, 135+6*i, 135, 0, 3, 450, 180, 900, 0] for i in range(9)]
+        rows += [[i, 3*i, 85-i, 62+i%2, i, 3, 450, 180, 1200, 0] for i in range(9, 42)]
+        old = deepcopy(rows)
+        self.assertEqual(smb_track.stationary_clutter(rows), list(range(9, 42)))
+        self.assertEqual(smb_track.consistent_poses(rows), [])
+        self.assertEqual(rows[:9], old[:9])
+        for a, b in zip(rows[9:], old[9:]):
+            self.assertEqual(a[:8], b[:8])
+            self.assertEqual(a[8], -1)
+
+    def test_stop_must_have_a_broken_link_and_a_reliable_approach(self):
+        rows = [[i, 3*i, min(112, 64+6*i), 164, 0, 0, 0, 350, 1000, 0] for i in range(34)]
+        self.assertEqual(smb_track.stationary_clutter(rows), [])
+        rows[8][2] = 210
+        self.assertEqual(smb_track.stationary_clutter(rows), [])
+        rows[8][2] = 112
+        for row in rows[9:]:
+            row[3] = 62
+        self.assertEqual(smb_track.stationary_clutter(rows[:16]), [])
+        for row in rows[9:]:
+            row[1] += 50
+        self.assertEqual(smb_track.stationary_clutter(rows), [])
+
     def test_a_late_pickup_needs_both_occlusion_and_diversity(self):
         class Pickup(TwoExits):
             def step(self, state, pad):
@@ -1021,6 +1266,20 @@ class TestOcclusionRecovery(unittest.TestCase):
 
 
 class TestPipeMotion(unittest.TestCase):
+    def test_persistent_subthreshold_scroll_error_reopens_the_approach(self):
+        def shifted(count, errors):
+            costs = [smb_track.scroll_loss(d) for d in errors]
+            return smb_track.displaced_tail(dict(pipe_scroll=dict(
+                pictures=count, worst=max(errors), loss=sum(costs))))
+
+        self.assertFalse(smb_track.displaced_tail({}))
+        self.assertFalse(shifted(5, [1]*5))
+        self.assertFalse(shifted(16, [90]))
+        self.assertFalse(shifted(16, [0]*16))
+        self.assertFalse(shifted(10, [1]*7))
+        self.assertTrue(shifted(10, [1]*8))
+        self.assertTrue(shifted(16, [3]*16))
+
     class Slide:
         def step(self, state, pad):
             assert pad == 0
@@ -1036,6 +1295,32 @@ class TestPipeMotion(unittest.TestCase):
         c = bytearray(2070)
         c[9], c[14], c[0x770], c[0x57] = 2, 3, 1, speed
         return bytes(c)
+
+    def test_merge_waits_for_motion_even_with_identical_exit_coordinates(self):
+        class Coast(self.Slide):
+            def step(self, state, pad):
+                if state[14] == 8:
+                    c = bytearray(state)
+                    c[14] = 3
+                    return bytes(c)
+                return super().step(state, pad)
+
+        def playing(speed):
+            c = bytearray(self.at(speed))
+            c[14] = 8
+            return bytes(c)
+
+        lift = Coast()
+        front = [(1., playing(2), b"a", -100), (4., playing(1), b"b", -100)]
+        job = dict(goal="pipe", mode="score", end=10, coins=0, score=0, timer=0)
+        _, exits, _ = smb_track.expand(lift, front, job, 2, (False, False), None, {}, True, False)
+        self.assertEqual(len(exits), 2)
+        frames = {i: ([0, i, -1, -1, i-2], None) for i in (2, 5, 8)}
+        candidates = {}
+        smb_track.collect(lift, exits, candidates, job, 2, frames)
+        self.assertEqual(len(candidates), 1)
+        self.assertTrue(candidates[2, 2][1].startswith(b"b"))
+        self.assertEqual(candidates[2, 2][-1]["pipe_scroll"]["worst"], 0)
 
     def test_background_distinguishes_same_tick_same_destination(self):
         # The cheaper entrance goes down the right pipe but its

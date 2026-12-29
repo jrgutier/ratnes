@@ -125,7 +125,9 @@ other releases may need a different model.
 1. Two horizontal image strips and the motion on either side can resolve
    an apparent stop. If the eight-pixel floor repeats just before a
    slowdown, the playfield must clearly favor eight pixels of movement
-   over zero and the following picture must still show motion.
+   over zero. If the next picture is stationary too, the previous
+   strides must be seven, eight and seven, and the playfield error
+   must be less than half the error for zero movement.
    Repeated long strides can establish a common
    sampling period through fades. The search estimates the first phase
    by simulating the opening acceleration. It assumes one lag row per
@@ -151,6 +153,10 @@ other releases may need a different model.
    spacing the older ones farther apart. On a failed path it looks for
    the first sustained disagreement in scroll, position, score or coins
    and backs up before it. A missed pickup can become fatal much later.
+   The player can run into a wall without releasing Right. If carrying
+   momentum through the entire room fails, Sentar can also try it from
+   a frontier before the conflict. This preserves an earlier braking
+   maneuver. Each trial records its starting update and strategy.
    A room exit also has to explain the start of the next room. Sentar
    can rank up to eight generated pipe exits by running a narrow beam
    up to 72 updates beyond the next room's first timer reading. This
@@ -164,36 +170,85 @@ other releases may need a different model.
    The search tests those presses while still in the air, retaining
    them only if the simulated game actually enters the pipe.
    After entry the sprite can disappear while the background keeps
-   moving. Before merging exits, Sentar simulates neutral input for
-   up to 64 more updates of the pipe animation and scores the observed
+   moving. Two entries on the same update at identical coordinates
+   can move the camera at different speeds. Sentar tests the next
+   two neutral inputs before grouping entries. This is a short
+   [prediction of future observations](https://proceedings.neurips.cc/paper_files/paper/2001/hash/1e4d36177d71bbb3558e43af9577d70e-Abstract.html).
+   It can distinguish some hidden states, with no guarantee that a
+   pair of equal predictions will stay equal. For up to 16 candidates
+   per update, Sentar simulates up to 64 more updates and scores the observed
    scroll. The cost belongs to the outgoing room. It survives replacement
    of the next room's forecast. This lets a later camera movement
    distinguish equally playable exits even when Mario is hidden.
+   A one-pixel discrepancy can matter if it persists throughout a
+   descent. With at least six scored pictures and an average penalty
+   of at least 80% of the largest nonzero penalty, the wider search
+   can revisit the approach even without an earlier conflict.
    A later failure can reject a provisional exit up to two rooms earlier.
    These heuristics draw on [limited discrepancy beam search](https://ijcai.org/proceedings/2005/50),
    [beam search with backtracking](https://m.aaai.org/Papers/ICAPS/2005/ICAPS05-010.pdf)
    and [diverse beam search](https://arxiv.org/abs/1610.02424).
    The search is bounded and can miss a valid path.
-   If all ordinary room searches fail, Sentar can reconsider a sequence
-   of inconsistent sprite detections. See [Occluded jumps](#occluded-jumps).
+   Sentar can reconsider inconsistent sprite detections when ordinary
+   search fails, or when the recovered path still fits poorly and
+   shows signs of background clutter. See [Occluded jumps](#occluded-jumps).
 5. When launcher tracks are available, the search tests the title
    waits on up to eight early sightings. Up to four waits can survive
    within one pixel per sighting of the lowest total loss. Each must
-   explain at least three sightings within four pixels. Sentar replays
+   explain at least three sightings within four pixels. If even the
+   best wait misses sightings, Sentar can fill any remaining places with
+   candidates from a second comparison. This uses the truncated squared
+   error from [MSAC](https://www.robots.ox.ac.uk/~vgg/publications/2000/Torr00/torr00.pdf).
+   An unrelated projectile very far away and a missing projectile both
+   cost 25. A wait must be within one unit per sighting of the best
+   capped sum. Every sighting stays in the report. Sentar replays
    each candidate from reset, rechecks every earlier exit and searches
    the whole launcher room. A wait still has to tie or beat every
    competitor on the full set of sightings for its generated path.
    Check `phase.contenders` and `phase.selected` when several survived
-   the first comparison. With no track, the start remains provisional.
+   the first comparison. The one exception to winning on raw loss is
+   recorded under `phase.full.fallback`. All raw winners must have failed
+   the room search. The replacement must win the capped comparison among
+   remaining plausible waits and still pass the full agreement check.
+   Search exhaustion cannot establish that a different wait was impossible.
+   With no track, the start remains provisional.
+
+   The default wait can also cause a collision before the first useful
+   launcher. If a common path cannot propose a wait or all its proposals
+   fail the room or confirmation, Sentar generates separate paths for the
+   remaining waits once. It uses a nominal beam width of 12 or less
+   (the turn heuristic can temporarily keep four times as many). It checks
+   earlier gates and uses the same pose cleanup as occlusion recovery.
+   This proposal step allows eight pixels of error and requires support
+   from at least three sightings and half the prefix (rounded down).
+   Up to four waits go to the full search. All provisional inputs are
+   discarded. The final path must still pass the four-pixel check.
+   `phase.early.scout` lists the cause, width and failed probes.
+   Each early trial records its residuals and any hidden poses. If the
+   shared path proposed only losing waits, `phase.early.common` retains
+   that first ranking.
 6. A stationary background offers little timing information while the
    game converts the remaining time to points. For every readable pair
    with the expected coin count and 50 points per unit of time, subtract
    the number of conversions since the first from the observed update.
    At least six distinct updates and 80% of qualifying observations must
-   agree on the first conversion and scroll. If the replay is within five
+   agree on the first conversion and scroll. A plausible flag can make
+   the next room appear a whole frame rule late. Before searching that
+   room, Sentar compares its predicted entrance to the first visible
+   timer. If they differ by more than six updates, Sentar can try an
+   alternate approach. It must reach the recorded flag score, hit the
+   measured bonus on time and bring the next entrance within six
+   updates. The original branch stays available. The preview uses no
+   inputs from the next room.
+
+   After the entire search, if the replay is within five
    updates, Sentar can try nearby jump presses, releases and directions
    on the approach to the pole. If necessary it can revisit the preceding
-   slowdown and keep different subpixel positions. A correction must hit
+   slowdown and keep different subpixel positions, even after a long
+   sprint. The search stops at the room entrance or the last projectile
+   observation, whichever is later. If a short jump led
+   to an extra hop, it can test a single longer jump. A detected sound
+   near the last takeoff prevents removing it. A correction must hit
    the measured bonus, preserve earlier launcher evidence and rejoin
    every byte of the original lifted state before the next room starts.
    It changes controller inputs and leaves the picture clock alone.
@@ -208,11 +263,14 @@ The `pipe_scroll` record for each pipe gives the number of subsequent
 pictures scored, the largest horizontal error in pixels and their
 combined cost in that search. The first picture scored is strictly
 after entry. The provisional animation steps are discarded.
-For flags with timing evidence, `countdown` includes the predicted
+For flags, `flag_preview` records the predicted entrances `before` and
+`after`, the measured `expected` entrance, the bonus `target` and the
+number of approaches tested. For flags with timing evidence, `countdown` includes the predicted
 `target`, original `before`, and `votes` out of `samples`. Different
 times with no `rejoined` entry mean the mismatch remains. A successful
 correction records the first tested input of the winning window, both
-takeoff times, the prior award time and the rejoin update. Motion and
+takeoff times, the prior award time and the rejoin update. If the
+solution removes a hop, `removed_takeoff` gives its old update. Motion and
 title refinement recheck the first conversion on matched countdowns.
 The corresponding plan contains grouped observations
 and room goals. Replaying it repeats the search, including backtracking.
@@ -230,13 +288,23 @@ bad detection, a timing assumption or a pruned branch.
 
 When a jump takes Mario above the screen, a detector can follow nearby
 scenery until he returns. Each picture may look convincing in isolation.
-After the regular beam and its recovery attempts have failed, Sentar
-tries linking detections across gaps using dynamic programming. This
+After a failed search, Sentar tries linking detections across gaps
+using dynamic programming. This
 adapts the path formulation of [tracking by detection](https://vision.ics.uci.edu/papers/PirsiavashRF_CVPR_2011/PirsiavashRF_CVPR_2011.pdf)
 to one player. It accounts for camera motion and caps the weight of an
 individual detection. Any two compatible detections can be linked across
 missing pictures. The speed bounds guide this fallback and do not change
 the game simulation.
+
+Before building the chain, Sentar checks for a sudden jump from a
+coherent approach to at least eight sightings stuck to one background
+location. This keeps a long false track from outvoting a shorter real
+one when the player disappears into a pipe. A reachable stop, a gap
+long enough to travel the distance or one isolated outlier before a
+stop does not qualify. Even when a pipe is reachable, a sustained
+mismatch plus this pattern triggers the same comparison. The original
+result wins unless the alternative has lower loss after restoring all
+the observations.
 
 The recovery search keeps the original room entry, soundtrack, counters
 and scrolling. Only the pose terms outside the best chain are temporarily

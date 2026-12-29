@@ -11,6 +11,7 @@ from itertools import product
 
 from .smb_beam import BRAKE, camera, coins, error, facing, points, world_x
 from .smb_search import A, B, CHANGES, RUN, jump
+from .smb_tempo import transition
 from .smb_track import timer, valid
 
 
@@ -72,13 +73,17 @@ class Approach:
 
     def find(self):
         """Locate the climb and final jump from the generated path."""
-        q, h = self.pads, self.states
+        h = self.states
         t = self.report["accepted"]
         while t > self.floor and h[t-1][14] == 4:
             t -= 1
         if h[t][14] != 4:
             return False
         self.contact = t
+        return self.previous_launch(t)
+
+    def previous_launch(self, t):
+        h, q = self.states, self.pads
         while t > max(self.floor+6, self.contact-100):
             t -= 1
             if jump(h[t-1], h[t], q[t-1]):
@@ -92,9 +97,11 @@ class Approach:
 
     def prefixes(self):
         """Vary an earlier slowdown if a sprint from the final step is too late."""
-        q, h = self.pads, self.states
+        q = self.pads
         end = self.launch-7
-        first = max(end-300, self.floor)
+        # Even a long uninterrupted sprint can preserve a fractional
+        # difference in position. Stop at the room or evidence boundary.
+        first = self.floor
         stop = next((t for t in range(end, first, -1) if q[t-1] & ~A != RUN), None)
         if stop is None or stop+6 >= end:
             return
@@ -138,7 +145,7 @@ class Approach:
 
     def test(self, start, price, seed, prefix, take, controls):
         self.trials += 1
-        h, q = self.states, self.pads
+        q = self.pads
         first = self.launch-6
         previous = prefix[-1] if prefix else q[first-2]
         c = seed
@@ -170,15 +177,19 @@ class Approach:
         if self.best and price >= self.best[0]:
             return
         path = prefix+controls[:contact-first+1]+bytes(self.target-contact)
-        for t in range(self.target+1, self.limit+1):
-            c = self.lift.step(c, q[t-1])
-            if c == h[t]:
-                self.best = price, start, path, award, t, take
-                return
+        end = self.continuation(c)
+        if end is not None:
+            self.best = price, start, path, award, end, take
 
-    def solve(self):
-        if not self.find():
-            return
+    def continuation(self, state):
+        """An already searched suffix must rejoin the exact lifted state."""
+        for t in range(self.target+1, self.limit+1):
+            state = self.lift.step(state, self.pads[t-1])
+            if state == self.states[t]:
+                return t
+        return None
+
+    def last_jump(self):
         start = self.launch-6
         for take, keys in endings(self.launch, self.hold, self.contact, True):
             self.test(start, 0., self.states[start-1], b"", take, keys)
@@ -186,6 +197,32 @@ class Approach:
             for first, price, seed, prefix in self.prefixes():
                 for take, keys in endings(self.launch, self.hold, self.contact, False):
                     self.test(first, price, seed, prefix, take, keys)
+
+    def one_instead_of_two(self):
+        """A low arc can force an unnecessary second hop before the pole.
+
+        Try approaching from the previous takeoff with a single jump.
+        Keep an audible second takeoff and all earlier projectile marks.
+        The result must match the countdown and rejoin every state byte.
+        """
+        latest = self.launch
+        if any(abs(t-latest) <= 3 for t, _ in self.goal["signals"]):
+            return
+        if not self.previous_launch(latest):
+            return
+        start = self.launch-6
+        for contact in range(max(self.launch+1, self.contact-5), self.contact+6):
+            for take, keys in endings(self.launch, self.hold, contact, True):
+                self.test(start, 0., self.states[start-1], b"", take, keys)
+        if self.best:
+            self.hint["removed_takeoff"] = latest
+
+    def solve(self):
+        if not self.find():
+            return
+        self.last_jump()
+        if not self.best:
+            self.one_instead_of_two()
         self.hint.update(tested=self.trials)
         if self.best:
             price, first, keys, award, joined, take = self.best
@@ -193,6 +230,62 @@ class Approach:
                              cost=round(price, 4), takeoff=[self.launch, take])
             self.report["accepted"] = award
             self.pads[first-1:self.target] = keys
+
+
+class Forecast(Approach):
+    """Check a provisional flag before any suffix has been searched."""
+    def continuation(self, state):
+        level, expected = self.limit
+        try:
+            arrival, _ = transition(self.lift, state, self.target, level)
+        except ValueError:
+            return None
+        return arrival if abs(arrival-expected) <= 6 else None
+
+
+def forecast(lift, seed, start, candidate, room, rows, following, marks):
+    """An apparently good flag can miss the next entrance by a frame rule.
+
+    Keep the unmodified option. Only suggest another if both a measured
+    countdown and the next room support it. Times below are local to this
+    room until the candidate is converted back to route coordinates.
+    """
+    keys, stats = candidate
+    next_room, samples = following
+    expected = samples[next_room["first"]][1]
+    hint = anchor(room, rows)
+    if not hint or not stats["accepted"]+6 <= hint["target"] < expected:
+        return None
+    shift = start-1
+    states = [seed]
+    for pad in keys:
+        states.append(lift.step(states[-1], pad))
+    level = next_room["level"]
+    try:
+        relative, _ = transition(lift, states[-1], len(keys), level)
+    except ValueError:
+        return None
+    arrival = relative+shift
+    if abs(arrival-expected) <= 6:
+        return None
+    goal = dict(room, signals=[[t-shift, s] for t, s in room["signals"]])
+    local = [p[:1]+[p[1]-shift]+p[2:] for p in rows]
+    target = dict(hint, target=hint["target"]-shift)
+    floor = max([2, stats["origin"]-shift]+[m[0]-shift+1 for m in marks if m[0] <= hint["target"]])
+    solver = Forecast(lift, keys, states, goal, local, dict(accepted=len(keys)), target,
+                      floor, (level, expected-shift))
+    if not solver.find():
+        return None
+    solver.last_jump()
+    if not solver.best:
+        return None
+    loss, first, replacement, award, enter, take = solver.best
+    path = (keys[:first-1]+replacement)[:award]
+    if len(path) != award:
+        raise ValueError("incomplete flag approach")
+    details = dict(hint, expected=expected, before=arrival, after=enter+shift,
+                   first=first+shift, tested=solver.trials, takeoff=take+shift, loss=round(loss, 4))
+    return path, dict(stats, accepted=award+shift, flag_preview=details)
 
 
 def refine(lift, seed, path, parts, reports, marks):

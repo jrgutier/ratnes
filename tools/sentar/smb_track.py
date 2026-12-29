@@ -199,6 +199,43 @@ def observations(lift, active, origin, end, targets):
     return rows
 
 
+def linked(q, p):
+    """Velocity gates for proposing a track, never for legal inputs."""
+    dt = p[1]-q[1]
+    dx = (p[4]+p[2]-q[4]-q[2]+512) % 1024-512
+    return abs(dx) <= 2.7*dt+4 and abs(p[3]-q[3]) <= 5.5*dt+5
+
+
+def stationary_clutter(rows):
+    """A fixed background response can outlast the disappearing player.
+
+    Require a coherent approach followed by an impossible jump to a
+    persistent patch in world space. Otherwise a genuine stop, or a
+    single bad reading just before it, could erase a long track.
+    """
+    hits = [v for v in rows if v[8] >= 500 and v[3] <= 198]
+    masked = []
+    i = 3
+    while i < len(hits):
+        a, b, c, p = hits[i-3:i+1]
+        if linked(c, p) or not (linked(a, b) and linked(b, c)):
+            i += 1
+            continue
+        j = i+1
+        while j < len(hits):
+            q = hits[j]
+            dx = (q[4]+q[2]-p[4]-p[2]+512) % 1024-512
+            if q[1]-hits[j-1][1] > 10 or abs(dx) > 3 or abs(p[3]-q[3]) > 3:
+                break
+            j += 1
+        if j-i >= 8:
+            for q in hits[i:j]:
+                q[8] = -1
+                masked.append(q[0])
+        i = j
+    return masked
+
+
 def consistent_poses(rows):
     """Keep a maximum-weight subsequence consistent across missed pictures.
 
@@ -221,9 +258,7 @@ def consistent_poses(rows):
             if scores[k] <= prior:
                 continue
             q = hits[k]
-            dt = p[1]-q[1]
-            dx = (p[4]+p[2]-q[4]-q[2]+512) % 1024-512
-            if abs(dx) <= 2.7*dt+4 and abs(p[3]-q[3]) <= 5.5*dt+5:
+            if linked(q, p):
                 prior, parent = scores[k], k
         scores.append(prior+weight)
         previous.append(parent)
@@ -237,6 +272,13 @@ def consistent_poses(rows):
             hits[i][8] = -1
             discarded.append(hits[i][0])
     return discarded[::-1]
+
+
+def clean_track(rows):
+    """Hide suspect poses on a copy, never on the scoring observations."""
+    trial = [v[:] for v in rows]
+    masked = sorted(stationary_clutter(trial)+consistent_poses(trial))
+    return trial, masked
 
 
 def continue_run(travel, rows, end):
@@ -359,7 +401,7 @@ def expand(lift, front, job, t, travel, picture, audio, active, wide, water=None
             if active and (c[14] in (2, 3, 5) or c[0x770] == 2):
                 if valid(c, job) and ("destination" not in job or
                                       advance(lift, c, bytes(51))[0x750] == job["destination"]):
-                    key = camera(c), world_x(c), c[0x750], c[14]
+                    key = exit_key(lift, c, job["goal"])
                     if key not in exits or loss < exits[key][0]:
                         exits[key] = loss, c, path+bytes([pad])
                 continue
@@ -369,6 +411,19 @@ def expand(lift, front, job, t, travel, picture, audio, active, wide, water=None
             if key not in candidates or loss < candidates[key][0]:
                 candidates[key] = loss, c, path+bytes([pad]), last
     return candidates, exits, work
+
+
+def exit_key(lift, c, goal):
+    """Avoid merging equal positions with unequal future camera motion.
+
+    Probe the next two neutral steps in the pipe. These are cheap tests
+    of hidden motion, not a proof that other futures are identical.
+    """
+    key = camera(c), world_x(c), c[0x750], c[14]
+    if goal == "pipe":
+        after = lift.step(c, 0)
+        key += (camera(after), camera(lift.step(after, 0)))
+    return key
 
 
 def diverse(ranked, width):
@@ -440,6 +495,18 @@ def collect(lift, ends, variants, job, t, pictures):
             variants[key] = loss+look, path, t, look if "future" in job else 0., extra
 
 
+def displaced_tail(report):
+    """Detect persistent drift even when each frame is only one pixel off.
+
+    A single bad read cannot qualify. Each cost is bounded by the
+    worst cost in this tail, so at least 80% must be nonzero.
+    """
+    tail = report.get("pipe_scroll")
+    if not tail or tail["pictures"] < 6 or not tail["worst"]:
+        return False
+    return tail["loss"] >= .8*tail["pictures"]*scroll_loss(tail["worst"])
+
+
 def stopped(front, job, t):
     price, c, _, _ = front[0]
     raise Miss(f"no {job['goal']} by {t}, best had mode {c[14]}, scroll {camera(c)}, "
@@ -463,6 +530,22 @@ class Beam:
         self.water = strokes(job.get("strokes", []))
         self.audio = {} if self.water else pulses(job["signals"])
         self.work, self.saved, self.trials = 0, [], []
+
+    def flag_loss(self, keys):
+        """Reprice a proposed flag path with the original pictures and sound."""
+        state, price, last = self.first[1][0][1], 0., 0
+        if self.audio:
+            price = score_sound(self.lift, state, self.start, keys, self.audio)
+        for t, pad in enumerate(keys, self.start):
+            state = self.lift.step(state, pad)
+            price += .25*CHANGES[pad ^ last] + .02*(pad != RUN)
+            if t >= self.origin and t in self.pictures:
+                picture, later = self.pictures[t]
+                price += score(state, picture, self.job["mode"], later)
+            last = pad
+        if not valid(state, self.job):
+            raise Miss("revised approach missed the flag")
+        return round(price+landing(self.lift, state, t, self.job), 5)
 
     def remember(self, t, front):
         """Keep the entrance and recent frontiers. Thin older ones by spacing.
@@ -557,8 +640,7 @@ class Beam:
 
     def occluded(self):
         """Retry a broken pose track while keeping all scroll and HUD evidence."""
-        rows = [v[:] for v in self.rows]
-        masked = consistent_poses(rows)
+        rows, masked = clean_track(self.rows)
         if not masked:
             return []
         other = Beam(self.lift, self.first[1][0][1], self.start, self.job, rows)
@@ -601,14 +683,22 @@ class Beam:
         # The wrong final score on a failed branch says nothing about
         # alternatives discarded *before* a missed collision or pickup.
         diverged = self.conflict(path, counters=failed)
+        if diverged is None and result and displaced_tail(result[0][1]):
+            diverged = result[0][1]["accepted"]
         if diverged is not None or (failed and self.job["goal"] == "pipe"):
             more = self.run(self.recover(diverged), "diverse")
             if more and (not result or more[0][1]["loss"] < result[0][1]["loss"]):
                 result = more
         if not result and self.job["goal"] != "pipe":
             # The camera and the player can stop for different reasons.
-            # Keep the momentum hypothesis through the full approach.
             result = self.run(self.first, "momentum")
+            if not result and diverged is not None:
+                # An earlier obstacle may require braking even if the
+                # last one does not. Retain the observed approach up to
+                # the conflict and try forward motion just on the suffix.
+                entry = self.recover(diverged)
+                if entry[0] > self.origin:
+                    result = self.run(entry, "momentum")
         if not result and self.job["goal"] == "pipe":
             # The appearance of an enemy can make the current state
             # unusable. First test a different allocation of the local
@@ -620,12 +710,22 @@ class Beam:
                     cost = score_sound(self.lift, seed, self.start, keys, self.audio, self.water)
                     stats["loss"] = round(stats["loss"]+cost, 5)
                 result.sort(key=lambda pair: pair[1]["loss"])
-        if not result:
-            result = self.occluded()
+        # A recovered entrance can still run several updates late if a
+        # patch of scenery wins the pose track. Compare a second proposal
+        # on the original observations before moving to the next room.
+        if not result or self.contested(result):
+            more = self.occluded()
+            if more and (not result or more[0][1]["loss"] < result[0][1]["loss"]):
+                result = more
         if not result:
             stopped(self.end_front, self.job, self.finish)
         return [(keys, dict(stats, expanded=self.work, trials=self.trials, recovered=failed))
                 for keys, stats in result]
+
+    def contested(self, result):
+        if self.job["goal"] != "pipe" or self.conflict(result[0][0], counters=True) is None:
+            return False
+        return bool(stationary_clutter([v[:] for v in self.rows]))
 
 
 def track(lift, seed, start, job, targets, until=None):

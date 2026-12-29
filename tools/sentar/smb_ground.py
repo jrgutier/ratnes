@@ -87,9 +87,9 @@ def sparse(rows, times, positions):
     """Resolve half-tile aliases in a three-update sprint.
 
     A repeating eight-pixel floor can turn alternating seven/eight pixel
-    strides into seven/zero. Require motion on both sides and preserve
-    exact repeated pictures even in a sprint. A longer advance needs
-    corroboration from both image strips.
+    strides into seven/zero. Preserve exact repeated pictures even in
+    a sprint. Moving into a full stop requires stronger evidence than
+    continuing to run.
     """
     delta = [0] + [b-a for a, b in zip(positions, positions[1:])]
     out, extra = [], 0
@@ -97,8 +97,9 @@ def sparse(rows, times, positions):
         if (0 < i < len(rows)-1 and abs(times[i]-times[i-1]-3) < .18
                 and not row.get("repeat") and delta[i-1] == 7):
             low, mid = row["bottom"], row["main"]
+            sprint = i >= 4 and out[-2]-out[-3] == 8 and out[-3]-out[-4] == 7
             if (delta[i] == 0 and low[10]-low[2] < 400
-                    and (delta[i+1] == 7 or braking_alias(mid, delta[i+1]))):
+                    and (delta[i+1] == 7 or braking_alias(mid, delta[i+1], sprint))):
                 extra += 8
             elif delta[i] == 5 and best_shift(row) == 13 and mid.index(min(mid)) == 15:
                 extra += 8
@@ -106,15 +107,19 @@ def sparse(rows, times, positions):
     return out
 
 
-def braking_alias(costs, following):
+def braking_alias(costs, following, sprint=False):
     """A sprint can end at a wall before the next full stride.
 
-    If the floor alone cannot separate zero from eight, require motion
-    on the far side and a clear preference for eight in the playfield.
+    If the floor alone cannot separate zero from eight, look for a clear
+    preference for eight in the playfield. Without motion on the far
+    side require a sustained sprint and at least a twofold reduction.
     A tie or a flat playfield carries no additional information.
     """
-    return (0 < following < 7 and costs[10] == min(costs)
-            and 4*costs[10] < 3*costs[2])
+    if costs[10] != min(costs):
+        return False
+    if following == 0:
+        return sprint and 2*costs[10] < costs[2]
+    return 0 < following < 7 and 4*costs[10] < 3*costs[2]
 
 
 def scroll(rows):

@@ -182,7 +182,15 @@ other releases may need a different model.
    The solver discards all preview inputs. If the
    next room needs a recovery or has usable swim audio, the solver can
    try a competing entrance and rank both pairs of rooms by their combined
-   loss. A Down press can work on the update that lands on a pipe.
+   loss. If the cheaper pair exits at a different time and has a worse
+   forecast for the third room, Sentar compares two more short rollouts.
+   They end at the same observation time and replace both forecasts with
+   simulated motion costs. A change of order requires two successful
+   previews and an advantage of at least eight cost units. This can
+   expose a missed entrance before the error affects a later countdown.
+   Both paths remain available.
+
+   A Down press can work on the update that lands on a pipe.
    The search tests those presses while still in the air, retaining
    them only if the simulated game actually enters the pipe.
    After entry the sprite can disappear while the background keeps
@@ -200,9 +208,12 @@ other releases may need a different model.
    descent. With at least six scored pictures and an average penalty
    of at least 80% of the largest nonzero penalty, the wider search
    can revisit the approach even without an earlier conflict.
-   A later failure can reject a provisional exit up to two rooms earlier.
+   After a failure, the search can backtrack two rooms. If a competing
+   entrance already has a completed next room, the solver can reuse it
+   one room further back. A narrow preview alone earns no extra room.
+   The limit remains six full expansions at each depth.
    These heuristics draw on [limited discrepancy beam search](https://ijcai.org/proceedings/2005/50),
-   [beam search with backtracking](https://m.aaai.org/Papers/ICAPS/2005/ICAPS05-010.pdf)
+   [beam search with backtracking](https://cdn.aaai.org/ICAPS/2005/ICAPS05-010.pdf)
    and [diverse beam search](https://arxiv.org/abs/1610.02424).
    The search is bounded and can miss a valid path.
    Sentar can reconsider inconsistent sprite detections when ordinary
@@ -293,6 +304,10 @@ phase residuals. `rollouts` gives exit times, the common comparison
 horizon, trial costs and the preferred index. A null cost means the
 narrow beam failed. Each entry in `comparisons` lists the two exit times,
 combined costs and preferred index before further backtracking.
+When a third room resolves a conflict, `continuation` records the
+original choice in `previous`, second exit times in `exits`, the common
+horizon in `through` and the revised costs in `losses`. An unchanged
+choice means the alternative failed to win by the required margin.
 The `pipe_scroll` record for each pipe gives the number of subsequent
 pictures scored, the largest horizontal error in pixels and their
 combined cost in that search. The first picture scored is strictly
@@ -343,7 +358,12 @@ the observations.
 At a room entrance there may be no earlier reliable pose. Sentar tests
 the height of the first detection against the simulated entrance. If it
 is too far away and at least six detections stay on that piece of scenery,
-the solver can try a second path without those poses. A persistent
+the solver can try a second path without those poses. The sprint
+check may already have filtered the first few matches as too far away
+horizontally. By the time a match survives that check, the detected
+height can look plausible. Sentar can use the earlier detections to
+identify the stationary track. Only surviving matches are masked on
+the second path and charged again at the end. A persistent
 mismatch can trigger this comparison even for a playable flag approach.
 If that trial fails, the search also looks for later breaks in the track.
 

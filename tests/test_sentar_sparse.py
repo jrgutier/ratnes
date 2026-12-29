@@ -2583,3 +2583,179 @@ class TestPressRemoval(unittest.TestCase):
         self.assertEqual(len(report["erasures"]["conflicts"]), 4)
         self.assertFalse(report["verified"])
         self.assertNotIn("movie_sha256", report["erasures"])
+
+
+class TestCompetingContinuations(unittest.TestCase):
+    class Fixed:
+        def step(self, state, pad):
+            c = bytearray(state)
+            c[0x770], c[0x772], c[14], c[0x7f8] = 1, 3, 8, 3
+            c[0x86] = c[0x217] = c[12]
+            c[0x214] = 144
+            return bytes(c)
+
+    def setUp(self):
+        plan = two_rooms()
+        job = plan["stages"][0]
+        rows = plan["observations"]["measured"]
+        rows.extend([[4+j, 18+3*j, 60, 145, 0, 0, 0, 300, 950, 0] for j in range(34)])
+        job["rooms"][1]["goal"] = "pipe"
+        job["rooms"].append(dict(job["rooms"][1], size=34, end=122, goal="flag", score=0))
+        self.search = smb_follow.Search(self.Fixed(), job, rows)
+        self.parents = []
+        self.branches = []
+        for i, x in enumerate((67, 60)):
+            state = bytearray(2070)
+            state[12] = x
+            reports = [dict(loss=6+4*i, forecast=1)]
+            prefix = bytes([2+i])*(5+i)
+            parent = smb_follow.Branch(bytes(state), 0, prefix, reports, {})
+            following = dict(loss=8-3*i, forecast=0 if i else 7, recovered=True)
+            self.parents.append(parent)
+            self.branches.append(parent._replace(path=prefix+bytes(8), reports=reports+[following]))
+
+    def test_a_supported_continuation_can_reverse_the_pair_order(self):
+        from unittest.mock import patch
+
+        # The first pair fits the past better. Only the second explains
+        # what happens on the far side of the following pipe.
+        branches = self.branches
+        before = deepcopy(branches)
+        with patch.object(self.search, "expand", side_effect=[[b] for b in branches]) as expand:
+            options = self.search.choices(self.parents)
+        self.assertEqual(expand.call_count, 2)
+        self.assertEqual(options, [(self.parents[i], [branches[i]]) for i in (1, 0)])
+        self.assertEqual(before, branches)
+        report, = self.search.comparisons
+        self.assertEqual(report["losses"], [13, 14])
+        self.assertEqual(report["preferred"], 1)
+        future = report["continuation"]
+        self.assertEqual(future["through"], 90)
+        self.assertEqual(future["previous"], 0)
+        self.assertEqual(future["exits"], [13, 14])
+        # Replace both forecasts and charge only the new trial steps.
+        self.assertEqual(future["losses"][1], 9+5+.02*(90-14))
+        self.assertGreater(future["losses"][0], future["losses"][1]+8)
+
+    def test_both_sides_must_be_available_and_the_advantage_clear(self):
+        from unittest.mock import patch
+
+        for trials in ([10, smb_track.Miss()], [smb_track.Miss()], [12, 2], [14, 2]):
+            report = dict(preferred=0)
+            with patch.object(smb_follow, "preview", side_effect=trials):
+                self.search.compare_future(1, self.branches, report)
+            self.assertEqual(report["preferred"], int(trials == [14, 2]))
+            if any(isinstance(v, smb_track.Miss) for v in trials):
+                self.assertNotIn("continuation", report)
+
+    def test_no_comparison_for_agreement_same_time_or_missing_observations(self):
+        from unittest.mock import patch
+
+        a, b = self.branches
+        with patch.object(smb_follow, "preview") as check:
+            self.search.compare_future(1, [a, b], dict(preferred=1))
+            self.search.compare_future(1, [a, b._replace(path=a.path)], dict(preferred=0))
+            self.search.compare_future(2, [a, b], dict(preferred=0))
+            self.search.parts[2][0]["end"] = 61
+            self.search.compare_future(1, [a, b], dict(preferred=0))
+            check.assert_not_called()
+
+    def test_cached_room_after_a_distant_failure_is_not_recomputed(self):
+        from unittest.mock import patch
+
+        search = self.search
+        search.parts.append(search.parts[-1])
+        for branch in self.branches:
+            branch.reports[-1]["forecast"] = 0
+        calls = []
+
+        def expand(state, delay, path, reports, phase):
+            depth = len(reports)
+            search.visits[depth] += 1
+            calls.append((depth, len(path)))
+            if depth == 0:
+                return self.parents
+            if depth == 1:
+                return [self.branches[len(path)-5]]
+            if depth == 3 and path[0] == 2:
+                return []
+            child = smb_follow.Branch(state, delay, path+b"x", reports+[dict(loss=0)], phase)
+            return [child]
+
+        with patch.object(search, "expand", side_effect=expand):
+            _, path, _, _ = search.walk(bytes(2070), 0, b"", [], {})
+        # A naive two-room cutoff would throw away the already completed
+        # second branch after an error first observed in room four.
+        self.assertEqual(path, self.branches[1].path+b"xx")
+        self.assertEqual(calls, [(0, 0), (1, 5), (1, 6), (2, 13), (3, 14), (2, 14), (3, 15)])
+
+    def test_reuse_cannot_remove_visit_or_distance_limits(self):
+        search = self.search
+        search.visits[3] = 1
+        self.assertTrue(search.within_budget(1, None))
+        self.assertFalse(search.within_budget(0, None))
+        self.assertFalse(search.within_budget(0, []))
+        self.assertTrue(search.within_budget(0, self.branches))
+        search.visits[4] = 1
+        self.assertFalse(search.within_budget(0, self.branches))
+        search.visits[4] = 6
+        self.assertFalse(search.within_budget(1, self.branches))
+        self.assertFalse(search.within_budget(2, None))
+
+
+class TestFilteredEntrance(unittest.TestCase):
+    class Obstacle(TwoExits):
+        """A false match already visible before the player could reach it."""
+        def step(self, state, pad):
+            if not state[0x770]:
+                return super().step(state, pad)
+            c = bytearray(state)
+            t = c[9] = state[9]+1
+            c[14] = 8
+            c[0x86] = c[0x217] = 60+(t-1)//3
+            if t == 13:
+                c[12] = pad & 1
+            c[0x214] = 128 if c[12] and t <= 31 else 180
+            if t == 40 and not c[12]:
+                c[14], c[0x7e2] = 5, 1
+            return bytes(c)
+
+    def setUp(self):
+        self.lift = self.Obstacle()
+        self.seed, _ = start_game(self.lift, 0)
+        self.job = dict(mode="score", level=11, width=1, goal="flag", end=48, score=10,
+                        coins=0, timer=300, signals=[])
+        self.rows = [[i, 3*i+1, 73, 129, 0, 0, 0, 300, 920, 0] for i in range(11)]
+        self.rows.extend([[i, 3*i+1, 60+i, 181, 0, 0, 0, 300, 920, 0] for i in range(11, 14)])
+
+    def test_horizontal_gate_cannot_hide_the_onset_of_clutter(self):
+        original = deepcopy(self.rows)
+        beam = smb_track.Beam(self.lift, self.seed, 1, self.job, self.rows)
+        self.assertEqual([p[0] for p in beam.rows if p[8] == -1], [0, 1, 2, 3])
+        self.assertEqual(smb_track.entrance_clutter(beam.rows, 1, 181), [])
+        self.assertEqual(beam.clutter, list(range(4, 11)))
+        self.assertEqual(self.rows, original)
+
+    def test_recovery_replays_and_charges_the_surviving_hits(self):
+        original = deepcopy(self.rows)
+        (keys, report), = smb_track.track(self.lift, self.seed, 1, self.job, self.rows)
+        self.assertEqual(report["strategy"], "occlusion")
+        self.assertTrue(report["recovered"])
+        self.assertEqual(report["masked_pictures"], list(range(4, 11)))
+        self.assertEqual(self.rows, original)
+        self.assertFalse(keys[12] & 1)
+        self.assertTrue(smb_track.valid(advance(self.lift, self.seed, keys), self.job))
+        self.assertGreaterEqual(report["loss"], 7*23*1.42)
+
+    def test_no_extra_credit_from_later_frames_or_an_inactive_height(self):
+        beam = smb_track.Beam(self.lift, self.seed, 1, self.job, self.rows)
+        for end, height in ((13, 181), (48, 129), (48, 249)):
+            rows = [p for p in beam.rows if p[1] <= end]
+            self.assertEqual(smb_track.entrance_proposal(self.rows, rows, 1, end, height), [])
+        # The first sightings must be real detections, even when they
+        # were filtered out before the horizontal scoring stage.
+        weak = deepcopy(self.rows)
+        for p in weak[:4]:
+            p[8] = 300
+        self.assertEqual(smb_track.entrance_proposal(weak, beam.rows, 1, 48, 181), [])
+        self.assertEqual(smb_track.entrance_proposal(self.rows, [], 1, 48, 181), [])

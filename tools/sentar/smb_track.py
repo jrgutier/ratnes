@@ -258,6 +258,22 @@ def entrance_clutter(rows, origin, height):
     return result if len(result) >= 6 else []
 
 
+def entrance_proposal(targets, rows, origin, end, height):
+    """Detect persistent clutter before reachability hides its onset.
+
+    The horizontal sprint check in observations can reject the start
+    of a stationary false match. By the first surviving hit, that
+    height may be reachable. Use the original run to establish that
+    the track started out of reach. Mask only still-scored detections.
+    """
+    masked = entrance_clutter(rows, origin, height)
+    if masked:
+        return masked
+    raw = [p for p in targets if origin <= p[1] <= end]
+    suspect = set(entrance_clutter(raw, origin, height))
+    return [p[0] for p in rows if p[0] in suspect and scored_pose(p)]
+
+
 def stationary_clutter(rows):
     """A fixed background response can outlast the disappearing player.
 
@@ -592,7 +608,7 @@ class Beam:
         self.first = (start, [(0., seed, b"", -100)])
         self.end = job["end"]
         self.rows = rows = observations(lift, active, self.origin, self.end, targets)
-        self.clutter = entrance_clutter(rows, self.origin, sprite(active)[1])
+        self.clutter = entrance_proposal(targets, rows, self.origin, self.end, sprite(active)[1])
         self.travel = motion(rows, self.origin, self.end)
         self.width = job["width"]
         if job["mode"] == "swim":

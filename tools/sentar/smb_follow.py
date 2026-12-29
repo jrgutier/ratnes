@@ -368,13 +368,21 @@ class Search:
         return sorted(children, key=lambda child: ("flag_preview" not in child.reports[-1],
                                                     child.reports[-1]["loss"]))
 
-    def rank(self, children, depth):
-        """A narrow search can identify a promising exit far down the list."""
+    def preview_window(self, depth):
+        if depth >= len(self.parts) or "future" not in self.parts[depth-1][0]:
+            return None
         room, rows = self.parts[depth]
         start = rows[room["first"]][1]
         stop = min(start+72, room["end"]-16)
-        if stop-start < 36 or "future" not in self.parts[depth-1][0]:
+        if stop-start >= 36:
+            return room, rows, stop
+
+    def rank(self, children, depth):
+        """A narrow search can identify a promising exit far down the list."""
+        window = self.preview_window(depth)
+        if not window:
             return children
+        room, rows, stop = window
         costs = []
         for child in children[:8]:
             try:
@@ -389,6 +397,36 @@ class Search:
         self.rollouts.append(dict(room=depth-1, through=stop, preferred=chosen, losses=costs,
                                   exits=[len(c.path) for c in children[:len(costs)]]))
         return [children[chosen], *children[:chosen], *children[chosen+1:]]
+
+    def compare_future(self, depth, branches, report):
+        """Resolve a conflict between past fit and the next entrance.
+
+        Both continuations already have a complete second room. When
+        the cheaper pair has the worse forecast, look past both exits.
+        Replace the forecasts with comparable short simulations. The
+        prefix inputs are discarded, even on the winning side.
+        """
+        best = report["preferred"]
+        left, right = branches[best], branches[1-best]
+        if len(left.path) == len(right.path):
+            return
+        if left.reports[-1].get("forecast", 0.) <= right.reports[-1].get("forecast", 0.):
+            return
+        window = self.preview_window(depth+1)
+        if not window:
+            return
+        costs = []
+        for child in branches:
+            try:
+                price = preview(self.lift, child, *window)
+            except Miss:
+                # A narrow preview cannot rule out an entrance.
+                return
+            costs.append(round(exit_cost(child.reports[-2])+price, 5))
+        report["continuation"] = dict(through=window[2], exits=[len(b.path) for b in branches],
+                                      losses=costs, previous=best)
+        if costs[best]-costs[1-best] >= 8.:
+            report["preferred"] = 1-best
 
     def choices(self, children):
         """After a difficult recovery, check a competing entrance too.
@@ -413,11 +451,11 @@ class Search:
         if second:
             costs = [round(exit_cost(branch[0].reports[-2])+branch[0].reports[-1]["loss"], 5)
                      for branch in (first, second)]
-            winner = int(costs[1] < costs[0])
-            self.comparisons.append(dict(room=len(children[0].reports)-1,
-                                         exits=[len(c.path) for c in children[:2]],
-                                         losses=costs, preferred=winner))
-            if winner:
+            comparison = dict(room=depth-1, exits=[len(c.path) for c in children[:2]],
+                              losses=costs, preferred=int(costs[1] < costs[0]))
+            self.compare_future(depth, (first[0], second[0]), comparison)
+            self.comparisons.append(comparison)
+            if comparison["preferred"]:
                 choices[0], choices[1] = choices[1], choices[0]
         return choices
 
@@ -426,13 +464,23 @@ class Search:
         if depth == len(self.parts):
             return delay, path, reports, phase
         children = self.expand(state, delay, path, reports, phase) if prepared is None else prepared
-        for node, following in self.choices(children):
+        for i, (node, following) in enumerate(self.choices(children)):
+            if i and not self.within_budget(depth, following):
+                break
             result = self.walk(*node, prepared=following)
             if result:
                 return result
-            # Backtrack at most two rooms. Give a late failure priority
-            # over enumerating every near-tie early in a long recording.
-            deepest = max(self.visits)
-            if deepest > depth+2 or (deepest > depth+1 and self.visits[deepest] >= 6):
-                break
         return None
+
+    def within_budget(self, depth, following):
+        """Charge only the rooms a sibling still has to search.
+
+        A comparison may already have completed the next room from
+        two different entrances. Keep both of those continuations
+        available, even if a flag exposes the mistake one room later.
+        A short preview or a failed expansion earns no credit.
+        """
+        deepest = max(self.visits, default=depth)
+        if deepest > depth+1 and self.visits[deepest] >= 6:
+            return False
+        return deepest <= depth+2+int(bool(following))

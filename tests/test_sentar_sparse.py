@@ -2419,3 +2419,167 @@ class TestPeriodicFloor(unittest.TestCase):
         with patch.object(smb_cadence, "mark", side_effect=[[93], [94]]) as fit:
             self.assertIs(smb_scenes.periodic_motion(rows, times, groups), groups)
             self.assertEqual(fit.call_count, 2)
+
+
+class TestSparseCoasting(unittest.TestCase):
+    def test_two_short_strides_relax_the_speed_prior_only_nearby(self):
+        def scan(ticks, x):
+            rows = [[i, t, 0, 0, y] for i, (t, y) in enumerate(zip(ticks, x))]
+            travel = {t: (True, False) for t in range(60)}
+            travel[10] = (False, True)
+            travel[19] = (False, False)
+            before = deepcopy(travel)
+            result = smb_track.coasting(rows, travel)
+            self.assertEqual(before, travel)
+            return result
+
+        self.assertEqual(scan([10, 13, 16], [15, 22, 29]), [7, 8, 9, *range(11, 19)])
+        for x in ([15, 22, 30], [15, 23, 30], [15, 21, 29], [0, 8, 6]):
+            self.assertEqual(scan([10, 13, 16], x), [])
+        self.assertEqual(scan([9, 12, 16], [0, 7, 17]), [])  # 17.5 rounds down
+        self.assertEqual(scan([7, 7, 13], [0, 0, 13]), [])
+        self.assertEqual(scan([1, 4, 7], [-1, 6, 13]), [])
+        self.assertEqual(scan([0, 10, 20], [0, 22, 44]), [])
+
+    def test_horizontal_tempering_keeps_height_facing_scroll_and_hud(self):
+        state = bytes(2070)
+        for strength in (499, 500, 900):
+            p = [3, 11, 9, 44, 3, 1, 10, 300, strength, -90]
+            before = p[:]
+            centered = p[:]
+            centered[2] = 0
+            full = smb_track.score(state, p, "score", p)
+            kept = smb_track.score(state, centered, "score", p)
+            value = smb_track.picture_cost(state, p, "score", p, False, horizontal=True)
+            self.assertAlmostEqual(value, kept+smb_track.SOFT_POSE*(full-kept))
+            self.assertEqual(p, before)
+
+    def test_free_search_can_release_a_sprint_between_pictures(self):
+        class MissedRelease(TwoExits):
+            def step(self, state, pad):
+                if not state[0x770]:
+                    return super().step(state, pad)
+                c = bytearray(state)
+                c[9] += 1
+                t = c[9]
+                x = t*5//2-int(t >= 51)
+                c[0x71c] = x
+                c[0x6d], c[0x86] = divmod(60+x, 256)
+                c[14], c[0x217], c[0x214] = 8, 60, 144
+                if t == 51 and pad & 128:
+                    c[14] = 6
+                if t == 96:
+                    c[14], c[0x7e2] = 5, 1
+                return bytes(c)
+
+        model = MissedRelease()
+        seed, _ = start_game(model, 0)
+        rows = [[i, t, 62, 145, t*5//2-int(t >= 51), 0, 0, 300, 980, 0]
+                for i, t in enumerate(range(1, 96, 3))]
+        job = dict(level=11, goal="flag", end=104, mode="score", width=2,
+                   timer=300, coins=0, score=10, signals=[])
+        beam = smb_track.Beam(model, seed, 1, job, rows)
+        before = deepcopy((rows, job, beam.travel))
+        self.assertEqual(beam.travel[51], (True, False))
+        (keys, report), = beam.solve(None)
+        self.assertEqual(report["strategy"], "coast")
+        self.assertIn(51, report["coasting"])
+        self.assertFalse(keys[50] & 128)
+        self.assertLess(report["proposal_loss"], report["loss"])
+        self.assertAlmostEqual(report["loss"], beam.flag_loss(keys), places=4)
+        self.assertEqual((rows, job, beam.travel), before)
+
+
+class TestPressRemoval(unittest.TestCase):
+    def setUp(self):
+        self.pads = bytes([130, 131, 131, 129, 129, 0, 1, 0])
+        self.seed = bytes(2070)
+
+    def test_try_the_whole_press_across_changes_of_chord(self):
+        from tools.sentar import smb_durations as dur
+        from tools.sentar.smb_branches import erase
+
+        report, moves = dur.erasures(TestHoldLengths.Model(), self.seed, self.pads, 1)
+        self.assertEqual(report["tested"], 4)
+        self.assertIn([2, 5, 6, 1], report["proposals"])
+        self.assertIn((1, 5, 6, 1), moves)
+        self.assertEqual(erase(self.pads, moves), bytes(len(self.pads)))
+        self.assertEqual(erase(self.pads, [(1, 5, 6, 1)]), bytes([130, 130, 130, 128, 128, 0, 1, 0]))
+        for bad in ((1, 5, 6, 3), (2, 5, 6, 1), (1, 5, 4, 1), (0, 3, 9, 2)):
+            with self.assertRaises(ValueError):
+                erase(self.pads, [bad])
+
+    def test_reject_sound_sprite_or_hidden_change_and_truncated_rejoin(self):
+        from tools.sentar import smb_durations as dur
+
+        for index in (255, 0x217, 57):
+            model = TestHoldLengths.Model(index)
+            _, moves = dur.erasures(model, self.seed, [1, 1, 1, 0, 1, 1, 0], 3)
+            self.assertEqual(moves, [(4, 6, 7, 1)] if index == 57 else [])
+        _, moves = dur.erasures(TestHoldLengths.Model(), self.seed, [1, 1], 1)
+        self.assertFalse(moves)
+        for invalid in (0, 61, True):
+            with self.assertRaises(ValueError):
+                dur.erasures(TestHoldLengths.Model(), self.seed, self.pads, invalid)
+
+    def test_lag_rows_and_release(self):
+        from tools.sentar import smb_durations as dur
+        from tools.sentar.smb_branches import erase
+
+        offsets = [1, 3, 4, 6, 7, 8, 10, 12, 13]
+        proposal = [(1, 5, 6, 1)]
+        mapped = dur.display_erasures(offsets, self.pads, proposal)
+        self.assertEqual(mapped, [(4, 9, 11, 1)])
+        pads = [0, 0, 130, 130, 131, 131, 131, 129, 129, 0, 0, 1, 1, 0]
+        self.assertEqual(list(erase(pads, mapped)), pads[:4]+[130]*3+[128]*2+pads[9:])
+        with self.assertRaises(ValueError):
+            dur.display_erasures(offsets[:-1], self.pads, proposal)
+
+    def test_replay_rejects_sound_change_then_rechecks_the_remaining_edit(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from tools.sentar import smb_branches as branch, smb_worker
+        from tools.sentar.smb_replay import movie_bytes
+
+        pads = [0, 1, 1, 0, 2, 2, 0, 0]
+        source = movie_bytes("rnm 1\n", [], pads, 0)
+        proposals = [(1, 3, 4, 1), (4, 6, 7, 2)]
+        output = [(b"picture", b"sample")]*len(pads)
+        packet = dict(witness=source.decode("ascii"), complete=[0], t0=0,
+                      hashes=[branch.signature(*q) for q in output], keys=pads, rows=len(pads))
+        for row in (3, 7):
+            with TemporaryDirectory() as folder, patch.object(smb_worker, "Machine"), \
+                    patch.object(smb_worker, "checks", return_value=(bytes(len(pads)), None)), \
+                    patch.object(branch, "PipeSession") as player:
+                Path(folder, "witness.rnm").write_bytes(source)
+                run = player.return_value.__enter__.return_value
+                run.movie_total, run.region = len(pads), "ntsc"
+                run.step_movie.side_effect = output[:row]+[(b"picture", b"wrong")]+output+[None]
+                report = smb_worker.probe([], "", folder, packet, 1, None, removals=proposals)
+                audit = report["erasures"]
+                self.assertEqual(audit["conflicts"][0]["row"], row)
+                if row == 3:
+                    self.assertEqual(player.call_count, 2)
+                    self.assertEqual(audit["selected"], [proposals[1]])
+                    alt, = report["verified"]
+                    self.assertEqual(audit["movie_sha256"], alt["sha256"])
+                    self.assertEqual(bytes.fromhex(alt["pads"]), bytes(pads[:4]+[0]*4))
+                else:
+                    self.assertEqual(player.call_count, 1)
+                    self.assertNotIn("movie_sha256", audit)
+                    self.assertFalse(report["verified"])
+
+    def test_attempt_limit_cannot_certify_a_failing_replay(self):
+        from unittest.mock import Mock
+        from tools.sentar import smb_branches, smb_worker
+
+        pads = bytes([1, 0]*6)
+        proposals = [(i, i+1, i+2, 1) for i in range(0, len(pads), 2)]
+        report = dict(verified=[], rejected=[])
+        failures = [smb_branches.OutputMismatch(p[0]) for p in proposals]
+        play = Mock(side_effect=failures)
+        smb_worker.verify_erasures(pads, report, proposals, play)
+        self.assertEqual(play.call_count, 4)
+        self.assertEqual(len(report["erasures"]["conflicts"]), 4)
+        self.assertFalse(report["verified"])
+        self.assertNotIn("movie_sha256", report["erasures"])

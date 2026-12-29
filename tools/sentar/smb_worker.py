@@ -13,8 +13,8 @@ from .capture import digest
 from .emulator import Machine
 from .smb_ambiguity import alternatives
 from .smb_beam import start_game
-from .smb_branches import checks, compose, smoother, witness
-from .smb_durations import display_moves, measure
+from .smb_branches import OutputMismatch, checks, compose, erase, smoother, witness
+from .smb_durations import display_erasures, display_moves, erasures, measure
 from .smb_lift import Lift
 from .smb_movie import header, verify
 from .smb_route import search
@@ -24,7 +24,39 @@ def log(*args):
     print("sentar", *args, file=sys.stderr, flush=True)
 
 
-def probe(command, rom, folder, packet, horizon, progress, moves=()):
+def verify_erasures(pads, report, proposals, play):
+    """Test the joint edit from reset. A lift rejoin can miss a sound change.
+
+    If a mismatch falls inside one or more edits, try again without
+    those edits. The time overlap is a search heuristic, never proof
+    of the cause. Bound the number of full movie replays.
+    """
+    audit = dict(proposed=len(proposals), conflicts=[], selected=[])
+    report["erasures"] = audit
+    for _ in range(4):
+        if not proposals:
+            break
+        keys = erase(pads, proposals)
+        try:
+            result = play(keys)
+        except OutputMismatch as exc:
+            report["rejected"].append(str(exc))
+            conflicts = [p for p in proposals if p[0] <= exc.row < p[2]]
+            audit["conflicts"].append(dict(row=exc.row, overlapping=conflicts))
+            if not conflicts:
+                break
+            proposals = [p for p in proposals if not p[0] <= exc.row < p[2]]
+        except ValueError as exc:
+            report["rejected"].append(str(exc))
+            break
+        else:
+            audit.update(movie_sha256=result["sha256"], selected=list(proposals))
+            if not any(q["sha256"] == result["sha256"] for q in report["verified"]):
+                report["verified"].append(dict(result, pads=keys.hex()))
+            break
+
+
+def probe(command, rom, folder, packet, horizon, progress, moves=(), removals=()):
     pads, hashes = packet["keys"], packet["hashes"]
     movie = packet["witness"].encode("ascii")
     file = Path(folder, "witness.rnm")
@@ -35,6 +67,10 @@ def probe(command, rom, folder, packet, horizon, progress, moves=()):
         bits, holds = checks(machine, pads, hashes, first, stop, horizon, progress, moves)
     report = dict(bits=bits.hex(), horizon=horizon, range=[first, stop], verified=[], rejected=[])
     original = header(movie, pads)
+
+    def play(keys):
+        return witness(command, rom, folder, original, pads, hashes, keys)
+
     choices = (compose(pads, bits, horizon), smoother(pads, bits, horizon))
     if holds:
         report["holds"] = holds[1]
@@ -43,13 +79,15 @@ def probe(command, rom, folder, packet, horizon, progress, moves=()):
         if keys == bytes(pads):
             continue
         try:
-            result = witness(command, rom, folder, original, pads, hashes, keys)
+            result = play(keys)
         except ValueError as exc:
             report["rejected"].append(str(exc))
             continue
         report["verified"].append(dict(result, pads=keys.hex()))
         if holds and keys == holds[0]:
             report["holds"]["movie_sha256"] = result["sha256"]
+    if removals:
+        verify_erasures(pads, report, removals, play)
     return report
 
 
@@ -93,18 +131,22 @@ def run(request):
                 if verbose:
                     log("testing opening animations with the same projectile timing")
                 response["titles"] = candidates(lift, command, rom, result)
-        moves = []
+        moves, removals = [], []
         if request["lift_probe"]:
             horizon = request["lift_probe"]
             seed, _ = start_game(lift, result["boot"])
             options = alternatives(lift, seed, result["pads"], horizon, progress)
             holds, moves = measure(lift, seed, result["pads"], horizon)
-            response["lift"] = dict(horizon=horizon, first_tick=1, options=options, holds=holds)
+            erased, removals = erasures(lift, seed, result["pads"], horizon)
+            response["lift"] = dict(horizon=horizon, first_tick=1, options=options,
+                                    holds=holds, erasures=erased)
         if request["probe"]:
-            if moves:
+            if moves or removals:
                 offsets = packet["complete"][-packet["t0"]:]
                 moves = display_moves(offsets, result["pads"], moves)
-            response["branches"] = probe(command, rom, folder, packet, request["probe"], progress, moves)
+                removals = display_erasures(offsets, result["pads"], removals)
+            response["branches"] = probe(command, rom, folder, packet, request["probe"], progress,
+                                         moves, removals)
         return response
 
 

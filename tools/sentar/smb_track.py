@@ -78,6 +78,29 @@ def motion(rows, start, stop):
     return result
 
 
+def coasting(rows, travel):
+    """Find shortfalls relative to the full-speed camera forecast.
+
+    A single rounded stride can be short by half a pixel. Two consecutive
+    seven-pixel strides in six updates are a full pixel short. Keep the
+    measured camera intact and allow releasing the direction around such
+    intervals. Return the newly opened ticks in chronological order.
+    """
+    opened = set()
+    for a, b, c in zip(rows, rows[1:], rows[2:]):
+        dt = c[1]-a[1]
+        if a[4] < 0 or not 4 <= dt <= 12 or c[4]-a[4] >= 5*dt//2:
+            continue
+        if not all(0 < y[1]-x[1] and 2.1*(y[1]-x[1]) <= y[4]-x[4] <= 2.9*(y[1]-x[1])
+                   for x, y in ((a, b), (b, c))):
+            continue
+        margin = max(b[1]-a[1], c[1]-b[1])
+        for t in range(a[1]-margin, c[1]+margin+1):
+            if travel.get(t) == (True, False):
+                opened.add(t)
+    return sorted(opened)
+
+
 def controls(c, travel, entering):
     if c[0x770] != 1 or c[14] not in (7, 8):
         return (0,)
@@ -395,17 +418,26 @@ def score_sound(lift, state, start, path, audio, water=None):
     return loss
 
 
-def picture_cost(c, obs, mode, later, soft):
-    """Temper only position and facing, preserving scroll and counter costs."""
+def masked_pose(c, obs, horizontal):
+    copy = obs[:]
+    if horizontal:
+        copy[2] = sprite(c)[0]
+    else:
+        copy[8] = -1
+    return copy
+
+
+def picture_cost(c, obs, mode, later, soft, horizontal=False):
+    """Relax the horizontal coordinate alone or the full pose for this trial."""
     full = score(c, obs, mode, later)
-    if not soft or obs[8] < 500:
+    if not (soft or horizontal) or obs[8] < 500:
         return full
-    hidden = obs[:]
-    hidden[8] = -1
+    hidden = masked_pose(c, obs, horizontal)
     return SOFT_POSE*full + (1-SOFT_POSE)*score(c, hidden, mode, later)
 
 
-def expand(lift, front, job, t, travel, picture, audio, active, wide, water=None, soft=False):
+def expand(lift, front, job, t, travel, picture, audio, active, wide, water=None, soft=False,
+           horizontal=False):
     """One completed handler. Score observations only once at their assigned tick."""
     mode = job["mode"]
     cue = water.get(t) if water else audio.get(t)
@@ -436,7 +468,7 @@ def expand(lift, front, job, t, travel, picture, audio, active, wide, water=None
             if mode == "swim" and pad & A and not old & A:
                 loss += .65
             if picture and active:
-                loss += picture_cost(c, picture[0], mode, picture[1], soft)
+                loss += picture_cost(c, picture[0], mode, picture[1], soft, horizontal)
             if active and (c[14] in (2, 3, 5) or c[0x770] == 2):
                 if valid(c, job) and ("destination" not in job or
                                       advance(lift, c, bytes(51))[0x750] == job["destination"]):
@@ -601,7 +633,7 @@ class Beam:
             drop = min(range(1, len(saved)-16), key=lambda i: saved[i+1][0]-saved[i-1][0])
             saved.pop(drop)
 
-    def run(self, entry, strategy, until=None):
+    def run(self, entry, strategy, until=None, opened=()):
         start, front = entry
         self.trials.append([start, strategy])
         width = self.width
@@ -617,6 +649,11 @@ class Beam:
             travel = dict(travel)
             for t in range(self.origin, min(self.origin+45, self.end+1)):
                 travel[t] = False, False
+        if opened:
+            width *= 2
+            travel = dict(travel)
+            for t in opened:
+                travel[t] = False, False
         if strategy == "momentum":
             travel = dict(travel)
             continue_run(travel, self.rows, self.end)
@@ -627,7 +664,7 @@ class Beam:
             direction = travel.get(t, (True, False))
             candidates, ends, work = expand(self.lift, front, self.job, t, direction,
                                             self.pictures.get(t), audio, t >= self.origin, wide,
-                                            None if visual else self.water, strategy == "soft")
+                                            None if visual else self.water, strategy == "soft", bool(opened))
             self.work += work
             if ends:
                 collect(self.lift, ends, variants, self.job, t, self.pictures)
@@ -717,21 +754,28 @@ class Beam:
             stats["loss"] = round(stats["loss"]+penalty, 5)
         return sorted(result, key=lambda pair: pair[1]["loss"])
 
-    def soft_search(self):
+    def soft_search(self, opened=()):
         """A coherent but biased sprite track can also prune the right branch.
 
         Reduce the influence of that one channel during proposal, then
         compare the surviving paths using all the original observations.
         """
-        result = self.run(self.first, "soft")
+        if opened:
+            result = self.run(self.first, "coast", opened=opened)
+        else:
+            result = self.run(self.first, "soft")
         for path, stats in result:
-            stats["pose_weight"] = SOFT_POSE
+            if opened:
+                stats["horizontal_weight"] = SOFT_POSE
+                stats["coasting"] = opened
+            else:
+                stats["pose_weight"] = SOFT_POSE
             stats["proposal_loss"] = stats["loss"]
-            discount = (1-SOFT_POSE)*self.restore_poses(path)
+            discount = (1-SOFT_POSE)*self.restore_poses(path, horizontal=bool(opened))
             stats["loss"] = round(stats["proposal_loss"]+discount, 5)
         return sorted(result, key=lambda pair: pair[1]["loss"])
 
-    def restore_poses(self, path, masked=None):
+    def restore_poses(self, path, masked=None, horizontal=False):
         state = self.first[1][0][1]
         omitted = 0.
         for tick, pad in enumerate(path, self.start):
@@ -739,8 +783,7 @@ class Beam:
             if tick >= self.origin and tick in self.pictures:
                 obs, later = self.pictures[tick]
                 if masked is None or obs[0] in masked:
-                    hidden = obs[:]
-                    hidden[8] = -1
+                    hidden = masked_pose(state, obs, horizontal)
                     omitted += score(state, obs, self.job["mode"], later)
                     omitted -= score(state, hidden, self.job["mode"], later)
         return omitted
@@ -790,6 +833,12 @@ class Beam:
                 result = more
         if not result and any(scored_pose(p) for p in self.rows):
             result = self.soft_search()
+        if not result and self.job["mode"] != "swim":
+            # A narrow speed prior can exclude a short brake entirely.
+            # Keep jump height, sound and scroll at their original weight.
+            opened = coasting(self.rows, self.travel)
+            if opened:
+                result = self.soft_search(opened)
         if not result:
             stopped(self.end_front, self.job, self.finish)
         return [(keys, dict(stats, expanded=self.work, trials=self.trials, recovered=failed))

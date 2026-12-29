@@ -1,6 +1,6 @@
 """Full-console ambiguity checks on a new RNM, including lag rows.
 
-Check single-bit substitutions and hold lengths. Compare branches from
+Check bit flips, hold lengths and whole press removals. Compare branches from
 the same serialized machine. Restoring a machine resets the pipe's output
 resampler, so only uninterrupted power-on replays can certify equality of
 the delivered movie soundtrack.
@@ -10,6 +10,7 @@ from __future__ import annotations
 from hashlib import sha256
 from pathlib import Path
 
+from .presses import holds
 from .search import opposing
 from .smb_ambiguity import validate
 from .smb_durations import schedule, shifted
@@ -123,6 +124,25 @@ def compose(pads, bits, horizon=2, preference=(1, 128, 64, 32, 2), offset=0):
     return bytes(result)
 
 
+class OutputMismatch(ValueError):
+    def __init__(self, row):
+        self.row = row
+        super().__init__(f"alternative RNM changes audiovisual output on row {row}")
+
+
+def erase(pads, proposals):
+    """Clear an entire button press without changing other buttons."""
+    available = set(holds(pads, 255))
+    result = bytearray(pads)
+    for first, end, joined, bit in proposals:
+        if (first, end, bit) not in available or not end <= joined <= len(pads):
+            raise ValueError("incomplete or invalid button press")
+        available.remove((first, end, bit))
+        for j in range(first, end):
+            result[j] &= ~bit
+    return bytes(result)
+
+
 def witness(command, rom, folder, header, pads, hashes, variant):
     """Reject even a single different pixel or audio sample in a combined movie."""
     validate(variant)
@@ -140,12 +160,11 @@ def witness(command, rom, folder, header, pads, hashes, variant):
         for i, expected in enumerate(hashes):
             pair = pipe.step_movie()
             if not pair or signature(*pair) != expected:
-                raise ValueError(f"alternative RNM changes audiovisual output on row {i}")
+                raise OutputMismatch(i)
         if pipe.step_movie() is not None:
             raise ValueError("alternative RNM has extra rows")
     return dict(changes=changes, rows=len(pads), movie=content.decode("ascii"),
                 sha256=sha256(content).hexdigest())
-
 
 
 def smoother(pads, bits, horizon=2):

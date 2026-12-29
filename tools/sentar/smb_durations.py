@@ -1,14 +1,15 @@
 """Measure how much a button hold can change without changing its neighbours.
 
-The primary route supplies the order of distinct masks. Search only for
-alternative boundaries between the same masks, preserving even ineffective
-presses. The lift can reject candidates but cannot certify sound or pixels.
+The first test preserves the order of distinct masks. A separate test
+removes one entire press, even across changes of chord. The lift can
+reject candidates but cannot certify sound or pixels.
 """
 from __future__ import annotations
 
 from bisect import bisect_right
 from itertools import groupby
 
+from .presses import holds
 from .smb_ambiguity import observations, validate
 
 
@@ -25,11 +26,11 @@ def spans(pads, width):
                 yield first, end, at, shift
 
 
-def rejoin(lift, pads, states, seen, first, end, pad, horizon):
+def rejoin(lift, pads, states, seen, first, end, keys, horizon):
     """Keep the sound request as well as the usual on-screen fields."""
     state = states[first]
     for j in range(first, min(len(pads), end+horizon)):
-        state = lift.step(state, pad if j < end else pads[j])
+        state = lift.step(state, keys[j-first] if j < end else pads[j])
         old = states[j+1]
         if state[255] != old[255] or observations(state) != seen[j+1]:
             break
@@ -37,21 +38,26 @@ def rejoin(lift, pads, states, seen, first, end, pad, horizon):
             return j+1
 
 
-def alternatives(lift, seed, pads, horizon):
-    """Return (first, end, rejoin, at, shift) for each admissible move."""
+def baseline(lift, seed, pads, horizon):
     validate(pads)
     if type(horizon) is not int or not 1 <= horizon <= 60:
         raise ValueError("hold horizon must be in 1..60")
     states = [seed]
     for pad in pads:
         states.append(lift.step(states[-1], pad))
-    seen = [observations(s) for s in states]
+    return states, [observations(s) for s in states]
+
+
+def alternatives(lift, seed, pads, horizon):
+    """Return (first, end, rejoin, at, shift) for each admissible move."""
+    states, seen = baseline(lift, seed, pads, horizon)
     moves = []
     for first, end, at, shift in spans(pads, horizon):
         if states[at][14] != 8 or states[at][0x770] != 1:
             continue
         value = pads[at] if shift < 0 else pads[at-1]
-        joined = rejoin(lift, pads, states, seen, first, end, value, horizon)
+        keys = bytes([value])*(end-first)
+        joined = rejoin(lift, pads, states, seen, first, end, keys, horizon)
         if joined is not None:
             moves.append((first, end, joined, at, shift))
     return moves
@@ -111,16 +117,44 @@ def measure(lift, seed, pads, horizon):
     return summary, moves
 
 
+def erasures(lift, seed, pads, horizon):
+    """Try clearing each maximal single button press, including transitions.
+
+    Rejoin only after releasing the button, even if the first step alone
+    leaves no trace. Proposals on different buttons can overlap.
+    """
+    states, seen = baseline(lift, seed, pads, horizon)
+    proposals = []
+    tested = 0
+    for first, end, bit in holds(pads, 255):
+        tested += 1
+        keys = bytes(p & ~bit for p in pads[first:end])
+        joined = rejoin(lift, pads, states, seen, first, end, keys, horizon)
+        if joined is not None:
+            proposals.append((first, end, joined, bit))
+    return dict(tested=tested, proposals=[[a+1, b, j, k] for a, b, j, k in proposals]), proposals
+
+
+def check_map(complete, pads):
+    if len(complete) != len(pads)+1 or complete[0] < 0:
+        raise ValueError("invalid hold step map")
+    if any(a >= b for a, b in zip(complete, complete[1:])):
+        raise ValueError("unordered hold step map")
+
+
+def display_erasures(complete, pads, proposals):
+    """Zero-based, half-open display intervals including lag rows."""
+    check_map(complete, pads)
+    return [(complete[a]+1, complete[b]+1, complete[j]+1, bit) for a, b, j, bit in proposals]
+
+
 def display_moves(complete, pads, moves):
     """Map completed updates to display rows, including repeats during lag.
 
     complete[0] is the movie row immediately before the first input
     in pads. complete[i+1] is the last row occupied by pads[i].
     """
-    if len(complete) != len(pads)+1 or complete[0] < 0:
-        raise ValueError("invalid hold step map")
-    if any(a >= b for a, b in zip(complete, complete[1:])):
-        raise ValueError("unordered hold step map")
+    check_map(complete, pads)
     rows = []
     for first, end, joined, at, shift in moves:
         start, stop, finish = complete[first]+1, complete[end]+1, complete[joined]+1

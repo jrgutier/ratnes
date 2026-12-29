@@ -375,6 +375,30 @@ Sentar uses a deterministic beam. A silent recording can still be
 searched. Look for the reason in `metadata.json` under `sound_cues`
 when the optional decoder finds no usable audio.
 
+### A short release inside a sprint
+
+At full speed, three updates can show either seven or eight pixels
+of scrolling. Each stride looks fast in isolation. If two consecutive
+strides of three updates both show seven pixels, their total falls one
+pixel short of the expected fifteen. This can happen during a brief
+coast, or because of measurement error. It does not identify a button.
+
+When all ordinary room trials fail on land, the `coast` trial looks for
+pairs like this. Each interval must average 2.1 to 2.9 pixels per update.
+Across four to twelve updates together, the scroll must fall short of
+the rounded-down distance at 2.5 pixels per update. Only near those
+pairs may the search release a forced sprint. It includes one observation
+interval on either side and leaves other movement windows intact.
+
+This trial doubles the beam width and temporarily gives horizontal
+position one quarter weight. Height, facing, camera, HUD and sound
+retain their full weight. A wider beam can discard useful paths
+([Lemons et al., 2022](https://arxiv.org/abs/2204.02929)), so this
+is a fallback for a failed search. It cannot displace an existing
+solution. `coasting` lists the reopened updates. `horizontal_weight`
+records the proposal weight. The solver restores every omitted cost
+before ranking the surviving exits. It never edits the video track.
+
 ### Relative pipe timing
 
 The soundtrack can help distinguish two otherwise similar entries. A
@@ -1012,7 +1036,7 @@ The camera never measured all those bytes.
 | `replay.wav` | Ratnes output, mono signed 16-bit 48 kHz. CSV sample limits are half-open. |
 | `states.bin` | With `--states`, complete serialized Ratnes states. Extract one using the offset and length from the CSV and use the same build. A restored pipe starts a fresh output resampler. |
 | `screens.idx.gz` and `palette.rgb` | With `--pictures`, sequential 256×240 indexed pictures and the RGB lookup table. |
-| `lift.json.gz` | With `--lift-probe N`, per-tick substitutions and alternative hold lengths, starting at tick 1. |
+| `lift.json.gz` | With `--lift-probe N`, per-tick substitutions, alternative hold lengths and whole press removals, starting at tick 1. |
 | `alternate-*.rnm` | Only combined variants that passed a separate power-on picture and audio comparison on every row. |
 
 The lift probe tests 144 masks per step including the original. Each
@@ -1068,6 +1092,36 @@ restoring a state resets the audio resampler.
 `movie_sha256` identifies the certified alternative among
 `alternatives`. If that digest is absent, the local tests have supplied
 no independently verified movie with shifted holds.
+
+### Can a whole button press be removed?
+
+In the same command, `--lift-probe N` also tests each continuous press
+of a single button across the gameplay sequence, including transitions.
+For example, clearing B from Right+B, Right+B+A, B leaves Right,
+Right+A, neutral. A change to one button never clears a neighboring
+press. The lift checks the screen fields and sound request throughout
+the edit. Its complete state must rejoin by N updates after the last
+changed mask. A press that leaves no trace in the first update may
+still matter later.
+
+* In `lift.json.gz`, `erasures.tested` counts whole presses tried.
+  `erasures.proposals` lists the first and last changed updates, the
+  rejoin update and the button bit. Updates are one-based and inclusive.
+* With both probe options, Sentar attempts all passing deletions together
+  in a separate RNM. Proposals can overlap. If a picture or PCM sample
+  changes, the next attempt excludes proposals whose edit or rejoin
+  interval covers that row. This is a search heuristic. A discrepancy
+  can originate earlier. The search stops after four trials, on an
+  unexplained mismatch, or when no edits remain.
+* `report.json` records these attempts in `probes.erasures` when there
+  are proposals. The intervals in `conflicts[].overlapping` and
+  `selected` use zero-based display rows including lag. The first row
+  is inclusive. The ends of the edit and rejoin are exclusive. The
+  fourth field is the same button bit. Only a full power-on replay with
+  identical pictures and PCM can set `movie_sha256` and `selected`.
+
+The primary replay is unchanged. Even a completely removable press
+could have been held on the physical controller.
 
 **No missing alternative proves a unique press.** A valid movie can
 contain one-frame taps that were unnecessary. A movie reaching the same

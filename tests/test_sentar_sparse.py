@@ -2759,3 +2759,130 @@ class TestFilteredEntrance(unittest.TestCase):
             p[8] = 300
         self.assertEqual(smb_track.entrance_proposal(weak, beam.rows, 1, 48, 181), [])
         self.assertEqual(smb_track.entrance_proposal(self.rows, [], 1, 48, 181), [])
+
+
+
+class TestRecoveredTrack(unittest.TestCase):
+    class Wall(TwoExits):
+        """Right without a jump stalls, so the scout misses a later arc."""
+        def step(self, state, pad):
+            if not state[0x770]:
+                return super().step(state, pad)
+            c = bytearray(state)
+            t = c[9] = state[9]+1
+            if t == 40:
+                c[12] = int(not pad & 1)
+            if t == 55:
+                c[13] = pad & 1
+            x = 2*(min(t, 40) if c[12] else t)
+            c[0x71c], c[0x217] = x, 60
+            c[0x6d], c[0x86] = divmod(x+60, 256)
+            height = 2*max(0, min(t-54, 84-t, 10)) if c[13] else 0
+            c[0x214], c[0xce] = 144-height, 145-height
+            c[14] = 6 if c[12] or (t == 41 and pad & 1) else 8
+            if t == 100 and not c[12]:
+                c[14], c[0x7e2] = 5, 1
+            return bytes(c)
+
+    def setUp(self):
+        self.model = self.Wall()
+        self.seed, _ = start_game(self.model, 0)
+        self.job = dict(mode="score", level=11, width=1, goal="flag", end=108,
+                        score=10, coins=0, timer=300, signals=[])
+        self.rows = []
+        for i, t in enumerate(range(1, 101, 3)):
+            height = 2*max(0, min(t-54, 84-t, 10))
+            self.rows.append([i, t, 60, 145-height, 2*t, 0, 0, 300, 900, 0])
+
+    def beam(self):
+        return smb_track.Beam(self.model, self.seed, 1, self.job, self.rows)
+
+    def test_a_playable_path_can_reveal_another_jump_beyond_a_wall(self):
+        beam = self.beam()
+        before = deepcopy((self.rows, self.job, beam.rows, beam.pictures, beam.travel))
+        (keys, report), *others = beam.solve(None)
+        original, prior = others[0]
+        self.assertFalse(original[54] & 1)
+        self.assertTrue(keys[54] & 1)
+        self.assertEqual(report["strategy"], "reacquire")
+        self.assertEqual(report["reacquired"]["pictures"], list(range(15, 27)))
+        self.assertGreater(report["reacquired"]["before"], 90)
+        self.assertEqual(report["reacquired"]["after"], 0.)
+        self.assertLess(report["loss"], prior["loss"])
+        self.assertAlmostEqual(beam.flag_loss(keys), report["loss"], places=4)
+        self.assertTrue(smb_track.valid(advance(self.model, self.seed, keys), self.job))
+        self.assertEqual(before, (self.rows, self.job, beam.rows, beam.pictures, beam.travel))
+
+    def test_hidden_track_requires_anchors_and_a_continuous_sequence(self):
+        beam = self.beam()
+        self.assertEqual(len(beam.filtered), 1)
+        first, last = 15, 26
+        for i, field, value in [(first-1, 8, -1), (last+1, 8, 0), (first, 3, 44),
+                                (last, 2, 199), (first+1, 8, 0), (first+2, 1, 55)]:
+            original = deepcopy(self.rows)
+            self.rows[i][field] = value
+            self.assertEqual(self.beam().filtered, [])
+            self.rows = original
+        no_gap = deepcopy(self.rows)
+        del self.rows[first+1:first+4]  # A genuine 12-update gap, still strictly ordered.
+        self.assertEqual(self.beam().filtered, [])
+        self.rows = no_gap
+        self.assertEqual(smb_track.filtered_tracks(self.rows, beam.rows[first:], 1), [])
+        self.assertEqual(smb_track.filtered_tracks(self.rows, beam.rows[:last+1], 1), [])
+
+    def test_a_few_noisy_heights_cannot_wake_up_the_search(self):
+        for row in self.rows:
+            row[3] = 139 if row[0] in (18, 20, 22) else 145
+        beam = self.beam()
+        (_, report), = beam.solve(None)
+        self.assertEqual(report["trials"], [[1, "observe"]])
+        self.assertNotIn("reacquired", report)
+
+    def test_only_a_confirmed_position_can_override_the_sprint_filter(self):
+        group = self.beam().filtered[0]
+        states = {}
+        for p in group:
+            c = bytearray(2070)
+            c[14], c[0x217], c[0x214], c[0x71c] = 8, 60, 144, p[4]
+            states[p[1]] = bytes(c)
+        self.assertTrue(smb_track.supported_track(states, group))
+        tick = group[1][1]
+        for key, diff in [(14, -1), (0x217, -5), (0x71c, 2)]:
+            bad = bytearray(states[tick])
+            bad[key] += diff
+            self.assertFalse(smb_track.supported_track({**states, tick: bytes(bad)}, group))
+        del states[tick]
+        self.assertFalse(smb_track.supported_track(states, group))
+
+    def test_reject_a_higher_original_cost_or_early_exit(self):
+        beam = self.beam()
+        original = beam.run(beam.first, "observe")
+        hidden = beam.filtered[0]
+        pictures = dict(beam.pictures)
+        for p in hidden:
+            pictures[p[1]] = p, pictures[p[1]][1]
+        trials = beam.run(beam.first, "reacquire", pictures=pictures)
+        keys, report = trials[0]
+        over = [(keys, dict(report, loss=original[0][1]["loss"]+1))]
+        early = [(keys, dict(report, accepted=hidden[-1][1]-1))]
+        for alternatives in [over, early, original, []]:
+            self.assertEqual(beam.compare_tracks(original, alternatives, hidden, pictures), original)
+        self.assertNotEqual(beam.compare_tracks(original, trials, hidden, pictures), original)
+    def test_different_signs_do_not_combine_into_a_false_alarm(self):
+        for row in self.rows:
+            if 18 <= row[0] < 24:
+                row[3] = 139 if row[0] % 2 else 151
+            else:
+                row[3] = 145
+        beam = self.beam()
+        self.assertTrue(beam.filtered)
+        (keys, report), = beam.solve(None)
+        self.assertEqual(report["trials"], [[1, "observe"]])
+        self.assertTrue(smb_track.valid(advance(self.model, self.seed, keys), self.job))
+
+    def test_preview_does_not_reuse_evidence_beyond_the_preview(self):
+        beam = self.beam()
+        partial = beam.solve(58)
+        self.assertEqual(len(partial), 58)
+        self.assertEqual(beam.trials, [[1, "observe"]])
+        self.assertFalse(partial[54] & 1)

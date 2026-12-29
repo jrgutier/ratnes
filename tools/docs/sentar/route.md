@@ -377,6 +377,32 @@ before comparing candidates. Look for `occlusion` in `trials` and the
 source indices in `masked_pictures`. The final audit always uses the
 original recording.
 
+### When a jump outruns the entrance estimate
+
+At a new room, a short simulation holding Right and B screens out
+distant sprite matches during the first 80 updates. The simulated player
+can stop at an obstacle while a jumping player continues past it. The
+initial beam can then find a playable exit despite missing a visible arc.
+
+Sentar keeps groups of at least four strong detections that this filter
+rejected between two retained detections. Each consecutive pair must
+pass the ordinary motion checks and span at most ten updates. The search
+takes a second look only if a completed candidate passes within four
+pixels horizontally and one pixel of the scroll at **every** rejected
+position, with at least four vertical errors over four pixels on the
+same side. A partial preview cannot trigger the check.
+
+The `reacquire` trial scores those poses again from the same entrance.
+For a non-pipe goal the solver can also compare a forward-motion trial
+when the two motion estimates differ. A replacement must reach the
+goal, cover the recovered positions, improve their pose cost and do at
+least as well on the original score. A lower loss elsewhere cannot
+excuse a worse track. The original exit remains available. Look for
+`reacquired` in a room report. It lists picture numbers, the old and
+new pose costs and the previous room loss. `proposal_loss` includes the
+extra measurements. `loss` uses the original observations for comparison
+between entrances.
+
 ### Persistent errors in the sprite position
 
 Even a smooth track can be biased. A turn, blur or a different walk

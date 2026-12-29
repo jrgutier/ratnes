@@ -13,6 +13,7 @@ from .smb_beam import BRAKE, advance, bucket, camera, coins, error, facing, poin
 from .smb_search import A, CHANGES, DOWN, ENTER, LAND, RUN, choose, jump, signed
 from .smb_tempo import transition
 
+SCOUT_STEPS = 80
 DESCENT = tuple(p for p in ENTER if p & DOWN)
 SOFT_POSE = .25  # Search prior only. Final scoring always restores the full cost.
 
@@ -214,7 +215,7 @@ def observations(lift, active, origin, end, targets):
     """Ignore early background matches beyond a sprint from the entrance."""
     positions = [world_x(active)]
     scout = active
-    for _ in range(80):
+    for _ in range(SCOUT_STEPS):
         scout = lift.step(scout, RUN)
         positions.append(world_x(scout))
     rows = [v[:] for v in targets if origin-5 <= v[1] <= end]
@@ -233,6 +234,45 @@ def linked(q, p):
     dt = p[1]-q[1]
     dx = (p[4]+p[2]-q[4]-q[2]+512) % 1024-512
     return abs(dx) <= 2.7*dt+4 and abs(p[3]-q[3]) <= 5.5*dt+5
+
+
+def filtered_tracks(targets, rows, origin):
+    """Strong, continuous tracks interrupted only by the sprint gate.
+
+    Running without jumping can put the scout against a wall. Keep the
+    rejected pictures between two surviving hits for a later check. The
+    two anchors and every intermediate observation must link in order.
+    """
+    start = [p for p in rows if origin <= p[1] <= origin+SCOUT_STEPS+10]
+    raw = {p[0]: p for p in targets if origin <= p[1] <= origin+SCOUT_STEPS}
+    groups, first = [], None
+    for i, p in enumerate(start):
+        if p[8] < 0 and p[0] in raw and moving(raw[p[0]]):
+            if first is None:
+                first = i
+            continue
+        if first is not None and first > 0 and i-first >= 4 and moving(p) and moving(start[first-1]):
+            hidden = [raw[q[0]] for q in start[first:i]]
+            chain = [start[first-1], *hidden, p]
+            if all(0 < b[1]-a[1] <= 10 and linked(a, b) for a, b in zip(chain, chain[1:])):
+                groups.append(hidden)
+        first = None
+    return groups
+
+
+def supported_track(states, group):
+    """The completed path must demonstrate that horizontal travel was possible."""
+    above = below = 0
+    for p in group:
+        state = states.get(p[1])
+        if state is None or state[14] != 8 or scroll_error(state, p) > 1:
+            return False
+        x, y = sprite(state)
+        if abs(x-p[2]) > 4:
+            return False
+        above += p[3]-y > 4
+        below += y-p[3] > 4
+    return max(above, below) >= 4
 
 
 def entrance_clutter(rows, origin, height):
@@ -608,6 +648,7 @@ class Beam:
         self.first = (start, [(0., seed, b"", -100)])
         self.end = job["end"]
         self.rows = rows = observations(lift, active, self.origin, self.end, targets)
+        self.filtered = filtered_tracks(targets, rows, self.origin)
         self.clutter = entrance_proposal(targets, rows, self.origin, self.end, sprite(active)[1])
         self.travel = motion(rows, self.origin, self.end)
         self.width = job["width"]
@@ -649,7 +690,9 @@ class Beam:
             drop = min(range(1, len(saved)-16), key=lambda i: saved[i+1][0]-saved[i-1][0])
             saved.pop(drop)
 
-    def run(self, entry, strategy, until=None, opened=()):
+    def run(self, entry, strategy, until=None, opened=(), pictures=None):
+        if pictures is None:
+            pictures = self.pictures
         start, front = entry
         self.trials.append([start, strategy])
         width = self.width
@@ -679,11 +722,11 @@ class Beam:
                 self.remember(t, front)
             direction = travel.get(t, (True, False))
             candidates, ends, work = expand(self.lift, front, self.job, t, direction,
-                                            self.pictures.get(t), audio, t >= self.origin, wide,
+                                            pictures.get(t), audio, t >= self.origin, wide,
                                             None if visual else self.water, strategy == "soft", bool(opened))
             self.work += work
             if ends:
-                collect(self.lift, ends, variants, self.job, t, self.pictures)
+                collect(self.lift, ends, variants, self.job, t, pictures)
                 if variants and first is None:
                     first = t
             if (first is not None and t >= first+6) or not candidates:
@@ -791,18 +834,70 @@ class Beam:
             stats["loss"] = round(stats["proposal_loss"]+discount, 5)
         return sorted(result, key=lambda pair: pair[1]["loss"])
 
-    def restore_poses(self, path, masked=None, horizontal=False):
+    def restore_poses(self, path, masked=None, horizontal=False, pictures=None):
+        if pictures is None:
+            pictures = self.pictures
         state = self.first[1][0][1]
         omitted = 0.
         for tick, pad in enumerate(path, self.start):
             state = self.lift.step(state, pad)
-            if tick >= self.origin and tick in self.pictures:
-                obs, later = self.pictures[tick]
+            if tick >= self.origin and tick in pictures:
+                obs, later = pictures[tick]
                 if masked is None or obs[0] in masked:
                     hidden = masked_pose(state, obs, horizontal)
                     omitted += score(state, obs, self.job["mode"], later)
                     omitted -= score(state, hidden, self.job["mode"], later)
         return omitted
+
+    def reconsider(self, result):
+        """Use a playable path to challenge the entrance filter once.
+
+        A stopped scout can suppress a whole jump. Require the completed
+        path to agree with the withheld horizontal track and disagree in
+        height at several samples. Retain the old path as a fallback.
+        """
+        if not self.filtered:
+            return result
+        last = self.filtered[-1][-1][1]
+        state, states = self.first[1][0][1], {}
+        for t, pad in enumerate(result[0][0], self.start):
+            if t > last:
+                break
+            state = self.lift.step(state, pad)
+            if t >= self.origin:
+                states[t] = state
+        hidden = [p for group in self.filtered if supported_track(states, group) for p in group]
+        if not hidden:
+            return result
+        pictures = dict(self.pictures)
+        for p in hidden:
+            pictures[p[1]] = p, pictures[p[1]][1]
+        trials = self.run(self.first, "reacquire", pictures=pictures)
+        if self.job["goal"] != "pipe":
+            travel = dict(self.travel)
+            continue_run(travel, self.rows, self.end)
+            if travel != self.travel:
+                trials += self.run(self.first, "momentum", pictures=pictures)
+        return self.compare_tracks(result, trials, hidden, pictures)
+
+    def compare_tracks(self, result, trials, hidden, pictures):
+        """Improve the withheld track without trading away the original fit."""
+        original, summary = result[0]
+        seen = {p[0] for p in hidden}
+        before = self.restore_poses(original, seen, pictures=pictures)
+        for path, report in sorted(trials, key=lambda pair: pair[1]["loss"]):
+            if report["accepted"] < hidden[-1][1]:
+                continue
+            after = self.restore_poses(path, seen, pictures=pictures)
+            # Preserve the public loss scale across different entrances.
+            price = round(report["loss"]-after, 5)
+            if after >= before or price > summary["loss"]:
+                continue
+            checks = dict(pictures=sorted(seen), before=round(before, 5),
+                          after=round(after, 5), original=summary["loss"])
+            winner = dict(report, reacquired=checks, proposal_loss=report["loss"], loss=price)
+            return [(path, winner)] + [(k, v) for k, v in result if k != path]
+        return result
 
     def solve(self, until):
         result = self.run(self.first, "observe", until)
@@ -857,6 +952,7 @@ class Beam:
                 result = self.soft_search(opened)
         if not result:
             stopped(self.end_front, self.job, self.finish)
+        result = self.reconsider(result)
         return [(keys, dict(stats, expanded=self.work, trials=self.trials, recovered=failed))
                 for keys, stats in result]
 

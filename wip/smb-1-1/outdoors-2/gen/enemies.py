@@ -14,7 +14,14 @@ def cl(t,entries=()):
     n=sum(l.startswith('class ') for l in L);L.append('class '+t);L.extend('variant %d %d'%(e,n) for e in entries)
 W='44801 44814 49223 49624';V='44801 44814 49223 49701 49744 49767'+(' %d %d'%(0xC71B,0xC787) if P>2 else '');E_=(44801,49223)
 cl('1823 1 0 %d %d'%(0x92B0,0x92BA));cl('1823 1 0 %d %d'%(0xAF6F,0xAF92))
-R=[range(0x30),range(0x30,0x50),range(0x50,0xD0),range(0xD0,256)];cl('1821 0 4 '+' '.join(map(h,R))+' '+W,E_);cl('1819 1 0 '+W,E_)
+# the right edge is kept apart only while the next goomba of the list can still come in there: its page exact, its place only on the page of that goomba
+def only(t,entries,conds):
+    n=sum(l.startswith('class ') for l in L);cl(t,entries);L.extend('only %d %d %s'%(n,c,h(v)) for c,v in conds)
+WAIT={3:[3,4],5:[5,6],7:[7,8]}
+only('1819 1 0 '+W,E_,[(1849,sum((WAIT[v] for v in ((3,5) if P==2 else (3,5,7))),[]))])
+for v,page,R in ((3,1,(0x30,0x50,0xD0)),(5,2,(0x50,0xD0)),(7,3,(0x30,0x50,0xD0))):
+    if page<=P: b=[0,*R,256];only('1821 0 %d '%(len(b)-1)+' '.join(h(range(x,y)) for x,y in zip(b,b[1:]))+' '+W,E_,[(1849,WAIT[v]),(1819,[page])])
+cl('1821 0 2 %s %s %d %d'%(h(range(0xD0)),h(range(0xD0,256)),0xC164,0xC1D8))      # whether 071D + 30 carries into the page
 for c in [1849]+list(range(15,15+S)): cl('%d 1 0 '%c+V,E_)
 for c in (1850,1851): cl('%d 1 0 49356 49523 49525 49611 49744 49767'%c+(' %d %d'%(0xC71B,0xC787) if P>2 else ''))
 cl('1 1 0 %d %d %d %d'%(0xDA58,0xDAB1,0xDAB4,0xDB1B),(0xDAB4,));cl('2049 1 0 %d %d'%(0xDA55,0xDA77))

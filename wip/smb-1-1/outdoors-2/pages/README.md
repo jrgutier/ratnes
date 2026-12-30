@@ -56,6 +56,7 @@ So either bound the number of score payments (012C and up, with Mario's upward s
 - `liftcheck` refused f13 at the call of C30E: the entry kept an own pair (0739, 000F) after `edrop` had dropped 0739 from it. Fixed in the writer; run again as f15.
 - What each script was needed for: start rows without a value for a sum erased it everywhere (writer, `fillsums`); 071F = 0 and "under way" joined at 92B0; carry of 071D + 30 joined with the page (C164); all five enemy places open although the first goomba always takes place 0; empty places let through when two enemies touch (DA5A); len300 still counted six payers.
 - `writer/oldform.cpp` writes a compact book in the old form, for `callchk.py`, `entrychk` and `links.py`.
+- **Page 2** (f16, running): `enemies.py CFG 2` now ties 073A - 073B to 0739 from both sides, and `pages/seedfill.py .. split=739,73B,73A,F:..` makes one start row per joint value. The start rows keep the own pairs of page 1 (do not set BWNEWREL): without the pair (009F, 0433) the falling speed passes 5 and creeps up to 7F, and the writer stops at BFF1.
 - **k4g** = k4a with `gen/groundrow.py`: he now always lands from B0-B4, but the ground row is still hit from below, because he can pass B5 with speed 05 and a carry. The limit on sinking alone doesn't close page 4's first 8 frames. [NOT PROVED either way whether the game can do it]
 
 ## What is left before this raises the bound

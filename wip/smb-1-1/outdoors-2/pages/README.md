@@ -70,6 +70,9 @@ So either bound the number of score payments (012C and up, with Mario's upward s
   - `gen/edge.py CFG`, run last: 071B from the carry at B038, 0739 between two INC, and `pbig` for AFDD: the writer didn't add 256 to the camera's sum when 071A goes from 00 to 01. The writer reported no broken line there; **liftcheck** refused the row.
   - Order: `f20`-type settings, `risefall.py`, the `start` line, `resid.py CFG 2`, `edge.py`. Page 1: `risefall.py`, `resid.py CFG 1`.
 - **Page 3**, trial from made-up start rows (page 2's rows moved on by one page, not part of any proof): no stop in 11 minutes, then ended by hand.
+- **Page 3 from page 2's ways out (p3a)** stops at the old place (entry of 93FC) at 3,187,573 rows, 1,109 s. WRITER only. With four goombas and the mushroom, four scores plus the clock still give 0300 = 3E at the harmful hit, as `limtest.py` says.
+  - Letting the garbage through is no way out: 03E8 and 03EC can become 24, and 24 written into the map is a flagpole tile.
+  - Plan [NOT DONE]: the way there is a stomp at 00B5 = 02, 00CE = 00-05, then rising to CE. That takes at least 10 frames at 5 pixels a frame, but a score is paid 5 frames after the stomp, so it has left the list by then. Needs 00CE in steps of 5 while he rises below D0, linked to 0110+i and 012C+i, and no fireball kills (`gen/nofire.py`, being tested on page 1).
 - **k4g** = k4a with `gen/groundrow.py`: he now always lands from B0-B4, but the ground row is still hit from below, because he can pass B5 with speed 05 and a carry. The limit on sinking alone doesn't close page 4's first 8 frames. [NOT PROVED either way whether the game can do it]
 
 ## What is left before this raises the bound

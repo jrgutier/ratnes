@@ -26,7 +26,7 @@ def split(a,b,c):
 split(0xDFC3,0xDFC5,LOW);L.append('pcutx %d %d 30 %d'%(0xDFC1,X,M))      # defeated: leaves DFC1 at once, or E0F9 would read past its table of six states
 split(0xDAB7,0xDABB,LOW);L+=['pcutx %d %d 30 %d'%(0xDAB4,Y,M),'pcutx %d %d 30 %d'%(0xDAB7,X,M)]      # defeated: ends DAB4, or 20-25 would count as a shell (from 6 on)
 split(0xD8C7,0xD8CD,TWO);L.append('pcutx %d %d 30 %d'%(0xD8C5,X,M))      # only a state from 2 on can be kicked (D8D9), and then the type isn't 00
-n=sum(l.startswith('class ') for l in L);L.append('variant %d %d'%(0xE01B,n));L.append('class 2048 1 0 %d %d %d %d %d %d'%(0xD797,0xD7A1,0xE00B,0xE011,0xE01B,0xE02D));L.append('pcutx %d %d 22 %d'%(0xE009,X,M))      # the type just read stays exact up to E02D, which makes a flying turtle (09 on) a walking one, type 00 or 01
+n=sum(l.startswith('class ') for l in L);L.append('variant %d %d'%(0xE01B,n));L.append('class 2048 0 4 %s %s %s %s %d %d'%(h([0]),h([1]),h([6]),h(v for v in range(256) if v not in (0,1,6)),0xE01B,0xE02D));L.append('class 2048 1 0 %d %d %d %d'%(0xD797,0xD7A1,0xE00B,0xE011));L.append('pcutx %d %d 22 %d'%(0xE009,X,M))      # the type just read stays exact up to E02D, which makes a flying turtle (09 on) a walking one, type 00 or 01
 # whether the enemy at hand has just been erased is kept apart from there on
 n=sum(l.startswith('class ') for l in L)
 for i in range(S): L.append('class %d 1 0 %d %d %d %d %d %d %d %d'%(15+i,0xE87D,0xEBA9,0xC8EE,0xC8FA,0xD853,0xD8CD,0xE01B,0xE02D))

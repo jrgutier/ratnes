@@ -73,6 +73,11 @@ So either bound the number of score payments (012C and up, with Mario's upward s
 - **Page 3 from page 2's ways out (p3a)** stops at the old place (entry of 93FC) at 3,187,573 rows, 1,109 s. WRITER only. With four goombas and the mushroom, four scores plus the clock still give 0300 = 3E at the harmful hit, as `limtest.py` says.
   - Letting the garbage through is no way out: 03E8 and 03EC can become 24, and 24 written into the map is a flagpole tile.
   - Plan [NOT DONE]: the way there is a stomp at 00B5 = 02, 00CE = 00-05, then rising to CE. That takes at least 10 frames at 5 pixels a frame, but a score is paid 5 frames after the stomp, so it has left the list by then. Needs 00CE in steps of 5 while he rises below D0, linked to 0110+i and 012C+i, and no fireball kills (`gen/nofire.py`, being tested on page 1).
+- **Page 1 without fire power (n7)**: closed with 0 broken lines, 10,882 contracts, 1,177,954 rows, 539 s (settings: g5, `notile.py CFG 24,25,57,58,60`, `nofire.py`). WRITER only. The links 0645 = C1 => 0756 = 00, no power-up; 0756 = 01 => no power-up hold only if
+  - the tile reader (E3E9) is called apart for 0756 = 00, and rows with tile C1 stay apart up to the block routine, so the address of the hit block is exact and its byte is rewritten;
+  - D67A is called apart for 001B = 2E; 0645 is not a `forget` byte; the start rows state the links (`alsopair`).
+  - Finding such places: `BWREL=645:C1:756:1` prints every row that is the first to have both.
+- **The timing rules (`region.py`)** close page 1 too (1,919,864 rows, before the fire fix). There Mario is never rising below D0 with a live 000E, so page 1 does not need them.
 - **k4g** = k4a with `gen/groundrow.py`: he now always lands from B0-B4, but the ground row is still hit from below, because he can pass B5 with speed 05 and a carry. The limit on sinking alone doesn't close page 4's first 8 frames. [NOT PROVED either way whether the game can do it]
 
 ## What is left before this raises the bound

@@ -26,8 +26,8 @@ L.append('pfn 0 '+' '.join(['256']*255));L.append('pfn '+' '.join(str(v) for v i
 for i in range(6):
     p,q=0x110+i,0x12C+i
     if T.get(p,F)==1: continue
-    L.append('psum paid%d 2 0 %d %d %d %d 2 %d -1 -1'%(i,p,nf,q,nf+1,ns));ns+=1;own+=[p,q];L.append('track %d %d'%(p,q))
+    L.append('psum paid%d 2 0 %d %d %d %d 2 %d -1 -1'%(i,p,nf,q,nf+1,ns));L.append('pset %d %d %s 48'%(ns,p,h(1)));L.append('pat %d 32768 65535'%ns);ns+=1;own+=[p,q];L.append('track %d %d'%(p,q))
     if len(sys.argv)>2: L.append('widen %d 1 %s'%(q,h(R(0,0x30))))      # any second argument: a timer that has two values gets them all at once (the sum keeps what counts); with four goombas the values otherwise creep in one by one
-L.append('pcarry '+' '.join(map(str,(0x84C3,0xC998,0xDA11,0xD67A,0xB624,0xB04A,0xB069))))
+L.append('pcarry '+' '.join(map(str,(0xB855,0xB9BC,0xBA33,0xBAC3,0xBB96,0xBC36,0xBF6B,0xC0A9,0xC38A,0xC905,0xD541,0xD7C4,0xD820,0xD948,0xDEE8,0xE01B,0xE18E,0xE87D,0xDA33,0xDAB4,0xD795,0xDFC1,0x84C3,0xC998,0xDA11,0xD67A,0xB624,0xB04A,0xB069))))
 o=next(i for i,l in enumerate(L) if l.startswith('own '));W=L[o].split();L[o]+=''.join(' %d'%c for c in own+[181,206,159] if str(c) not in W)
 open(f,'w').write('\n'.join(L)+'\n');print('classes',K1,K2,K3,K4)

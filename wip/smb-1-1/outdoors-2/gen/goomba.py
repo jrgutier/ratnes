@@ -49,4 +49,7 @@ for k,w in enumerate(cl):
     for b in (182,984,30):
         i=c-b
         if 0<=i<S and at and int(at[0]) in (0xC8E0,0xE26E,0xDFC3,0xD8C7): L.append('only %d 2049 %s'%(k,h([i,i+1] if b==182 else [i])))
+# the loop over the enemy places (AF01) doesn't ask whether Mario changes size (070B) or a bumped block still counts (0784): one contract for both
+mc={x for l in L if l.startswith('mainclass ') for x in l.split()[1:]}
+L.append('skipk %d '%0xAF01+' '.join(str(next(k for k,w in enumerate(cl) if str(k) in mc and int(w[1])==c and w[2]=='0' and w[3]=='2' and int(w[4],16)==1)) for c in (0x70B,0x784)))
 open(f,'w').write('\n'.join(L)+'\n')

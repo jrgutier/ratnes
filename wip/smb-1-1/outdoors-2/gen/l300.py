@@ -1,6 +1,6 @@
 """l300.py: the limit on the length of buffer 1 (lim300.py) as "fam" lines for the writer: places by contract, address, return address and register X; phases by 071F."""
 import os
-from lim300 import CELLS,RHO,K,M,tab,SLOTS5
+from lim300 import CELLS,RHO,K,M,tab,SLOTS5,RES
 import sys
 FULL=(1<<256)-1; mk=lambda v:sum(1<<(x&255) for x in v); hx=lambda m:'%064x'%m
 X=2049;Y=2050;HITMOVE=os.environ.get('HITMOVE','1')=='1';HIT97=65552;HIT6D=65553      # 8A97 and 8A6D below a hit (8A6B)
@@ -139,7 +139,8 @@ def lines(nclass,f=0,k=K,exact=(0x8F06,0x8F11,0x8A6B,0x8A6D),slot=False,move=Fal
     ids={};L=['famdef %d len300 %d %d '%(f,k,len(CELLS))+' '.join(map(str,CELLS)),'famcarry %d '%f+' '.join(map(str,CARRY))]
     def var(r,p,menu=False):
         h0=p[-1]=='h'; p=p[:-1] if h0 else p; p,more,cell=moved(p); pole=p[-1]=='q'; p=p[:-1] if pole else p
-        q,kk=('P3',k-6-M) if p=='P3b' else ('P0',k) if p=='Pb' else (QPLACE.get(p,p),k); y=[list(z) for z in tab(r,q)]
+        p3b=p=='P3b'; q,kk=('P3',k if RES else k-6-M) if p=='P3b' else ('P0',k) if p=='Pb' else (QPLACE.get(p,p),k); y=[list(z) for z in tab(r,q)]
+        if p3b and RES: y[0]=[y[0][v+6] if v+6<256 else 10000 for v in range(256)]      # 0787 is 18 already, the 6 bytes are still to come
         if p=='Pb': y[0]=[max(y[0][v],y[0][v+14] if v<242 else 10000) for v in range(256)]; y[6]=[0]*256
         if p[0]=='Q': y[0]=[y[0][v+14] if v<242 else 10000 for v in range(256)]
         if h0: y[7]=[0]*256
@@ -190,6 +191,28 @@ def first301(nclass,f=1):
     for c,lo,hi in ((768,0x8F12,0x8F5E),(768,0x85F4,0x863F),(769,0xBED8,0xBEF9)): L+=['class %d 0 2 %s %s %d %d'%(c,hx(1),hx(FULL&~1),lo,hi),'only %d %d %s'%(n,0x772,hx(8))]; n+=1
     L+=['class 2050 1 0  %d %d'%(0x8327,0x832E),'only %d %d %s'%(n,0x772,hx(8))]; n+=1      # the demo's record, copied from its end: 0301 is written before 0300
     return L,n      # the colour routine: empty buffer or not; the NMI: buffer 1 or 2
+def what300(f):
+    """what is in the list, by its length mod 7 (lim300.py: tabW). Same places as the limit on the length."""
+    from lim300 import CW,KW,tabW
+    ids={}; L=['famdef %d what300 %d %d '%(f,KW,len(CW))+' '.join(map(str,CW)),'famcarry %d '%f+' '.join(map(str,CARRY))]
+    def var(r,p):
+        p=p[:-1] if p[-1]=='h' else p; p,more,cell=moved(p); p=p[:-1] if p[-1]=='q' else p
+        y=[list(z) for z in tabW(r,'P3' if p=='P3b' else 'P0' if p=='Pb' else QPLACE.get(p,p))]; sh=lambda n:[y[0][v+n] if v+n<256 else KW+1 for v in range(256)]
+        if p=='P3b': y[0]=sh(6)
+        if p=='Pb': y[2]=[0]*256; y[0]=[max(a,b) for a,b in zip(y[0],sh(14))]
+        if p[0]=='Q': y[0]=sh(14)
+        if more: y[0]=sh(more)
+        t=(tuple(map(tuple,y)),p if p[0]=='Q' else '',cell)
+        if t not in ids:
+            v=ids[t]=len(ids); L.append('famk %d %d %d'%(f,v,KW))
+            for j,z in enumerate(t[0]): L.append('famtab %d %d %d '%(f,v,j)+' '.join(map(str,z)))
+            if cell: L.append('famcell %d %d 0 %d'%(f,v,cell))
+        return ids[t]
+    for c in CARRY:
+        for a,b,ret,p,s in PLACES[c]:
+            for r in range(4):
+                w={0x772:1<<3,0x71F:PH[r],**s}; L.append('famrule %d %d %d %d %d %d %d '%(f,var(r,p),a,b,c,ret,len(w))+' '.join('%d %s'%(q,hx(m)) for q,m in w.items()))
+    return L
 def pal63(f,which,demo=False):
     """two small limits that keep 0300 = 63 away from the palette (pal63.py), needed once 0747 is not 00: which = 'R' (remainder by 7) or 'S' (sevens). Same places as the limit on the length, no classes of their own. Both together, never one alone.
     demo: S gets seven more in the demo (0770 = 00), where 8296 puts a record of 7 whatever still can come: 63 there, so at most 56 at a palette record, still not 63. In play 56 as before: the sum counts seven from the start."""

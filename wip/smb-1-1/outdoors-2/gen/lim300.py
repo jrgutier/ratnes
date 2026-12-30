@@ -10,8 +10,13 @@ CELLS=(0x300,0x12C,0x12D,0x131,0x009,0x787,0x784,0x747)+(0x12E,0x12F,0x130)
 RHO={3:3, 2:2,7:2, 6:1,1:1, 5:0,4:0,0:0,8:0}
 W=int(os.environ.get('HITW','24'));CL=int(os.environ.get('CLK','6'));K=10+7+7+CL+W+84      # put-back 10, colours 7 and 7, clock 6, a hit 24 (10 and 14), six scores of 14: 138
 M=CL-6
+RES=int(os.environ.get('RES','1'))      # RES=1: the length mod 7 tells what is in the list, for every record is a multiple of 7 but a put-back (10, only into an empty list), a hit (24, or 10 without a coin) and the clock (6):
+#   0 nothing of the three, 3 a put-back or a hit, 6 the clock or put-back and hit, 2 the clock and one of the two, 5 all three; 1 and 4 never.
+# So a list without a put-back counts 10 more: none can come any more. (Put-back and hit have the remainder of the clock; 0784, just set to 10, gives the 10 back.) The remainders 1 and 4 and a second clock are kept out by the small limit what300 below.
+if RES: K+=10
 BIG=10000
 G=[10]+list(range(1,256))                                  # a put-back (10) needs an empty list
+if RES: G=[10]+[L+(10 if L%7 in(0,6) else 0) for L in range(1,256)]
 POS=('E','N1','N2','N3','P0','P1','P2','P3','P4')+('S3','S4','S5')      # S3: slot 3's turn (P2 is slot 2's then), S4: the turn of slots 4 and 5
 WHERE={
  'E' :'end of the step (92BF, 0773 = 06) .. waiting loop .. NMI up to 80FB; also the start after 80D5 has set 0300 to 00',
@@ -28,7 +33,12 @@ def tab(rho,pos):
     lo,hi=((1,r+1) if pos[0] in 'EN' else (1,r) if pos=='P4' else (0,r))
     t7=r+1 if e or pos in('N1',) else r; t4=r+1 if pos in('E','N1','N2') else r; hh=0xFC+r+(1 if e else 0)
     return [G,aw(0),aw(1),aw(last),[7 if lo<=(-v)%8<=hi else 0 for v in range(256)],[6+M if v<=t7 else 0 for v in range(256)],
-            [W if v<=t4 else 0 for v in range(256)],[7 if v<hh else 0 for v in range(256)]]+[aw(2),aw(3),aw(4)]
+            [(W+10*RES if v<=t4 else 0 if RES and v>=0x10-(3-r)+(t4-r) else 10*RES) for v in range(256)],[7 if v<hh else 0 for v in range(256)]]+[aw(2),aw(3),aw(4)]
+CW=(0x300,0x787,0x784);KW=3      # what300: penalties that tie the remainder to 0787 (18 when the clock is written: 2 until then, then 0) and 0784 (10 at a hit: 1 until then, then 0). Sum at most 3: "clock in the list" and "0787 not yet reloaded" is 4
+GW=[0]+[4 if L==3 else {0:0,3:0,6:2 if L<20 else 1,2:2,5:3,1:4,4:5}[L%7] for L in range(1,256)]
+def tabW(rho,pos):
+    r=rho;e=pos=='E';t7=r+1 if e or pos=='N1' else r;t4=r+1 if pos in('E','N1','N2') else r
+    return [GW,[0 if v>=0x18-(3-r)+(t7-r) else 2 for v in range(256)],[0 if v>=0x10-(3-r)+(t4-r) else 1 for v in range(256)]]
 LMAX=max(L for L in range(256) if G[L]<=K); LSET=[L for L in range(256) if G[L]<=K]
 def lines():
     """config lines: one table block per phase and place; equal blocks appear once"""

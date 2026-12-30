@@ -11,6 +11,12 @@ for l in open(f):
         elif c in (0x3E4,0x3E5): y=x&nohit
         elif c==0xCE and k==2: y=x&((2<<ce)-1)
         if y!=x: n+=1;l=' '.join(w[:k+1]+['%064x'%y]+w[k+2:])+'\n'
+    if l.startswith('widen 206 '):      # his height is widened up to C4 (feet on the second ground row) and beyond as sets of their own, B1-B3 and C1-C4 last (he lands there in the same step), or everything up to CD comes in at once
+        A=((1<<0xB1)-1)|sum(1<<v for v in range(0xB4,0xC1));C=(1<<0xC5)-1;z=[]
+        for x in (int(x,16) for x in l.split()[3:]):
+            for y in ((x&A,x&C&~A,x&~C) if x&A and x&~A else (x,)):
+                if y and y not in z: z.append(y)
+        l='widen 206 %d %s\n'%(len(z),' '.join('%064x'%x for x in z))
     out.append(l)
 if 'endcol' in o: out.append('endat 32855 1 1830 %064x\n'%(1<<int(o['endcol'],16)))
 open(f,'w').writelines(out);print(f,n,'sets narrower')

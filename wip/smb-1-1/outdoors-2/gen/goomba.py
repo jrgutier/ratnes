@@ -26,11 +26,11 @@ def split(a,b,c):
 split(0xDFC3,0xDFC5,LOW);L.append('pcutx %d %d 30 %d'%(0xDFC1,X,M))      # defeated: leaves DFC1 at once, or E0F9 would read past its table of six states
 split(0xDAB7,0xDABB,LOW);L+=['pcutx %d %d 30 %d'%(0xDAB4,Y,M),'pcutx %d %d 30 %d'%(0xDAB7,X,M)]      # defeated: ends DAB4, or 20-25 would count as a shell (from 6 on)
 split(0xD8C7,0xD8CD,TWO);L.append('pcutx %d %d 30 %d'%(0xD8C5,X,M))      # only a state from 2 on can be kicked (D8D9), and then the type isn't 00
-n=sum(l.startswith('class ') for l in L);L.append('variant %d %d'%(0xE01B,n));L.append('class 2048 1 0 %d %d %d %d'%(0xD797,0xD7A1,0xE01B,0xE02D))      # the type just read stays exact up to E02D, which makes a flying turtle (09 on) a walking one, type 00 or 01
+n=sum(l.startswith('class ') for l in L);L.append('variant %d %d'%(0xE01B,n));L.append('class 2048 1 0 %d %d %d %d %d %d'%(0xD797,0xD7A1,0xE00B,0xE011,0xE01B,0xE02D));L.append('pcutx %d %d 22 %d'%(0xE009,X,M))      # the type just read stays exact up to E02D, which makes a flying turtle (09 on) a walking one, type 00 or 01
 # whether the enemy at hand has just been erased is kept apart from there on
 n=sum(l.startswith('class ') for l in L)
-for i in range(S): L.append('class %d 1 0 %d %d %d %d %d %d'%(15+i,0xE87D,0xEBA9,0xC8EE,0xC8FA,0xD853,0xD8CD))
-for a in (0xE243,0xDFC1,0xDA33,0xD853): L.append('variant %d '%a+' '.join(str(n+i) for i in range(S)))
+for i in range(S): L.append('class %d 1 0 %d %d %d %d %d %d %d %d'%(15+i,0xE87D,0xEBA9,0xC8EE,0xC8FA,0xD853,0xD8CD,0xE01B,0xE02D))
+for a in (0xE87D,0xE243,0xDFC1,0xDA33,0xD853,0xE01B): L.append('variant %d '%a+' '.join(str(n+i) for i in range(S)))
 o=next(i for i,l in enumerate(L) if l.startswith('own '));W=L[o].split();own=[c for i in list(range(S))+[5] for c in (15+i,22+i)]+[30+i for i in range(S)]
 L[o]+=''.join(' %d'%c for c in own if str(c) not in W)
 open(f,'w').write('\n'.join(L)+'\n')

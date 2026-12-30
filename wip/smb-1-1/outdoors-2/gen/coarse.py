@@ -390,7 +390,7 @@ if REAL:
                 out.append('strict %d 0 1696 %d '%(i+5*j,c)+' '.join('%d %s'%(v,H%m) for v,m in sorted(R.items())))
     out=[l for l in out if not(l.startswith('alsofirst 0 ') and int(l.split()[2]) in LOADER)]
     if REAL and A2>=3 and opt.get('sink','0')=='1':      # below the first ground row he is slow: 256 x 009F + 0433 <= V(00CE) at the end of every step (sinkv.py, from piece c), so he lands on the second row and no head reaches row B0 while he rises. New against piece c: speeds 04 and 05 stay apart from the others, with the force of the fall (0709) that belongs to them: 05 comes only from force 90, and then the next step cuts it to 04.00
-        sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..','outdoors-1','generator'));import sinkv;VT,LO_=sinkv.table();assert LO_==0xC4
+        import sinkv;VT,LO_=sinkv.table();assert LO_==0xC4
         fn_=sum(1 for l in out if l.startswith('pfn '));ps_=sum(1 for l in out if l.startswith('psum '));NO3B=H%(FULL&~mk(3,0xB))
         for f_ in ([-v_ for v_ in VT],[256*(v_ if v_<128 else v_-256) for v_ in range(256)],list(range(256)),[1 if v_==3 else 0 for v_ in range(256)],[0 if v_==0xB5 else -1 for v_ in range(256)]): out.append('pfn '+' '.join(map(str,f_)))
         v_,s_,i_,g_,w_=range(fn_,fn_+5);S0_=ps_;WCN=' 14 '+NO3B
@@ -399,6 +399,23 @@ if REAL:
         BELOW=H%mk(*range(0xA9,0xCE));q_=newclass('class 159 1 0 %d %d'%(0xBFD7,0xC018));out+=['only %d 2049 %s'%(q_,H%1),'only %d 181 %s'%(q_,H%2),'only %d 206 %s'%(q_,BELOW),'variant %d %d'%(0xBFD7,q_)]
         KQ=newclass('class 159 0 3 %s %s %s'%(H%mk(4),H%mk(5),H%(FULL&~mk(4,5))));out+=['only %d 14 %s'%(KQ,NO3B),'only %d 181 %s'%(KQ,H%2),'mainclass %d'%KQ]
         q_=newclass('class 0 1 0 %d %d'%(0xBFE4,0xC018));out+=['only %d 2049 %s'%(q_,H%1),'only %d 181 %s'%(q_,H%2),'only %d 159 %s'%(q_,H%mk(4,5))]
+    if A2>=3 and opt.get('cam','0')=='1':      # the camera follows the loader (facts/camera.md a, b): 071C - 073D - 16*column - g <= -384 (g = 0, 16, 32 for 071F = 0, 1-4, 5-8) and 073D + f(071F) <= 23 (f = -8, 3k). From piece c of outdoors-1, without Mario's place. Only for loader page 1 so far: the left edge stays on page 0
+        assert opt.get('lpage')=='1'
+        G_=lambda p_:0 if p_==0 else 16 if p_<=4 else 32;FB_=lambda p_:-8 if p_==0 else 3*p_;RG=lambda a_,b_:mk(*range(a_,b_+1))
+        ST_=[(16*s_[0x725]+s_[0x726],s_[0x71F],s_[0x6A0]) for s_ in LS if s_[0x725]==1 or (s_[0x725],s_[0x726])==(2,0)]
+        C1=max(16*L_+G_(p_)-384+23-FB_(p_) for L_,p_,_ in ST_)+3;assert C1<255
+        out=[l for l in out if not(l.startswith('top ') and int(l.split()[1]) in (0x71A,0x71B,0x71C,0x71D,0x73D,0x57,0x6FF,0x3A1))]
+        for c_,z_ in ((0x71A,1),(0x71B,3),(0x71C,RG(0,C1)),(0x71D,RG(0,C1-1)|mk(0xFF)),(0x73D,RG(0,0x22)),(0x57,RG(0,0x2A)|RG(0xD6,0xFF)),(0x6FF,RG(0,3)|RG(0xFD,0xFF)),(0x3A1,1)): out.append('top %d '%c_+H%z_)
+        out+=['track 1853','widen 1820 1 '+H%RG(0,C1),'widen 1821 1 '+H%(RG(0,C1-1)|mk(0xFF)),'widen 1853 1 '+H%RG(0,0x1F),'widen 1855 1 '+H%FULL]
+        fn_=sum(1 for l in out if l.startswith('pfn '));ps_=sum(1 for l in out if l.startswith('psum '));LK={k_:L_ for L_,_,k_ in ST_}
+        LK={k_:(32 if k_ in (0,0x20) else L_) for k_,L_ in LK.items()};LK[0]=LK[0x20]=32
+        for f_ in ([v_ for v_ in range(256)],[-v_ for v_ in range(256)],[-16*LK.get(v_,0) for v_ in range(256)],[-G_(v_) if v_<=8 else 0 for v_ in range(256)],[FB_(v_) if v_<=8 else 0 for v_ in range(256)]): out.append('pfn '+' '.join(map(str,f_)))
+        v_,n_,l_,g_,b_=range(fn_,fn_+5);cam,camD,camC,bb,bbA=range(ps_,ps_+5)
+        out+=['psum cam 4 0 1820 %d 1853 %d 1696 %d 1823 %d 4 %d %d %d -1 -1'%(v_,n_,l_,g_,cam,camD,camC),'psum camD 4 0 1820 %d 2048 %d 1696 %d 1823 %d 2 %d %d -1'%(v_,n_,l_,g_,cam,camD),'psum camC 4 0 2048 %d 1853 %d 1696 %d 1823 %d 2 %d %d -1'%(v_,n_,l_,g_,cam,camC)]
+        out+=['psum rest 2 0 1853 %d 1823 %d 3 %d %d -1 -1'%(v_,b_,bb,bbA),'psum restA 2 0 2048 %d 1823 %d 2 %d %d -1'%(v_,b_,bb,bbA)]
+        AD_=' %d %d %d %d %d %d'%(0xAFCC,0xAFCC,0xAF85,0xAF85,0xAF87,0xAF87)
+        out+=['pat %d 32768 65529'%cam,'pat %d'%camD+AD_,'pat %d %d %d'%(camC,0xAFD4,0xAFD4),'pat %d 32768 65529'%bb,'pat %d'%bbA+AD_,'pbig %d %d'%(0xAF80,0xAF92),'pcarry %d %d %d'%(0xAF93,0x92B0,0x92DB)]
+        newclass('class 2050 1 0 %d %d'%(0xAFC4,0xAFD1));newclass('class 1823 1 0 %d %d'%(0xAFC4,0xAFDF))
     S0=LS[0]
     if A2>=3 and opt.get('box','1')=='1': newclass('class 7 1 0 %d %d'%(0xE32D,0xE382))      # comparison of two boxes: 0007 counts its two passes; joined, X and Y grow to 00-FF and every comparison tries 127 values (measured: 444 -> 243 s)
     if opt.get('lpage'):      # small test book: only the loader states of one page 0725, ends with the next page; Mario starts at 00 (row 0) or plays anywhere on page 01 (row 1). For everything about Mario and the enemies that doesn't depend on the loader

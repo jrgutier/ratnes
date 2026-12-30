@@ -51,6 +51,13 @@ So either bound the number of score payments (012C and up, with Mario's upward s
 
 **What both open problems come down to:** too many score payments at once. That needs a limit on how many enemies can be loaded by a page, which needs the camera tied to the loader (`../facts/camera.md`, statement (a) and (b)): on page 1 at most one goomba, on page 2 two, up to column 66 four [MEASURED: 0739 at most 05, 07, 0B, 0B].
 
+## Third round: camera and enemy limits (30 December, later still)
+- **f13** = page 1 from the ways out of `joints/start/s00n` plus a wide start row "Mario anywhere, camera and enemies as at the start" (`gen/hold.py`). With `cam=1` the camera is tied to the loader (`../facts/camera.md` a, b). Order: `gen.sh .. cam=1 lpage=1`, `notile.py`, `opened.py`, `fewer.py CFG 05 1`, `enemypage.py`, `hold.py`, `rightedge.py`, `firstslot.py`, `pairhit.py`, `payers.py CFG 1`. The writer closes it with **0 broken lines** in 438 s (10,071 contracts, 1,038,479 rows). On this page 0739 stays at 03 or 05, 073D at most 22, 03A1 = 00. **WRITER only.**
+- `liftcheck` refused f13 at the call of C30E: the entry kept an own pair (0739, 000F) after `edrop` had dropped 0739 from it. Fixed in the writer; run again as f15.
+- What each script was needed for: start rows without a value for a sum erased it everywhere (writer, `fillsums`); 071F = 0 and "under way" joined at 92B0; carry of 071D + 30 joined with the page (C164); all five enemy places open although the first goomba always takes place 0; empty places let through when two enemies touch (DA5A); len300 still counted six payers.
+- `writer/oldform.cpp` writes a compact book in the old form, for `callchk.py`, `entrychk` and `links.py`.
+- **k4g** = k4a with `gen/groundrow.py`: he now always lands from B0-B4, but the ground row is still hit from below, because he can pass B5 with speed 05 and a carry. The limit on sinking alone doesn't close page 4's first 8 frames. [NOT PROVED either way whether the game can do it]
+
 ## What is left before this raises the bound
 1. The enemy limit above, then the gap in page 4 and page 2 from page 1.
 2. Give the books the price (`price=1 gate=1`) and make each page's exits fit the next page's start rows.

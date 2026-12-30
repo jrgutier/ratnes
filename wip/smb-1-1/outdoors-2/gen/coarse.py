@@ -399,23 +399,30 @@ if REAL:
         BELOW=H%mk(*range(0xA9,0xCE));q_=newclass('class 159 1 0 %d %d'%(0xBFD7,0xC018));out+=['only %d 2049 %s'%(q_,H%1),'only %d 181 %s'%(q_,H%2),'only %d 206 %s'%(q_,BELOW),'variant %d %d'%(0xBFD7,q_)]
         KQ=newclass('class 159 0 3 %s %s %s'%(H%mk(4),H%mk(5),H%(FULL&~mk(4,5))));out+=['only %d 14 %s'%(KQ,NO3B),'only %d 181 %s'%(KQ,H%2),'mainclass %d'%KQ]
         q_=newclass('class 0 1 0 %d %d'%(0xBFE4,0xC018));out+=['only %d 2049 %s'%(q_,H%1),'only %d 181 %s'%(q_,H%2),'only %d 159 %s'%(q_,H%mk(4,5))]
-    if A2>=3 and opt.get('cam','0')=='1':      # the camera follows the loader (facts/camera.md a, b): 071C - 073D - 16*column - g <= -384 (g = 0, 16, 32 for 071F = 0, 1-4, 5-8) and 073D + f(071F) <= 23 (f = -8, 3k). From piece c of outdoors-1, without Mario's place. Only for loader page 1 so far: the left edge stays on page 0
-        assert opt.get('lpage')=='1'
+    if A2>=3 and opt.get('cam','0')=='1':      # the camera follows the loader (facts/camera.md a, b): 256*071A + 071C - 073D - 16*column - g <= -384 (g = 0, 16, 32 for 071F = 0, 1-4, 5-8) and 073D + f(071F) <= 23 (f = -8, 3k). From piece c of outdoors-1, without Mario's place. On loader page 1 the left edge stays on page 0; from page 2 on 071A is part of the sum, and the step in which 071C goes past FF is followed value by value
+        LP_=int(opt['lpage'],16);assert 1<=LP_<=5
         G_=lambda p_:0 if p_==0 else 16 if p_<=4 else 32;FB_=lambda p_:-8 if p_==0 else 3*p_;RG=lambda a_,b_:mk(*range(a_,b_+1))
-        ST_=[(16*s_[0x725]+s_[0x726],s_[0x71F],s_[0x6A0]) for s_ in LS if s_[0x725]==1 or (s_[0x725],s_[0x726])==(2,0)]
-        C1=max(16*L_+G_(p_)-384+23-FB_(p_) for L_,p_,_ in ST_)+3;assert C1<255
+        ST_=[(16*s_[0x725]+s_[0x726],s_[0x71F],s_[0x6A0]) for s_ in LS if s_[0x725]==LP_ or (s_[0x725],s_[0x726])==(LP_+1,0)]
+        C1=max(16*L_+G_(p_)-384+23-FB_(p_) for L_,p_,_ in ST_)+3+(int(opt.get('camslack','48')) if LP_>1 else 0);PG_=C1>>8;lo_=C1&255;assert LP_>1 or PG_==0      # C1: the furthest left edge. Slack from page 2 on: the start rows know 071C, 073D and the column only as sets, not the sum
         out=[l for l in out if not(l.startswith('top ') and int(l.split()[1]) in (0x71A,0x71B,0x71C,0x71D,0x73D,0x57,0x6FF,0x3A1))]
-        for c_,z_ in ((0x71A,1),(0x71B,3),(0x71C,RG(0,C1)),(0x71D,RG(0,C1-1)|mk(0xFF)),(0x73D,RG(0,0x22)),(0x57,RG(0,0x2A)|RG(0xD6,0xFF)),(0x6FF,RG(0,3)|RG(0xFD,0xFF)),(0x3A1,1)): out.append('top %d '%c_+H%z_)
-        out+=['track 1853','widen 1820 1 '+H%RG(0,C1),'widen 1821 1 '+H%(RG(0,C1-1)|mk(0xFF)),'widen 1853 1 '+H%RG(0,0x1F),'widen 1855 1 '+H%FULL]
-        fn_=sum(1 for l in out if l.startswith('pfn '));ps_=sum(1 for l in out if l.startswith('psum '));LK={k_:L_ for L_,_,k_ in ST_}
-        LK={k_:(32 if k_ in (0,0x20) else L_) for k_,L_ in LK.items()};LK[0]=LK[0x20]=32
-        for f_ in ([v_ for v_ in range(256)],[-v_ for v_ in range(256)],[-16*LK.get(v_,0) for v_ in range(256)],[-G_(v_) if v_<=8 else 0 for v_ in range(256)],[FB_(v_) if v_<=8 else 0 for v_ in range(256)]): out.append('pfn '+' '.join(map(str,f_)))
-        v_,n_,l_,g_,b_=range(fn_,fn_+5);cam,camD,camC,bb,bbA=range(ps_,ps_+5)
-        out+=['psum cam 4 0 1820 %d 1853 %d 1696 %d 1823 %d 4 %d %d %d -1 -1'%(v_,n_,l_,g_,cam,camD,camC),'psum camD 4 0 1820 %d 2048 %d 1696 %d 1823 %d 2 %d %d -1'%(v_,n_,l_,g_,cam,camD),'psum camC 4 0 2048 %d 1853 %d 1696 %d 1823 %d 2 %d %d -1'%(v_,n_,l_,g_,cam,camC)]
+        XC=RG(0,C1) if PG_==0 else FULL;XD=(RG(0,C1-1)|mk(0xFF)) if PG_==0 else FULL
+        for c_,z_ in ((0x71A,RG(0,PG_)),(0x71B,RG(0,PG_+1)),(0x71C,XC),(0x71D,XD),(0x73D,RG(0,0x22 if LP_==1 else 0x28)),(0x57,RG(0,0x2A)|RG(0xD6,0xFF)),(0x6FF,RG(0,3)|RG(0xFD,0xFF)),(0x3A1,1)): out.append('top %d '%c_+H%z_)
+        out+=['track 1853','widen 1820 1 '+H%XC,'widen 1821 1 '+H%XD,'widen 1853 1 '+H%RG(0,0x1F),'widen 1855 1 '+H%FULL]
+        fn_=sum(1 for l in out if l.startswith('pfn '));ps_=sum(1 for l in out if l.startswith('psum '));LK={k_:L_ for L_,_,k_ in ST_};last_=16*(LP_+1)
+        for k_ in (last_&31,): LK[k_]=last_
+        if LP_==1: LK[0]=LK[0x20]=32
+        for f_ in ([v_ for v_ in range(256)],[-v_ for v_ in range(256)],[-16*LK.get(v_,0) for v_ in range(256)],[-G_(v_) if v_<=8 else 0 for v_ in range(256)],[FB_(v_) if v_<=8 else 0 for v_ in range(256)],[256*v_ if v_<=PG_ else 0 for v_ in range(256)]): out.append('pfn '+' '.join(map(str,f_)))
+        v_,n_,l_,g_,b_,h_=range(fn_,fn_+6);P2=PG_>0;W_=[ps_+i_ for i_ in range(6 if P2 else 5)];cam,camD,camC,bb,bbA=W_[:5];camA=W_[5] if P2 else -1
+        def SUM(name,cells,src): out.append('psum %s %d 0 '%(name,len(cells))+' '.join('%d %d'%x_ for x_ in cells)+' %d '%len(src)+' '.join(map(str,src))+' -1')
+        PC=[(0x71A,h_)] if P2 else [];R_=[(1696,l_),(1823,g_)]
+        SUM('cam',PC+[(1820,v_),(1853,n_)]+R_,[cam,camD,camC]+([camA] if P2 else [])+[-1]);SUM('camD',PC+[(1820,v_),(2048,n_)]+R_,[cam,camD]);SUM('camC',PC+[(2048,v_),(1853,n_)]+R_,[cam,camC])
         out+=['psum rest 2 0 1853 %d 1823 %d 3 %d %d -1 -1'%(v_,b_,bb,bbA),'psum restA 2 0 2048 %d 1823 %d 2 %d %d -1'%(v_,b_,bb,bbA)]
+        if P2: SUM('camA',[(2048,h_),(1820,v_),(1853,n_)]+R_,[cam,camA])
         AD_=' %d %d %d %d %d %d'%(0xAFCC,0xAFCC,0xAF85,0xAF85,0xAF87,0xAF87)
         out+=['pat %d 32768 65529'%cam,'pat %d'%camD+AD_,'pat %d %d %d'%(camC,0xAFD4,0xAFD4),'pat %d 32768 65529'%bb,'pat %d'%bbA+AD_,'pbig %d %d'%(0xAF80,0xAF92),'pcarry %d %d %d'%(0xAF93,0x92B0,0x92DB)]
-        newclass('class 2050 1 0 %d %d'%(0xAFC4,0xAFD1));newclass('class 1823 1 0 %d %d'%(0xAFC4,0xAFDF))
+        newclass('class 2050 1 0 %d %d'%(0xAFC4,0xAFDF if P2 else 0xAFD1));newclass('class 1823 1 0 %d %d'%(0xAFC4,0xAFDF))
+        if P2:
+            out+=['pat %d %d %d'%(camA,0xAFDD,0xAFDF)];SM=' '.join(H%x_ for x_ in (1,2,4,FULL&~7));newclass('class 2048 0 4 %s %d %d'%(SM,0xAFD4,0xAFD4));newclass('class 1820 0 4 %s %d %d'%(SM,0xAFD7,0xAFDF));newclass('class 1818 1 0 %d %d'%(0xAFC4,0xAFDF))      # 071C = 00-02 after the step, together with the length of the step (Y), tells whether it went past FF
     S0=LS[0]
     if A2>=3 and opt.get('box','1')=='1': newclass('class 7 1 0 %d %d'%(0xE32D,0xE382))      # comparison of two boxes: 0007 counts its two passes; joined, X and Y grow to 00-FF and every comparison tries 127 values (measured: 444 -> 243 s)
     if opt.get('lpage'):      # small test book: only the loader states of one page 0725, ends with the next page; Mario starts at 00 (row 0) or plays anywhere on page 01 (row 1). For everything about Mario and the enemies that doesn't depend on the loader

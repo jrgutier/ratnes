@@ -41,8 +41,17 @@ Started at 04/00/00 (`lpage=4`), the writer closes with 1,090,038 rows and one b
 
 So either bound the number of score payments (012C and up, with Mario's upward speed after a stomp), or allow 0398 = 01 and rule out 0739 = 1D and 00 at the start of page 4.
 
+## Second round: price, real start, two open problems (30 December, later)
+- **r5** = q5 with `gate=1 price=1` and `gen/notile.py r5.cfg 24,25` (no flagpole tile in the map cells and in 03E8/03E9, so touching the pole is no way out on these pages). 0 broken lines; `liftcheck` accepts the book, both false games are refused (DCDF, F0BA). It is the one-contract form that was checked, not the frames form, so the price itself was not used as a claim yet. **CHECKED.**
+- **h1** = page 1 started from the ways out of `joints/start/s00n` instead of a hand-set state (`gen/opened.py`, `pages/seedfill.py`, `pages/from.sh`, `BWNEWREL=1`). `pages/fits.py` finds no byte that doesn't fit, and the writer closes it with 0 broken lines. **WRITER only:** `liftcheck` refused it at the entry from my test claim (`entry of a book, row=1`), after going through the rows. Whether the claim file or the book is wrong is not known yet.
+- **h2** = page 2 started from the ways out of h1. Closes with **45 broken lines** (88FD, 8903, BEF4): h1's ways out allow 0340 and 0300 values that only come from four or more payments in one step.
+- **k4a** = page 4 up to 04/02/00 with `sink=1` (needs `-DNPS=16`) and `gen/ground.py k4a.cfg endcol=2`: no pits before column 69, and the speed limit near the ground from `outdoors-1` with speeds 04 and 05 kept apart. Closes with **99 broken lines**; hits of ground row B0 are still there, so 0398 = 01 is too. The limit is lost somewhere, not found yet.
+- [MEASURED, not a proof] 439,133 more random states up to column 66: Mario is never below 00CE = B0 while 00B5 = 01.
+
+**What both open problems come down to:** too many score payments at once. That needs a limit on how many enemies can be loaded by a page, which needs the camera tied to the loader (`../facts/camera.md`, statement (a) and (b)): on page 1 at most one goomba, on page 2 two, up to column 66 four [MEASURED: 0739 at most 05, 07, 0B, 0B].
+
 ## What is left before this raises the bound
-1. Close the gap above.
+1. The enemy limit above, then the gap in page 4 and page 2 from page 1.
 2. Give the books the price (`price=1 gate=1`) and make each page's exits fit the next page's start rows.
 3. Remove pole and pipe exits that cannot happen on these pages.
 4. Pipe, room and lost-life ways out, then join (`../joints/`).

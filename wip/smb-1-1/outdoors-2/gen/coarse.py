@@ -389,6 +389,16 @@ if REAL:
                 if c in(0x72D,0x72E) and x[0]>=0xB: R={k:v|1 for k,v in R.items()}      # after the bonus room the two are 00, never 38/36 (check-exits/FACTS.md section 2: they are read only for a loader object in use, and from page 0B on 0730 = 0731 = FF)
                 out.append('strict %d 0 1696 %d '%(i+5*j,c)+' '.join('%d %s'%(v,H%m) for v,m in sorted(R.items())))
     out=[l for l in out if not(l.startswith('alsofirst 0 ') and int(l.split()[2]) in LOADER)]
+    if REAL and A2>=3 and opt.get('sink','0')=='1':      # below the first ground row he is slow: 256 x 009F + 0433 <= V(00CE) at the end of every step (sinkv.py, from piece c), so he lands on the second row and no head reaches row B0 while he rises. New against piece c: speeds 04 and 05 stay apart from the others, with the force of the fall (0709) that belongs to them: 05 comes only from force 90, and then the next step cuts it to 04.00
+        sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..','outdoors-1','generator'));import sinkv;VT,LO_=sinkv.table();assert LO_==0xC4
+        fn_=sum(1 for l in out if l.startswith('pfn '));ps_=sum(1 for l in out if l.startswith('psum '));NO3B=H%(FULL&~mk(3,0xB))
+        for f_ in ([-v_ for v_ in VT],[256*(v_ if v_<128 else v_-256) for v_ in range(256)],list(range(256)),[1 if v_==3 else 0 for v_ in range(256)],[0 if v_==0xB5 else -1 for v_ in range(256)]): out.append('pfn '+' '.join(map(str,f_)))
+        v_,s_,i_,g_,w_=range(fn_,fn_+5);S0_=ps_;WCN=' 14 '+NO3B
+        out+=['psum sink 3 0 206 %d 159 %d 1075 %d 5 %d %d %d %d -1%s'%(v_,s_,i_,S0_,S0_+1,S0_+2,S0_+3,WCN),'psum sinkH 3 0 2048 %d 159 %d 1075 %d 3 %d %d -1%s'%(v_,s_,i_,S0_,S0_+1,WCN),'psum sinkQ 3 0 206 %d 159 %d 2048 %d 3 %d %d -1%s'%(v_,s_,i_,S0_,S0_+2,WCN),'psum sinkV 3 0 206 %d 2048 %d 1075 %d 3 %d %d -1%s'%(v_,s_,i_,S0_,S0_+3,WCN),'psum b5 2 0 159 %d 206 %d 2 %d -1%s'%(g_,w_,S0_+4,WCN)]
+        out+=['pat %d 32768 65529'%S0_,'pat %d %d %d'%(S0_+1,0xBFED,0xBFED),'pat %d %d %d'%(S0_+2,0xBFF8,0xBFFB),'pat %d %d %d'%(S0_+3,0xC000,0xC002),'pat %d 32768 65529'%(S0_+4)]
+        BELOW=H%mk(*range(0xA9,0xCE));q_=newclass('class 159 1 0 %d %d'%(0xBFD7,0xC018));out+=['only %d 2049 %s'%(q_,H%1),'only %d 181 %s'%(q_,H%2),'only %d 206 %s'%(q_,BELOW),'variant %d %d'%(0xBFD7,q_)]
+        KQ=newclass('class 159 0 3 %s %s %s'%(H%mk(4),H%mk(5),H%(FULL&~mk(4,5))));out+=['only %d 14 %s'%(KQ,NO3B),'only %d 181 %s'%(KQ,H%2),'mainclass %d'%KQ]
+        q_=newclass('class 0 1 0 %d %d'%(0xBFE4,0xC018));out+=['only %d 2049 %s'%(q_,H%1),'only %d 181 %s'%(q_,H%2),'only %d 159 %s'%(q_,H%mk(4,5))]
     S0=LS[0]
     if A2>=3 and opt.get('box','1')=='1': newclass('class 7 1 0 %d %d'%(0xE32D,0xE382))      # comparison of two boxes: 0007 counts its two passes; joined, X and Y grow to 00-FF and every comparison tries 127 values (measured: 444 -> 243 s)
     if opt.get('lpage'):      # small test book: only the loader states of one page 0725, ends with the next page; Mario starts at 00 (row 0) or plays anywhere on page 01 (row 1). For everything about Mario and the enemies that doesn't depend on the loader

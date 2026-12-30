@@ -1,13 +1,13 @@
 """goomba.py CFG SLOTS: the first SLOTS enemy places only ever hold goombas on these pages. Facts:
-- a state (001E+i) is 0-5, or that + 20 (defeated) and/or + 80 (kicked);
-- never all three: place in use (000F+i = 01), type 00 or 01 (0016+i), not defeated. And never in use and kicked: that mark can only get onto a place whose enemy was erased earlier in the same frame. One sum per place says both: 3 in use + 1 type 00/01 + (1 plain, 2 kicked) is at most 4. Not simply "in use, so type 06": when a bumped block kills a goomba, E018 runs on into E01B with what DA11 left in A, and that can make the defeated goomba type 00 or 01;
+- a state (001E+i) is 0-5, or that + 20 (defeated). Never + 80 (kicked): that takes a state from 2 on, type 00 or 01 and not defeated (D8C7-D8D9). It has to go for empty places too: goombas that come in a group (page 3) keep the state byte that was there;
+- never all three: place in use (000F+i = 01), type 00 or 01 (0016+i), not defeated. One sum per place says both: 3 in use + 1 type 00/01 + (1 not defeated) is at most 4. Not simply "in use, so type 06": when a bumped block kills a goomba, E018 runs on into E01B with what DA11 left in A, and that can make the defeated goomba type 00 or 01;
 - place 5 (power-up, flag) in use never has type 00 or 01;
 - an enemy that E87D has just erased has state 00 for the rest of this frame.
 Without them two enemies that touch could pay a score (DAB4 with a state from 6 on: a shell), at any height of Mario. Run after region.py. The writer finds a gap if one of them isn't kept. Start rows get a tie only if they already obey it: make page 1 with it first. Needs a writer that knows `pcutx`."""
 import sys
 f=sys.argv[1];S=int(sys.argv[2]);h=lambda v:'%064x'%sum(1<<x for x in v);L=[l.rstrip('\n') for l in open(f)]
 T={int(l.split()[1]):int(l.split()[2],16) for l in L if l.startswith('top ')};F=(1<<256)-1
-ST=sum(1<<v for b in (0,0x20,0x80,0xA0) for v in range(b,b+6));bits=lambda m:[v for v in range(256) if m>>v&1]
+ST=sum(1<<v for b in (0,0x20) for v in range(b,b+6));bits=lambda m:[v for v in range(256) if m>>v&1]
 def tie(p,q):
     w=' '.join('%d %s'%(v,h([0]) if v<2 else '%064x'%T[q]) for v in bits(T[p]))
     L.extend(['canon %d %d %s'%(p,q,w),'carry %d %d'%(p,q),'track %d %d'%(p,q)]+['alsopair %d %d %d %s'%(n,p,q,w) for n in (0,1)])
@@ -31,6 +31,15 @@ n=sum(l.startswith('class ') for l in L);L.append('variant %d %d'%(0xE01B,n));L.
 n=sum(l.startswith('class ') for l in L)
 for i in range(S): L.append('class %d 1 0 %d %d %d %d %d %d %d %d'%(15+i,0xE87D,0xEBA9,0xC8EE,0xC8FA,0xD853,0xD8CD,0xE01B,0xE02D))
 for a in (0xE87D,0xE243,0xDFC1,0xDA33,0xD853,0xE01B): L.append('variant %d '%a+' '.join(str(n+i) for i in range(S)))
-o=next(i for i,l in enumerate(L) if l.startswith('own '));W=L[o].split();own=[c for i in list(range(S))+[5] for c in (15+i,22+i)]+[30+i for i in range(S)]
+# E87D erases an enemy that is on screen page 2 (00B6+i = 02). F239 has then set all four vertical bits of 03D1 whatever its height, so E243 makes 03D8+i non-zero and D853 leaves (D860). Otherwise a bumped block "under" the erased enemy would give it state 02 (E035), and D853 could kick it
+n=sum(l.startswith('class ') for l in L);PG=h([2]),h(v for v in range(256) if v!=2);NZ=h([0]),h(range(1,256))
+for i in range(S): L.append('class %d 0 2 %s %s %d %d %d %d %d %d %d %d %d %d'%(182+i,*PG,0xC8E0,0xC8EB,0xF1AF,0xF1B3,0xF1BA,0xF1E0,0xF239,0xF26C,0xE87D,0xEBA6))
+for a in (0xC8E0,0xF1AF,0xF1D7,0xF239,0xE87D): L.append('variant %d '%a+' '.join(str(n+i) for i in range(S)))
+n=sum(l.startswith('class ') for l in L);own_=lambda o:'%d '%(S+1)+' '.join([h([i+o]) for i in range(S)]+[h(v for v in range(256) if not o<=v<S+o)])      # each goomba has its own call: X = i, then i + 1
+L+=['class 2049 0 %s %d %d'%(own_(0),0xF1AF,0xF1B3),'class 2049 0 %s %d %d %d %d'%(own_(1),0xF1D7,0xF1DA,0xF239,0xF239),'variant %d %d'%(0xF1AF,n),'variant %d %d'%(0xF1D7,n+1),'variant %d %d'%(0xF239,n+1)]
+L.append('class 2050 1 0 %d %d'%(0xF23D,0xF26A))      # the laps for the screen's two edges stay apart
+L.append('sharpif %d 1 2049 %s'%(0xF241,h(range(1,S+1))))      # the borrow from the height, or the page's difference would be anything
+L+=['class 2048 0 2 %s %s %d %d'%(*NZ,0xE26B,0xE26B)]+['class %d 0 2 %s %s %d %d'%(984+i,*NZ,0xE26E,0xE26E) for i in range(S)]
+o=next(i for i,l in enumerate(L) if l.startswith('own '));W=L[o].split();own=[c for i in list(range(S))+[5] for c in (15+i,22+i)]+[977]+[c+i for c in (30,182,984) for i in range(S)]
 L[o]+=''.join(' %d'%c for c in own if str(c) not in W)
 open(f,'w').write('\n'.join(L)+'\n')

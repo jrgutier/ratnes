@@ -33,7 +33,7 @@ for i in range(S): L.append('class %d 1 0 %d %d %d %d %d %d %d %d'%(15+i,0xE87D,
 for a in (0xE87D,0xE243,0xDFC1,0xDA33,0xD853,0xE01B): L.append('variant %d '%a+' '.join(str(n+i) for i in range(S)))
 # E87D erases an enemy that is on screen page 2 (00B6+i = 02). F239 has then set all four vertical bits of 03D1 whatever its height, so E243 makes 03D8+i non-zero and D853 leaves (D860). Otherwise a bumped block "under" the erased enemy would give it state 02 (E035), and D853 could kick it
 n=sum(l.startswith('class ') for l in L);PG=h([2]),h(v for v in range(256) if v!=2);NZ=h([0]),h(range(1,256))
-for i in range(S): L.append('class %d 0 2 %s %s %d %d %d %d %d %d %d %d %d %d'%(182+i,*PG,0xC8E0,0xC8EB,0xF1AF,0xF1B3,0xF1BA,0xF1E0,0xF239,0xF26C,0xE87D,0xEBA6))
+for i in range(S): L.append('class %d 0 2 %s %s %d %d %d %d %d %d %d %d %d %d'%(182+i,*PG,0xC8E0,0xC8EB,0xF1AF,0xF1AF,0xF1D7,0xF1D7,0xF239,0xF239,0xE87D,0xE87D))
 for a in (0xC8E0,0xF1AF,0xF1D7,0xF239,0xE87D): L.append('variant %d '%a+' '.join(str(n+i) for i in range(S)))
 n=sum(l.startswith('class ') for l in L);own_=lambda o:'%d '%(S+1)+' '.join([h([i+o]) for i in range(S)]+[h(v for v in range(256) if not o<=v<S+o)])      # each goomba has its own call: X = i, then i + 1
 L+=['class 2049 0 %s %d %d'%(own_(0),0xF1AF,0xF1B3),'class 2049 0 %s %d %d %d %d'%(own_(1),0xF1D7,0xF1DA,0xF239,0xF239),'variant %d %d'%(0xF1AF,n),'variant %d %d'%(0xF1D7,n+1),'variant %d %d'%(0xF239,n+1)]
@@ -42,4 +42,11 @@ L.append('sharpif %d 1 2049 %s'%(0xF241,h(range(1,S+1))))      # the borrow from
 L+=['class 2048 0 2 %s %s %d %d'%(*NZ,0xE26B,0xE26B)]+['class %d 0 2 %s %s %d %d'%(984+i,*NZ,0xE26E,0xE26E) for i in range(S)]
 o=next(i for i,l in enumerate(L) if l.startswith('own '));W=L[o].split();own=[c for i in list(range(S))+[5] for c in (15+i,22+i)]+[977]+[c+i for c in (30,182,984) for i in range(S)]
 L[o]+=''.join(' %d'%c for c in own if str(c) not in W)
+# these splits are for the enemy at hand only (X = i, or i + 1 in the routines that count Mario in); for all of them at once a split would be far too large with four
+cl=[l.split() for l in L if l.startswith('class ')]
+for k,w in enumerate(cl):
+    c=int(w[1]);at=w[4+int(w[3]):]
+    for b in (182,984,30):
+        i=c-b
+        if 0<=i<S and at and int(at[0]) in (0xC8E0,0xE26E,0xDFC3,0xD8C7): L.append('only %d 2049 %s'%(k,h([i,i+1] if b==182 else [i])))
 open(f,'w').write('\n'.join(L)+'\n')

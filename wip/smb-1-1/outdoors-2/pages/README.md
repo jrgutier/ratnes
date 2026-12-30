@@ -78,6 +78,9 @@ So either bound the number of score payments (012C and up, with Mario's upward s
   - D67A is called apart for 001B = 2E; 0645 is not a `forget` byte; the start rows state the links (`alsopair`).
   - Finding such places: `BWREL=645:C1:756:1` prints every row that is the first to have both.
 - **The timing rules (`region.py`)** close page 1 too (1,919,864 rows, before the fire fix). There Mario is never rising below D0 with a live 000E, so page 1 does not need them.
+- **Page 2 with `nofire.py` and `region.py`, first form (v2, v4)**: the writer closes both with 0 broken lines (24,940 contracts, 3,155,209 rows, 2,139 s and 2,661 s). **liftcheck refuses both**, on all three games at the same place: v2 at a call at 8082, v4 at the closure of the tick (8057). The link "award pending => timer at most 2A .. 30" changed its number over a call or the end of a frame, and the checker wants the same number on both sides.
+  - So `region.py` now writes one sum per slot instead: 0100 for a pending award + the timer. A sum is an upper limit in each row and may change from frame to frame. Needs a writer built with `-DNPS=24`. Page 2 with it (v5) is [NOT DONE], still running.
+- **Page 3 from v2's ways out (v3)**: 0340 can still get 86 when the block is hit. The start rows already have long lists (0300 up to 3E) while Mario rises, also for 00CE = D0-E6, where the timing argument says the list must be short. Where that comes from is [NOT FOUND yet]. v3 was stopped by hand.
 - **k4g** = k4a with `gen/groundrow.py`: he now always lands from B0-B4, but the ground row is still hit from below, because he can pass B5 with speed 05 and a carry. The limit on sinking alone doesn't close page 4's first 8 frames. [NOT PROVED either way whether the game can do it]
 
 ## What is left before this raises the bound

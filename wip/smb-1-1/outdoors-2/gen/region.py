@@ -1,5 +1,5 @@
 """region.py CFG: Mario rising below the ground line (00B5 = 01, 00CE = CE-FF, 009F = 80-FF) can only come from a stomp below the picture (00B5 = 02), at most 5 pixels a step. Rows there are kept apart by 00CE in steps of 5,
-and the award of slot i (0110+i) is tied to its timer (012C+i): no award, or a timer of at most 2A .. 2F. So from 00CE = E6 on no score is paid any more, and the list has been drawn once before the head can reach row C0 at 00CE = CE."""
+and a sum per slot i ties the award (0110+i) to its timer (012C+i): no award, or a timer of at most 2A .. 2F. So from 00CE = E6 on no score is paid any more, and the list has been drawn once before the head can reach row C0 at 00CE = CE."""
 import sys
 f=sys.argv[1];L=[l.rstrip('\n') for l in open(f)];F=(1<<256)-1;h=lambda m:'%064x'%m;R=lambda a,b:sum(1<<v for v in range(a,b+1));T={}
 for l in L:
@@ -20,12 +20,14 @@ for p in (0x8212,0xAEDC,0xAEEA):
 MOVE=[0xB04A,0xB069,0xB0E6,0xB0E9,0xB1E5,0xB213,0xB233,0xB245,0xB269,0xB273,0xB27D,0xB329,0xB36D,0xB376,0xB3AC,0xBF4D,0xBFAD,0xBFD7]
 PAY=[0x810E,0x8212,0xAEDC,0xAEEA,0xAF01,0x84C3,0xC047,0xC8E0,0xC998,0xD853,0xDA11,0xD67A,0xB624]
 for p in MOVE+PAY: L.append('variant %d %d %d %d %d'%(p,K1,K2,K3,K4))
-k=next(l for l in L if l.startswith('keep 1849 ') or l.startswith('keep 1760 ')).split(None,2)[2];own=[]
+# One sum per slot: 0100 for an award that isn't paid yet + the timer. A row keeps the most it can be, so it may shrink and grow from step to step (common pairs may not: the checker takes a pair over a call or the end of a frame only under the same number).
+own=[];nf=sum(l.startswith('pfn ') for l in L);ns=sum(l.startswith('psum ') for l in L)
+L.append('pfn 0 '+' '.join(['256']*255));L.append('pfn '+' '.join(str(v) for v in range(256)))
 for i in range(6):
-    p,q=0x110+i,0x12C+i;m=T.get(p,F)
-    if m==1: continue
-    own+=[p,q]
-    for b in range(0x2A,0x30): L.append('canon %d %d '%(p,q)+' '.join('%d %s'%(v,h(T[q] if v==0 else T[q]&R(0,b))) for v in range(256) if m>>v&1))
-    L+=['carry %d %d'%(p,q),'track %d %d'%(p,q),'keep %d %s'%(p,k)]
+    p,q=0x110+i,0x12C+i
+    if T.get(p,F)==1: continue
+    L.append('psum paid%d 2 0 %d %d %d %d 2 %d -1 -1'%(i,p,nf,q,nf+1,ns));ns+=1;own+=[p,q];L.append('track %d %d'%(p,q))
+    if len(sys.argv)>2: L.append('widen %d 1 %s'%(q,h(R(0,0x30))))      # any second argument: a timer that has two values gets them all at once (the sum keeps what counts); with four goombas the values otherwise creep in one by one
+L.append('pcarry '+' '.join(map(str,(0x84C3,0xC998,0xDA11,0xD67A,0xB624,0xB04A,0xB069))))
 o=next(i for i,l in enumerate(L) if l.startswith('own '));W=L[o].split();L[o]+=''.join(' %d'%c for c in own+[181,206,159] if str(c) not in W)
 open(f,'w').write('\n'.join(L)+'\n');print('classes',K1,K2,K3,K4)

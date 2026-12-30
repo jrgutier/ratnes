@@ -1,0 +1,50 @@
+# Pages 1 to 5, one book each (30 December 2026)
+
+**No bound comes from this yet.** The public bound for `smb-1-1` stays 434. These are parts for a higher one.
+
+Loader page = byte 0725, the page the level loader is drawing. Each book follows everything outdoors while the loader is on one page and ends when it reaches the next. Same labels as in `../README.md`.
+
+| book | loader positions | rows | game | false-a | false-b |
+|---|---|---|---|---|---|
+| q1 | 01/08/00 to page 2 | 1,056,503 | **CHECKED**, 62 s | refused at DCDF | refused at F0BA |
+| q2 | 02/00/00 to page 3 | 1,084,656 | **CHECKED**, 64 s | refused at DCDF | refused at F0BA |
+| q3 | 03/00/00 to page 4 | 1,084,782 | **CHECKED**, 63 s | refused at DCDF | refused at F0BA |
+| q4b | 04/02/07 to page 5 | 1,074,857 | **CHECKED**, 63 s | refused at DCDF | refused at F0BA |
+| q5 | 05/00/00 to page 6 | 1,085,529 | **CHECKED**, 64 s | refused at DCDF | refused at F0BA |
+
+Nothing is assumed and nothing is cut in these five. `liftcheck` ran with 2 threads, SHA-256 `5356febc3f44...`.
+
+**What acceptance says:** as for p89, from the one state in the claim file, which is written into memory and not reached by play, the claim holds until the book ends, and every row of the book was checked. **What it does not say:** that the exits of one page fit the start of the next. That is not done.
+
+## Reproduce
+`ROM=... BW=... LIFTCHECK=... OUT=... bash pages/page.sh q3`. The false games come from `tools/falsify.py`, stored as `$OUT/false-a.nes` and `$OUT/false-b.nes`. The settings are derived from the game, so they are not stored here; their hashes are:
+
+```
+8969ffaccff0e5df8f25e81b1bc513091caa27d56718fd87dafcfd6dbd42fc5e  q1.cfg
+69a699901e13ddb91b2757d4701ed1183ee1667947b4b8798d55b0bef54ba9aa  q2.cfg
+42d1333742d1ead704408778eb150995fd73dba484c82f95f76f3a58c3e88900  q3.cfg
+904c2d5febc9d883f61cddfb35e3c2b9698fd2b8f900f03cab6ad6c9be28e441  q4b.cfg
+6b7603845d1eee9a1d742f86a84a91f5d14bc8931d76c0557c084217828d53d3  q5.cfg
+042613f7e88049f4a7866e1072a56b0e07d00a9017b04c7c5f7924c487b84d25  q1.rltj
+cad70d42f19ce713d29b74470e0c192179824d63fa6d1f624ffe977fbf722abf  q2.rltj
+957be143f111513cd7fe29dd1b90464b0ad3c1710b67320532b8e23842f5dfae  q3.rltj
+7b9dbe321b2f0a81bed9790dc20f5e05fbb4e7c961b368b11206ec266877b797  q4b.rltj
+ae5fd9fcd6191433d14757fef93f98e4498791700a32c442610fe69790118f37  q5.rltj
+```
+New generator options: `lap=1` follows pages 1 to 6 one by one (in pairs, as before, a one-page book never ends, because 0725 = {3,4} never meets the end test); `from=COL/PHASE` picks the first loader state in `lpage`.
+
+## The gap: first eight frames of page 4
+Started at 04/00/00 (`lpage=4`), the writer closes with 1,090,038 rows and one broken line, `89A2 byte 0398 {01}`, and `liftcheck` refuses the book at exactly 89A2. 0398 is the vine flag.
+- [READ] Only the colour record of the step 04/01/01 to 04/02/00 can write 01 there, and only if 0340 = 48 at that moment. That takes a block hit in a column 4 mod 16 with list 1 already long (0300 = 3E or 39), so about four score payments at once, while Mario is inside the ground.
+- [MEASURED, not a proof] 500 random runs, 317,909 states up to column 66: list 1 never longer than 25 hex, never more than one score payment at once, 0340 never odd.
+- [READ] A flag of 01 matters only if enemy slot 5 is then used (B94B), which needs 0739 = 1D or 00.
+
+So either bound the number of score payments (012C and up, with Mario's upward speed after a stomp), or allow 0398 = 01 and rule out 0739 = 1D and 00 at the start of page 4.
+
+## What is left before this raises the bound
+1. Close the gap above.
+2. Give the books the price (`price=1 gate=1`) and make each page's exits fit the next page's start rows.
+3. Remove pole and pipe exits that cannot happen on these pages.
+4. Pipe, room and lost-life ways out, then join (`../joints/`).
+
+Estimate [CALCULATED]: 152 frames, 1 for the first step, then 4 for each column from 24 on. Column 96, the end of page 5, would give 441.

@@ -44,7 +44,7 @@ if REAL:      # the level loader itself (93FC), followed with exact values: labe
     LC,LS,LV,LK,LPARTS,_=loadertab.tables('chain3.txt' if COL else 'chain2.txt')
     LS=[s_ for s_ in LS if s_[0x725]<=16]      # at page 10 the book ends (exit: Mario went past the pole without touching it)
     P5=[mk(*x) for x in loadertab.P5]
-    LAP=[(2*q+1,2*q+2) for q in range(7)]+[(15,),(16,)]      # laps of 06A0 (column mod 32) by the page 0725: with the phase of 071F and 06A0 every loader cell is exact
+    LAP=[(q,) for q in range(1,7)]+[(2*q+1,2*q+2) for q in range(3,7)]+[(15,),(16,)] if opt.get('lap')=='1' else [(2*q+1,2*q+2) for q in range(7)]+[(15,),(16,)]      # laps of 06A0 (column mod 32) by the page 0725: with the phase of 071F and 06A0 every loader cell is exact
     T[0x725]=mk(*range(1,17));T[0x75D]=3
     LOADER=[0x6A0,0x71F,0x720,0x721]+list(range(0x725,0x739))+list(range(0x741,0x746))+[0x74E,0xE7,0xE8]+list(range(0x6A1,0x6AE))+COL
 NEWK=[l for l in opt.get('class','739:C71B-C784;Y:C888-C88D;A:C88C-C88F,8E04,BEE0;1B:C8E2-C902').split(';') if l]      # further bytes followed value by value: CELL:FROM-TO,FROM-TO
@@ -392,7 +392,7 @@ if REAL:
     S0=LS[0]
     if A2>=3 and opt.get('box','1')=='1': newclass('class 7 1 0 %d %d'%(0xE32D,0xE382))      # comparison of two boxes: 0007 counts its two passes; joined, X and Y grow to 00-FF and every comparison tries 127 values (measured: 444 -> 243 s)
     if opt.get('lpage'):      # small test book: only the loader states of one page 0725, ends with the next page; Mario starts at 00 (row 0) or plays anywhere on page 01 (row 1). For everything about Mario and the enemies that doesn't depend on the loader
-        S0=next(s_ for s_ in LS if s_[0x725]==int(opt['lpage'],16));out.append('endat 32855 1 1829 '+H%mk(int(opt['lpage'],16)+1))
+        FROM_=[int(x_,16) for x_ in opt.get('from','0/0').split('/')];S0=next(s_ for s_ in LS if s_[0x725]==int(opt['lpage'],16) and (s_[0x726],s_[0x71F])==tuple(FROM_)) if 'from' in opt else next(s_ for s_ in LS if s_[0x725]==int(opt['lpage'],16));out.append('endat 32855 1 1829 '+H%mk(int(opt['lpage'],16)+1))
     for c in LOADER: out.append('alsofirst 0 %d %s'%(c,H%(1<<S0[c])))
     if opt.get('rb','0')=='1' and A2>=3: out.append('readback 14 29 159 181 206 1863 1927 768 1803 1805')      # Mario's bytes: the caller takes the smaller of the two sets, its own or the one at the exit, also when the routine doesn't write the byte
     if opt.get('settle','0')=='1' and A2>=3: out.append('settle')      # the writer finishes a called routine before it returns to the caller (own word since p21)

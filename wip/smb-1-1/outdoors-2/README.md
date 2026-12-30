@@ -15,6 +15,8 @@ Claim aimed at: from the first step of control in 1-1, with any buttons on both 
 
 What p89's acceptance says exactly: from the one state in its claim file (`tools/claim1.py`, a state written into memory, not one reached by play), for any input, the claim holds until the book ends. Every other row is checked too: from any state inside a row the next step stays inside the book. It is the test that the hard part, everything about Mario's height, holds without assumptions; it is not a statement about the whole level.
 
+**30 December 2026:** pages 1, 2, 3, 5 and page 4 from 04/02/07 are **CHECKED** as one book each, with nothing assumed: `pages/README.md`.
+
 ## What O2 claims
 - **Start rows:** (1) 78 rows at loader position 0725/0726/071F = 04/02/07 (`rows/g2s-gate.rltj.xz`), all states Mario can be in there; (2) restart on page 5 after a lost life, one step after control (`gen/start-page5.txt`); (3) page 10 (loader 0B/08/00) after the bonus room (`gen/start-page10.txt`). Each with the interrupt waiting and not waiting. The pieces before O2 have to end inside these rows byte by byte; asked of them besides: page 5: 0739 = 09 only with 073B = 00, 03F9-03FF = 00; page 10: 00E7 = 90, 00E8 = A6.
 - **Ends:** 000E = 03 (pipe touched), 000E = 04 or 05 (pole touched), 000E = 0B or 00B5 = 02-7F (dying, fallen below the picture), 0772 other than 3, 0725 = 10 hex.

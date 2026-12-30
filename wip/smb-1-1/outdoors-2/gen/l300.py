@@ -146,6 +146,7 @@ def lines(nclass,f=0,k=K,exact=(0x8F06,0x8F11,0x8A6B,0x8A6D),slot=False,move=Fal
         if h0: y[7]=[0]*256
         if menu: y[5]=[0]*256
         if more: y[0]=[y[0][v+more] if v+more<256 else 10000 for v in range(256)]
+        if RES and p=='Pb' and (more or cell): T=tab(r,'P0'); y[0]=[max(z,T[0][v+more-10]+T[6][0]) if 0<=v+more-10<256 else 10000 for v,z in enumerate(y[0])]      # inside a hit, before 0300 is written (L = the length before it): as strict as at its call, where 0784 is 00
         kk+=14 if pole else 0
         t=(kk,tuple(map(tuple,y)),p if p[0]=='Q' else '',cell)      # the slots of an award stay apart even with equal tables: BC27 gives X back as the slot
         if t not in ids:
@@ -162,7 +163,7 @@ def lines(nclass,f=0,k=K,exact=(0x8F06,0x8F11,0x8A6B,0x8A6D),slot=False,move=Fal
     if slot:      # the kind of an award (0110 + slot) is 0B at most from 84D1 on: its tiles come from a table. The kind is split where 84C3 compares it
         L.append('track 272 273 277'); kinds=[1,mk(range(1,11)),mk(range(11,256))]; SLOTCLASS=1
     if slot: L.append('track 8')      # the slot in 0008: X is used for other things in 84C3 and in the enemies' code
-    L.append('pairat %d %d'%(0x80D8,0x71F)); L.append("start %d %d"%(0x8F06,0x8A6B)); n=nclass
+    L.append('pairat %d %d'%(0x80D8,0x71F)); L.append("start %d %d %d"%(0x8F06,0x8A6B,0x8A6D)); n=nclass
     for p in () if move and HITMOVE else (0xBCFC,0xBC36)[:1 if move else 2]: L+=['class 768 1 0  %d %d'%(p,p),'only %d %d %s'%(n,0x772,hx(8))]+(['variant %d %d'%(p,n)] if p==0xBC36 else []); n+=1      # the calls of 8A6B and 8F06 from the bump: exact at the call too
     for p in exact: L+=['class 768 1 0  %d %d'%(p,p),'only %d %d %s'%(n,0x772,hx(8)),'variant %d %d'%(p,n)]; n+=1
     for p in (0x8F06,0x8F11,0x863F): L+=['class 2048 1 0  %d %d'%(p,p),'only %d %d %s'%(n,0x772,hx(8)),'variant %d %d'%(p,n)]; n+=1      # which digits: the clock and the coin print different lengths
@@ -202,6 +203,7 @@ def what300(f):
         if p=='Pb': y[2]=[0]*256; y[0]=[max(a,b) for a,b in zip(y[0],sh(14))]
         if p[0]=='Q': y[0]=sh(14)
         if more: y[0]=sh(more)
+        if p=='Pb' and (more or cell): T=tabW(r,'P0'); y[0]=[max(z,T[0][v+more-10]+T[2][0]) if 0<=v+more-10<256 else KW+1 for v,z in enumerate(y[0])]
         t=(tuple(map(tuple,y)),p if p[0]=='Q' else '',cell)
         if t not in ids:
             v=ids[t]=len(ids); L.append('famk %d %d %d'%(f,v,KW))

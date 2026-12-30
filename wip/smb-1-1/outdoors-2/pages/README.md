@@ -104,3 +104,16 @@ So either bound the number of score payments (012C and up, with Mario's upward s
 4. Pipe, room and lost-life ways out, then join (`../joints/`).
 
 Estimate [CALCULATED]: 152 frames, 1 for the first step, then 4 for each column from 24 on. Column 96, the end of page 5, would give 441.
+
+## Stopped on 30 December 2026
+
+Upstream has a checked bound of 1,803 frames, so the pages here no longer lead to a better number.
+The work towards 435 was stopped. What was left at that moment:
+
+- `gen/mariox.py` ties Mario's place (`006D`, `0086`) to the camera. Its run on the first half of
+  page 1 was stopped before it finished, so `liftcheck` has not seen a book made with it.
+- The way without pits (`gen/nopit.sh`, `gen/ground.py`, `gen/groundrow.py`): the books made before
+  this commit are not valid. `liftcheck` refused them at `$BFF9`, because the writer keeps the limit
+  of a sum when only A changes. `pbig 49131 49176` in the settings is meant to avoid that. No
+  finished book has been checked with it yet, and the sizes given above for that way are from
+  before the fix.

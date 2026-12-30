@@ -15,7 +15,7 @@ E_=sorted(set(E_)|{e for e in have if any(a<=e<=b for a,b in P)})
 rng=lambda a,b:sum(1<<v for v in range(a,b));S=[rng(0xB0,0xB5),rng(0xB5,0xBE),rng(0xBE,0xC0),rng(0xC0,0xC1),rng(0xC1,0xC5),rng(0xC5,0xD0)];S.append(((1<<256)-1)&~sum(S))      # B0-B4 and C0-C4 land, B5-BF and C5-CF are pushed out sideways
 L.append('class 206 0 %d '%len(S)+' '.join('%064x'%x for x in S)+' '+' '.join('%d %d'%p for p in P))
 L+=['variant %d %d'%(e,n) for e in E_]
-if any(l.startswith('psum sink ') for l in L): L.append('pbig %d %d'%(0xDC64,0xDEFF))      # the sum is worked out again from the sets there: rising (009F = FB-FF) it is at most 0
+if any(l.startswith('psum sink ') for l in L): L.append('pbig %d %d'%(0xDC64,0xDEFF));L.append('pbig %d %d'%(0xBFEB,0xC018))      # the sum is worked out again from the sets there: rising (009F = FB-FF) it is at most 0. And in the gravity step: the writer keeps the limit of a sum with A in it as it is when only A changes (ADC 00 at BFF9), which is wrong there [liftcheck refused it]
 # rising inside the ground: at 00CE = BE, BF, C0 only with the speed of a jump or a stomp that has just begun (FB, FC), at C1-C4 never. So after the step he is at most at BD and his head (12 lower) isn't in ground row B0. One sum of two bytes, like `b5`: g(009F) + w(00CE) <= 0
 if any(l.startswith('psum b5 ') for l in L):
     f0=sum(l.startswith('pfn ') for l in L);p0=sum(l.startswith('psum ') for l in L);cond=' '.join(next(l for l in L if l.startswith('psum b5 ')).split()[-2:])

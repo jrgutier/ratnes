@@ -1,6 +1,6 @@
-"""ground.py CFG [endcol=N] [ce=B0] [first=1]: no pits on these pages: the ground rows B0 and C0 of both map halves hold 54 and nothing else, no block hit is recorded there, and the wide start row has Mario at most on the ground. endcol=N: the book also ends when 0726 reaches N. The checker has to see that nothing else is ever written there."""
+"""ground.py CFG [endcol=N] [ce=B0] [first=N]: no pits on these pages: the ground rows B0 and C0 of both map halves hold 54 and nothing else, no block hit is recorded there, and the wide start row has Mario at most on the ground. first=N: the map columns from 23 + N on (page 1) are not loaded yet at the start and left out; mariox.py keeps him from reading them. endcol=N: the book also ends when 0726 reaches N. The checker has to see that nothing else is ever written there."""
 import sys
-f=sys.argv[1];o=dict(a.split('=') for a in sys.argv[2:]);G=set(range(0x5B0,0x5D0))|set(range(0x680,0x6A0));G-=(set(range(0x688,0x690))|set(range(0x698,0x6A0))) if o.get("first")=="1" else set();t54=1<<0x54;ce=int(o.get('ce','AF'),16);out=[];n=0
+f=sys.argv[1];o=dict(a.split('=') for a in sys.argv[2:]);G=set(range(0x5B0,0x5D0))|set(range(0x680,0x6A0));G-=(set(range(0x687+int(o["first"]),0x690))|set(range(0x697+int(o["first"]),0x6A0))) if "first" in o else set();t54=1<<0x54;ce=int(o.get('ce','AF'),16);out=[];n=0
 nohit=~(1<<0xB0)
 for l in open(f):
     w=l.split();k=(1 if w[:1]==['top'] else 2 if w[:1]==['alsofirst'] else 0)
